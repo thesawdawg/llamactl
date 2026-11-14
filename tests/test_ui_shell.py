@@ -20,7 +20,8 @@ from llamactl.serving import gather
 from llamactl.sessions import Session
 
 SIZE = (140, 45)
-VIEW_KEYS = {"1": "home", "2": "models", "3": "serving", "4": "discover", "5": "settings"}
+VIEW_KEYS = {"1": "home", "2": "models", "3": "serving", "4": "usage", "5": "discover",
+             "6": "settings"}
 
 
 def make_app(env: SimpleNamespace, *, running: bool = False, store: FakeStore | None = None,

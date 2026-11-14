@@ -220,7 +220,7 @@ async def test_settings_view(isolated: SimpleNamespace, tmp_path: Path,
     monkeypatch.setattr(hf, "TOKEN_FILE", isolated.cfg_dir / "hf_token")
     app = onboarded_app()
     async with app.run_test(size=(140, 45)) as pilot:
-        await pilot.press("5")
+        await pilot.press("6")
         sv = app.views["settings"]
         bin_in = sv.query_one("#bin_dir", Input)
         bin_in.value = "/no/such/dir"
@@ -248,7 +248,7 @@ async def test_hf_view_tables(isolated: SimpleNamespace, monkeypatch) -> None:
         {"path": "m-Q8_0.gguf", "quant": "Q8_0", "size": int(8e9), "parts": 1}])
     app = onboarded_app()
     async with app.run_test(size=(140, 45)) as pilot:
-        await pilot.press("4")
+        await pilot.press("5")
         hv = app.views["discover"]
         hv.query_one("#hf_q", Input).value = "qwen"
         hv.query_one("#hf_q", Input).post_message(Input.Submitted(hv.query_one("#hf_q", Input), "qwen"))

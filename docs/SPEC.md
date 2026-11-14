@@ -540,7 +540,7 @@ As built:
 
 ## 9. TUI
 
-Five views in a sidebar shell (shell, gauges and status bar carry over from v1):
+Six views in a sidebar shell (shell, gauges and status bar carry over from v1):
 
 1. **Home** - hardware card (devices with bars), gateway card (state, endpoint URL, `y` copies
    base URL, a ready-made `curl`/OpenAI snippet), what is loaded now, and "next step" prompts
@@ -551,10 +551,14 @@ Five views in a sidebar shell (shell, gauges and status bar carry over from v1):
    `Delete` remove preset.
 3. **Serving** - gateway models (loaded / sleeping / unloaded / failed) and standalone or
    attached servers in one table; log tail; load, unload, stop, attach, copy URL.
-4. **Discover** - Hugging Face search and download (carried over). File lists mark the largest
+4. **Usage** - request metrics recorded by the gateway: summary cards (requests, tokens,
+   errors, users, avg gen t/s) for a period select (7/30/90 days, all), a per-day bar
+   chart, and a breakdown table grouped by user, model, endpoint or day — the TUI
+   counterpart of `llamactl stats`.
+5. **Discover** - Hugging Face search and download (carried over). File lists mark the largest
    quant whose weights fully fit the GPU (weights only, KV unknown); after a download the intent
    picker opens.
-5. **Settings** - llama.cpp path, model dirs, gateway settings, headroom, HF token, default
+6. **Settings** - llama.cpp path, model dirs, gateway settings, headroom, HF token, default
    intent.
 
 Screens: `IntentPicker` (cards with verdict/ctx/why per intent), `PlanScreen` (was

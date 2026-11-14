@@ -434,15 +434,16 @@ preset editor.
 
 ## The TUI
 
-Five views in a sidebar. `1` to `5` switch views, `r` rescans models, `q` quits.
+Six views in a sidebar. `1` to `6` switch views, `r` rescans models, `q` quits.
 
 | View | Shows | Keys |
 |------|-------|------|
 | 1 Home | devices, gateway state and endpoint URLs, what is loaded, next steps | `u` start gateway, `d` stop it, `y` copy base URL, `c` copy `curl` |
 | 2 Models | models with size, quant, best intent, active preset, measurements; per-intent detail | Enter opens model workspace, `v` serve, `s` standalone, `t` tune, `p` plan, `e` edit preset, `a` set active, Delete remove preset, Ctrl+Delete delete model files, `D` default profile |
 | 3 Serving | gateway models and standalone or attached servers, with a log tail | `l` load, `x` unload, `s` stop standalone, `u`/`d` gateway up/down, `a` attach a URL, `o` full log, `y` copy URL, `c` copy `curl` |
-| 4 Discover | Hugging Face search and download; GGUF files marked by whether the weights fit | `/` search, Enter search / list files / download, `k` set token, `x` cancel download |
-| 5 Settings | llama.cpp folder, model folders, default intent, gateway, headroom, Hugging Face token | Ctrl+S save |
+| 4 Usage | recorded request usage: summary cards, requests per day, breakdown by user/model/endpoint/day over a chosen period | `u` refresh |
+| 5 Discover | Hugging Face search and download; GGUF files marked by whether the weights fit | `/` search, Enter search / list files / download, `k` set token, `x` cancel download |
+| 6 Settings | llama.cpp folder, model folders, default intent, gateway, headroom, Hugging Face token | Ctrl+S save |
 
 In the preset editor: Ctrl+S saves, Esc cancels, F1 explains the field, F2 applies the plan,
 Ctrl+R resets the field.

@@ -253,6 +253,8 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] `gateway.metrics` / `gateway.metrics_users` / `gateway.metrics_exclude`
   settings (config file, `llamactl config`, Settings view) applied live; default
   `health` exclusion keeps llamactl's own probes out of the log
+- [x] Usage view (key `4`): period/group selects, summary cards, per-day bar chart
+  and a breakdown table — the TUI counterpart of `llamactl stats`
 - [x] Focused sniffer/identity/store/rollup checks plus an end-to-end supervisor test
 - [ ] Owner: real Open-WebUI traffic with ENABLE_FORWARD_USER_INFO_HEADERS, streaming
   clients without include_usage, and `stats` output review

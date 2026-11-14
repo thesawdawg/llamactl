@@ -16,7 +16,7 @@ from test_ui_shell import SIZE, add_preset, make_app
 async def open_settings(pilot, app):
     """Show the Settings view (focus is cleared first: Discover's box would eat the digit)."""
     app.screen.set_focus(None)
-    await pilot.press("5")
+    await pilot.press("6")
     await pilot.pause(0.1)
     return app.views["settings"]
 

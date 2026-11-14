@@ -50,14 +50,15 @@ from .views.home import HomeView
 from .views.models import ModelsView
 from .views.serving import ServingView
 from .views.settings import SettingsView
+from .views.usage import UsageView
 from .widgets import layout
 from .widgets.gauges import ResourceGauges
 
 VIEWS = (("home", "Home"), ("models", "Models"), ("serving", "Serving"),
-         ("discover", "Discover"), ("settings", "Settings"))
+         ("usage", "Usage"), ("discover", "Discover"), ("settings", "Settings"))
 VIEW_CLASSES: dict[str, type[BaseView]] = {
-    "home": HomeView, "models": ModelsView, "serving": ServingView, "discover": HFView,
-    "settings": SettingsView}
+    "home": HomeView, "models": ModelsView, "serving": ServingView, "usage": UsageView,
+    "discover": HFView, "settings": SettingsView}
 SERVING_POLL = 2.0          # seconds between serving polls while something runs
 IDLE_EVERY = 3              # ... and every third poll while nothing runs
 UNLOAD_WAIT = 30.0          # seconds to wait for a model to leave memory
@@ -129,8 +130,9 @@ class LlamaCtl(App):
         Binding("1", "view('home')", "Home", show=False),
         Binding("2", "view('models')", "Models", show=False),
         Binding("3", "view('serving')", "Serving", show=False),
-        Binding("4", "view('discover')", "Discover", show=False),
-        Binding("5", "view('settings')", "Settings", show=False),
+        Binding("4", "view('usage')", "Usage", show=False),
+        Binding("5", "view('discover')", "Discover", show=False),
+        Binding("6", "view('settings')", "Settings", show=False),
         Binding("r", "rescan", "Rescan"),
         Binding("q", "quit", "Quit"),
     ]

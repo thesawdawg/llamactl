@@ -14,7 +14,9 @@ there are no earlier tagged releases. Commit entries retain their original subje
   `gateway.metrics` turns recording off, `gateway.metrics_users` off keeps counts
   without identity, and `gateway.metrics_exclude` skips endpoint names or
   `/path-prefixes` (default `health`); all three apply live without a restart and are
-  settable via `llamactl config` or the Settings view.
+  settable via `llamactl config` or the Settings view. New Usage view (key `4` —
+  Discover and Settings move to `5`/`6`): summary cards, a requests-per-day chart and
+  a breakdown table grouped by user, model, endpoint or day over a chosen period.
 - Simplify Home's hardware card and add a Details modal with Resources, Memory estimates
   and Runtime tabs, readable calibration evidence, wrapped text and optional WSL copy action.
 - Refine memory calibration with comparable model/architecture/backend fallbacks, hardware

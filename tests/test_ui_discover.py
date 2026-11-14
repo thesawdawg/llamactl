@@ -35,7 +35,7 @@ def fake_hf(monkeypatch, ui_env, files=FILES) -> None:
 async def open_files(pilot, app, files_expected: int):
     """Switch to Discover and list the (fake) repo's files."""
     app.screen.set_focus(None)
-    await pilot.press("4")
+    await pilot.press("5")
     await pilot.pause(0.1)
     hv = app.views["discover"]
     hv.repo = "org/repo"
@@ -148,7 +148,7 @@ def fake_download(monkeypatch, gguf_file: Path, name: str = "newone.gguf") -> li
 async def download(pilot, app, name: str = "newone.gguf"):
     """Start the fake download from the Discover view."""
     app.screen.set_focus(None)
-    await pilot.press("4")
+    await pilot.press("5")
     await pilot.pause(0.1)
     hv = app.views["discover"]
     hv.repo = "org/repo"

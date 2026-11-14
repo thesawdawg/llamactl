@@ -334,7 +334,7 @@ async def test_run_setup_again_from_settings_and_cancel_changes_nothing(
         assert await wait_for(pilot, lambda: app.snapshot is not None)
         assert not isinstance(app.screen, OnboardingScreen)
         app.screen.set_focus(None)
-        await pilot.press("5")
+        await pilot.press("6")
         await pilot.pause(0.1)
         app.views["settings"].query_one("#run_setup", Button).press()
         scr = await open_setup(pilot, app)
