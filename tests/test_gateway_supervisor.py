@@ -16,6 +16,7 @@ import pytest
 from llamactl import gateway
 from llamactl.gateway import Gateway, GatewayError, GatewayState
 from llamactl.gateway_supervisor import AdmissionController, BackendGateway, SupervisorServer
+from llamactl.metrics import MetricsLog, read
 from test_gateway import FakePopen, FakeResponse, RouterHttp, env, started, two_models
 
 
@@ -237,3 +238,71 @@ def test_proxy_streams_and_authenticates_before_loading(controller_env: SimpleNa
                 assert client.post("/__llamactl/control", json={"action": "sync"}).status_code == 403
                 assert controller_env.router.states["qwen3-8b"] == "loaded"
                 assert controller_env.controller.active == {}
+
+
+class UsageBackend(BaseHTTPRequestHandler):
+    """A JSON completion answer carrying llama.cpp's usage and timings objects."""
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep fake requests out of test output.
+
+        Args:
+            format: HTTP logging template.
+            *args: Formatting values.
+        """
+
+    def _send(self, body: bytes) -> None:
+        """Write one framed JSON response.
+
+        Args:
+            body: The response payload.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        """Answer ``/health`` with an empty object."""
+        self._send(b"{}")
+
+    def do_POST(self) -> None:
+        """Return one framed JSON body with a ``usage`` and a ``timings`` object."""
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        body = json.dumps({"usage": {"prompt_tokens": 12, "completion_tokens": 8,
+                                     "total_tokens": 20},
+                           "timings": {"predicted_per_second": 40.0}}).encode()
+        self._send(body)
+
+
+def test_forwarded_requests_leave_a_metrics_record(controller_env: SimpleNamespace,
+                                                   tmp_path: Path) -> None:
+    """The supervisor attributes the user, resolves the model and keeps the token counts.
+
+    Args:
+        controller_env: Supervisor over the deterministic native-router fake.
+        tmp_path: Scratch metrics file directory.
+    """
+    log = MetricsLog(tmp_path / "requests.jsonl")
+    native = ThreadingHTTPServer(("127.0.0.1", 0), UsageBackend)
+    with running_server(native) as backend_url:
+        public = SupervisorServer(("127.0.0.1", 0), controller_env.controller,
+                                  "", "control-secret", backend_url, log)
+        with running_server(public) as url:
+            with httpx.Client(base_url=url) as client:
+                response = client.post("/v1/chat/completions", json={
+                    "model": "qwen3-8b"},
+                    headers={"X-OpenWebUI-User-Name": "Sawyer", "X-OpenWebUI-User-Id": "u-1"})
+                assert response.status_code == 200
+                client.get("/health")
+                client.post("/__llamactl/control", json={"action": "sync"},
+                            headers={"X-Llamactl-Control": "control-secret"})
+    records = list(read(log.path))
+    assert len(records) == 2          # the control call is internal and not recorded
+    chat, health = records
+    assert (chat.user, chat.user_id, chat.model, chat.endpoint, chat.status) == \
+        ("Sawyer", "u-1", "qwen3-8b", "chat", 200)
+    assert (chat.prompt_tokens, chat.completion_tokens, chat.gen_tps) == (12, 8, 40.0)
+    assert chat.ms >= 0 and chat.client == "127.0.0.1"
+    assert (health.endpoint, health.user, health.status) == ("health", "local", 200)

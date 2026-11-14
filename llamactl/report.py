@@ -10,7 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import actions, hardware, hf, network, planner
+from . import actions, hardware, hf, metrics, network, planner
 from .calibration import Calibration
 from .command import build_command, command_string
 from .config import Config, ModelEntry
@@ -365,3 +365,18 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
                       "usage": u_dict(f"s:{s.id}")}
                      for s in sessions],
     }
+
+
+def stats_data(records: list[metrics.RequestRecord], by: str = "user", days: int = 7) -> dict:
+    """Gateway request usage for ``llamactl stats``.
+
+    Args:
+        records: The metrics records (already filtered by time).
+        by: Grouping: "user", "model", "day" or "endpoint".
+        days: Days of history the records cover (0 = all).
+
+    Returns:
+        ``by``/``days``, plus ``groups`` (one row per key) and ``totals`` — see
+        `metrics.aggregate`.
+    """
+    return {"by": by, "days": days, **metrics.aggregate(records, by)}

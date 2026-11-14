@@ -55,6 +55,7 @@ llamactl/
   calibration.py  Measured results store + estimate correction factors
   tuner.py        Measured search over candidate plans
   gateway.py      Router-mode process, gateway.ini generation, router API client
+  metrics.py      Request usage records: caller identity, token sniffing, JSONL store
   sessions.py     Standalone and attached servers (kept, slimmed)
   library.py      Model discovery + name resolution shared by TUI and CLI
   cli.py          argparse entry point; no args -> TUI
@@ -164,7 +165,7 @@ class Preset:
 ### 4.4 State directory
 
 Every state file (`config.json`, `gateway.ini`, `gateway.json`, `sessions.json`, `gguf_cache.json`,
-`tuning.json`, `hf_token`, `logs/`) lives in one directory, resolved once by
+`tuning.json`, `requests.jsonl`, `hf_token`, `logs/`) lives in one directory, resolved once by
 `config.state_dir()` when the package is imported: `$LLAMACTL_HOME` if set, else
 `$XDG_CONFIG_HOME/llamactl` if set, else `~/.config/llamactl`. Empty variables count as unset.
 Each module derives its path constants from `config.CONFIG_DIR`; the tests redirect those
@@ -376,6 +377,16 @@ llama-server --models-preset ~/.config/llamactl/gateway.ini --models-max N \
 - Saving or tuning a preset regenerates the INI and reloads a running gateway.
 - `models_max` defaults to 1 per GPU-sized model; the Home view explains what will be unloaded
   when a second model is requested.
+- **Request metrics.** The supervisor writes one JSON line per forwarded request to
+  `requests.jsonl` (owner-only, rotated to `requests.jsonl.1` past 8 MiB): caller identity
+  (Open-WebUI's `X-OpenWebUI-User-*` headers, then generic proxy user headers, then the OpenAI
+  `user` body field, then "local"/the peer address), endpoint family, resolved served name,
+  status, time-to-first-byte, duration, and llama.cpp's `usage`/`timings` token counts and
+  speeds, sniffed from the streamed response (SSE events and plain JSON; `timings` covers
+  streams the client did not ask for usage on). Private `/__llamactl/` control calls are never
+  recorded. `llamactl stats` aggregates the file by user, model, day or endpoint; the Home
+  gateway card shows today's request and token counts. Standalone servers have no proxy and
+  are not recorded.
 
 ### 7.2 Standalone and attached servers (`sessions.py`)
 
@@ -479,6 +490,7 @@ data; models are named by alias, file stem or unique substring):
 | `llamactl up [--lan\|--host ADDR]` / `llamactl down` | start / stop the gateway |
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change gateway and planning settings (section 7.3) |
 | `llamactl ps` | gateway models and standalone sessions with state |
+| `llamactl stats [--since DAYS] [--by user\|model\|day\|endpoint]` | request usage recorded by the gateway |
 | `llamactl load NAME` / `unload NAME` | gateway model control |
 | `llamactl stop NAME\|--all` | stop standalone servers |
 | `llamactl logs NAME [-f]` | print or follow a log |

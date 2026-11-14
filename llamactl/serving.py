@@ -60,6 +60,8 @@ class ServingSnapshot:
         at: Unix time of the snapshot.
         usage: Per-process usage by row key ("gw:<model>", "s:<session id>"); not part of
             `same_as`.
+        today: Request metrics since local midnight (``requests``, ``total_tokens``,
+            ``users``); not part of `same_as`.
     """
 
     status: GatewayStatus
@@ -71,6 +73,7 @@ class ServingSnapshot:
     log: str = ""
     at: float = 0.0
     usage: dict[str, Usage] = field(default_factory=dict)
+    today: dict[str, int] = field(default_factory=dict)
 
     @property
     def idle(self) -> bool:
@@ -101,6 +104,7 @@ def gather(gw: Gateway, store: SessionStore, health: Health = http_health,
            now: Callable[[], float] = time.time,
            usage: Callable[[GatewayStatus, tuple[GatewayModel, ...] | None,
                             tuple[Session, ...]], dict[str, Usage]] | None = None,
+           activity: Callable[[], dict[str, int]] | None = None,
            ) -> ServingSnapshot:
     """Collect the gateway status, its models and every session's health.
 
@@ -112,6 +116,7 @@ def gather(gw: Gateway, store: SessionStore, health: Health = http_health,
         health: Returns "ready", "loading" or "down" for a base URL.
         now: Wall clock.
         usage: Optional per-process usage collector, called only while something runs.
+        activity: Optional request-metrics summary for today (e.g. `metrics.today_summary`).
 
     Returns:
         The snapshot; a gateway that cannot be asked for its models is reported in `error`.
@@ -135,7 +140,7 @@ def gather(gw: Gateway, store: SessionStore, health: Health = http_health,
         status.running or sessions) else {}
     return ServingSnapshot(status, models, error, sessions, states,
                            state.started if state else 0.0, state.log if state else "", now(),
-                           used)
+                           used, activity() if activity is not None else {})
 
 
 def gateway_state(snap: ServingSnapshot | None, busy: str = "", now: float | None = None) -> str:

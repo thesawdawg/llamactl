@@ -15,6 +15,7 @@ from textual.widgets.option_list import Option
 from .. import actions, hardware, network
 from ..calibration import Calibration
 from ..config import Config
+from ..fmt import tokens_str
 from ..hardware import Host
 from ..guidance import context_guidance, measurement_guidance, named_preset
 from ..intents import by_key
@@ -109,7 +110,7 @@ def hardware_text(host: Host, calibration: Calibration, bin_dir: str, found: boo
 
 
 def gateway_lines(cfg: Config, state: str, urls: list[str], problems: list[str],
-                  host: str = "") -> Text:
+                  host: str = "", today: dict | None = None) -> Text:
     """The gateway card body (without the curl snippet).
 
     Args:
@@ -118,6 +119,8 @@ def gateway_lines(cfg: Config, state: str, urls: list[str], problems: list[str],
         urls: Base URLs clients use (``network.client_urls``): loopback first.
         problems: `Gateway.problems`: presets that could not be written.
         host: The listen address (running, else configured); "" uses the configured one.
+        today: Request metrics since midnight (``requests``, ``total_tokens``, ``users``),
+            or None.
 
     Returns:
         The card body.
@@ -133,6 +136,10 @@ def gateway_lines(cfg: Config, state: str, urls: list[str], problems: list[str],
     t.append(f"\n{'Models':<10}{g.models_max} loaded at a time")
     t.append(f"\n{'Idle':<10}{idle}")
     t.append(f"\n{'API key':<10}{'required' if g.api_key else 'none'}")
+    if today:
+        t.append(f"\n{'Requests':<10}{today['requests']} today, "
+                 f"{tokens_str(today['total_tokens'])} tokens "
+                 f"({today['users']} user{'s' if today['users'] != 1 else ''})")
     host = host or g.host
     if warning := network.key_warning(host, g.api_key):
         t.append(f"\n! {warning}", style="yellow")
@@ -291,7 +298,7 @@ class HomeView(BaseView):
         state = a.gateway_state()
         self.query_one("#gw_info", Static).update(
             gateway_lines(a.cfg, state, a.gateway_urls(), list(a.gateway.problems),
-                          a.gateway_host()))
+                          a.gateway_host(), a.snapshot.today if a.snapshot else None))
         snippet = self.snippet()
         self.query_one("#gw_snippet", Static).update(
             Text.assemble(("Try it", "bold"), (f"  ({self.snippet_name()}; c copies)\n", "dim"),

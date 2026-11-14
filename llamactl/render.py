@@ -420,6 +420,40 @@ def render_ps(d: dict, style: Style) -> str:
     return "\n".join(lines)
 
 
+def render_stats(d: dict, style: Style) -> str:
+    """Text for ``llamactl stats``: requests and tokens grouped by the chosen key.
+
+    Args:
+        d: Result of `report.stats_data`.
+        style: Colour settings.
+
+    Returns:
+        The heading line plus one table, or a "nothing yet" line.
+    """
+    t = d["totals"]
+    span = ("all recorded requests" if not d["days"]
+            else f"the last {d['days']} day{'s' if d['days'] != 1 else ''}")
+    if not t["requests"]:
+        return f"No gateway requests recorded in {span}."
+    label = {"user": "USER", "model": "MODEL", "day": "DAY",
+             "endpoint": "ENDPOINT"}.get(d["by"], "KEY")
+
+    def row(g: dict) -> list:
+        """One table row from an aggregate dict (with ``key``)."""
+        return [g["key"], str(g["requests"]), str(g["errors"]),
+                f"{g['prompt_tokens']:,}", f"{g['completion_tokens']:,}",
+                f"{g['cached_tokens']:,}", f"{g['total_tokens']:,}",
+                "-" if g["gen_tps"] is None else f"{g['gen_tps']:.1f}"]
+
+    users = f", {t['users']} user{'s' if t['users'] != 1 else ''}"
+    lines = [heading(f"Requests by {d['by']}", style) + f"  ({span}{users})"]
+    lines.append(table([label, "REQUESTS", "ERRORS", "PROMPT", "COMPLETION", "CACHED",
+                        "TOTAL", "GEN T/S"],
+                       [row(g) for g in d["groups"]] + [row({**t, "key": "(total)"})],
+                       style, indent="  "))
+    return "\n".join(lines)
+
+
 def render_config(d: dict, style: Style) -> str:
     """Text for ``llamactl config``: the settings, where clients connect, and any warning.
 

@@ -25,6 +25,7 @@ import httpx
 from . import config, gateway
 from .config import Config
 from .gateway import FAILED, LOADED, LOADING, SLEEPING, UNLOADED, Gateway, GatewayError
+from .metrics import MetricsLog, RequestRecord, UsageSniffer, new_record
 
 HOP_HEADERS = frozenset({"connection", "keep-alive", "proxy-authenticate",
                          "proxy-authorization", "te", "trailer", "transfer-encoding",
@@ -225,14 +226,15 @@ class AdmissionController:
                 self.condition.notify_all()
 
     @contextmanager
-    def lease(self, model: str | None) -> Iterator[None]:
+    def lease(self, model: str | None) -> Iterator[str]:
         """Reserve a loaded model across forwarding without locking inference.
 
         Args:
             model: Explicit served name, or a unique default.
 
         Yields:
-            Control while the request owns an active admission reservation.
+            The resolved served name while the request owns an active admission
+            reservation.
 
         Raises:
             GatewayError: If the requested model cannot be admitted.
@@ -241,7 +243,7 @@ class AdmissionController:
             name = self._prepare(model)
             self.active[name] = self.active.get(name, 0) + 1
         try:
-            yield
+            yield name
         finally:
             with self.condition:
                 self.active[name] -= 1
@@ -257,7 +259,8 @@ class SupervisorServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, address: tuple[str, int], controller: AdmissionController,
-                 api_key: str, control_token: str, backend_url: str) -> None:
+                 api_key: str, control_token: str, backend_url: str,
+                 metrics: MetricsLog | None = None) -> None:
         """Bind the gateway's public address.
 
         Args:
@@ -266,10 +269,13 @@ class SupervisorServer(ThreadingHTTPServer):
             api_key: API key captured at gateway launch.
             control_token: Private local management credential.
             backend_url: Private router URL.
+            metrics: Request-metrics sink; the default writes ``requests.jsonl`` in the
+                state directory.
         """
         self.controller = controller
         self.api_key, self.control_token = api_key, control_token
         self.backend_url = backend_url
+        self.metrics = metrics if metrics is not None else MetricsLog()
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, SupervisorHandler)
@@ -350,12 +356,17 @@ class SupervisorHandler(BaseHTTPRequestHandler):
     def _handle(self) -> None:
         """Route management requests or admit and forward public inference.
 
+        Every forwarded request — inference or not — leaves one metrics record;
+        ``/__llamactl/`` control calls are internal and are never recorded.
+
         Returns:
             None.
         """
         self.response_started = False
         if not self._authorized():
             return self._json(401, {"error": "invalid API key"})
+        rec: RequestRecord | None = None
+        started = time.monotonic()
         try:
             body = self._body()
             parsed = urlsplit(self.path)
@@ -371,36 +382,54 @@ class SupervisorHandler(BaseHTTPRequestHandler):
                 result = self.server.controller.control(str(data.get("action", "")),
                            str(data.get("model", "")), data.get("presets"))
                 return self._json(200, result)
+            rec = new_record(self.command, parsed.path, self.headers, data,
+                             self.client_address[0])
             if parsed.path == "/models" and "reload" in parse_qs(parsed.query):
+                rec.status = 200
                 return self._json(200, self.server.controller.control("reload"))
             if parsed.path in ("/models/load", "/models/unload") and self.command == "POST":
                 action = "load" if parsed.path.endswith("/load") else "unload"
+                rec.status = 200
                 return self._json(200, self.server.controller.control(action, str(data.get("model", ""))))
             if self.command == "POST":
                 model = data.get("model")
-                with self.server.controller.lease(model if isinstance(model, str) else None):
-                    self._forward(body)
+                with self.server.controller.lease(
+                        model if isinstance(model, str) else None) as served:
+                    rec.model = served
+                    self._forward(body, rec)
             else:
-                self._forward(body)
+                self._forward(body, rec)
         except (ValueError, TypeError) as exc:
             if not self.response_started:
+                if rec is not None:
+                    rec.status = 400
                 self._json(400, {"error": str(exc)})
         except GatewayError as exc:
             if not self.response_started:
+                if rec is not None:
+                    rec.status = 503
                 self._json(503, {"error": str(exc)})
         except (httpx.HTTPError, OSError) as exc:
+            if rec is not None and not rec.status:
+                rec.status = 502
             if not self.response_started and not self.wfile.closed:
                 try:
                     self._json(502, {"error": f"gateway forwarding failed: {type(exc).__name__}"})
                 except OSError:
                     pass
             self.close_connection = True
+        finally:
+            if rec is not None:
+                rec.ms = int((time.monotonic() - started) * 1000)
+                self.server.metrics.append(rec)
 
-    def _forward(self, body: bytes) -> None:
+    def _forward(self, body: bytes, rec: RequestRecord) -> None:
         """Stream the private response without holding the model admission lock.
 
         Args:
             body: Decoded HTTP request body.
+            rec: The request's metrics record; gets the status, time-to-first-byte and
+                whatever usage the response reports.
 
         Raises:
             httpx.HTTPError: If the upstream request fails.
@@ -408,10 +437,14 @@ class SupervisorHandler(BaseHTTPRequestHandler):
         """
         headers = {key: value for key, value in self.headers.items()
                    if key.lower() not in HOP_HEADERS and key.lower() != "content-length"}
+        sniff: UsageSniffer | None = None
+        started = time.monotonic()
         with httpx.Client(timeout=httpx.Timeout(None, connect=10)) as client:
             with client.stream(self.command, self.server.backend_url + self.path,
                                headers=headers, content=body) as response:
                 self.send_response(response.status_code)
+                rec.status = response.status_code
+                sniff = UsageSniffer(response.headers.get("content-type", ""))
                 self.response_started = True
                 for key, value in response.headers.items():
                     if key.lower() not in HOP_HEADERS:
@@ -419,8 +452,14 @@ class SupervisorHandler(BaseHTTPRequestHandler):
                 self.send_header("Connection", "close")
                 self.end_headers()
                 for chunk in response.iter_raw():
+                    if not rec.ttfb_ms:
+                        rec.ttfb_ms = int((time.monotonic() - started) * 1000)
+                    sniff.feed(chunk)
                     self.wfile.write(chunk)
                     self.wfile.flush()
+        if sniff is not None:
+            for key, value in sniff.finish().items():
+                setattr(rec, key, value)
         self.close_connection = True
 
     do_GET = _handle
@@ -453,7 +492,8 @@ def run(launch_file: Path) -> int:
     initial = gateway.PRESETS_FILE.read_text()
     controller = AdmissionController(backend, config.CONFIG_FILE, initial)
     server = SupervisorServer((launch["host"], int(launch["port"])), controller,
-                              cfg.gateway.api_key, launch["control_token"], backend_url)
+                              cfg.gateway.api_key, launch["control_token"], backend_url,
+                              MetricsLog())
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
     except OSError:

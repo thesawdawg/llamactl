@@ -243,6 +243,7 @@ stem. Commands that print data accept `--json`. Exit codes: 0 success, 1 runtime
 | `llamactl up [--lan \| --host ADDR]` / `llamactl down` | start / stop the gateway |
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change the gateway and planning settings |
 | `llamactl ps` | gateway models and standalone servers with state, CPU, RAM and VRAM |
+| `llamactl stats [--since DAYS] [--by user\|model\|day\|endpoint]` | request usage the gateway recorded (tokens per user, model, day or endpoint) |
 | `llamactl load NAME` / `llamactl unload NAME` | load / unload a model in the gateway |
 | `llamactl stop [NAME \| --all]` | stop standalone servers (never the gateway) |
 | `llamactl logs NAME [-f] [-n LINES]` | print or follow a log; `NAME` is `gateway` or a server |
@@ -360,6 +361,20 @@ Leave out the `Authorization` header when no key is set. For an `embed` preset, 
 
 A standalone server (`serve --standalone`) has its own URL, shown by `llamactl ps`, and
 serves one model.
+
+## Request usage
+
+The gateway records one line per forwarded request — who asked, the endpoint and model,
+status, timings and the token counts llama.cpp reports — so `llamactl stats` can break
+usage down per user, model, day or endpoint, and Home shows today's totals. Requests that
+carry no identity are counted as `local` (this machine) or by their address. Standalone
+servers are not proxied and are not recorded.
+
+The user comes from upstream headers when a frontend sends them: Open-WebUI's
+`X-OpenWebUI-User-*` headers (set `ENABLE_FORWARD_USER_INFO_HEADERS=true` there), generic
+`X-Forwarded-User`-style proxy headers, then the OpenAI `user` request field. Token counts
+come from llama.cpp's own `usage`/`timings` response objects; streamed responses report
+them even when the client did not ask for `stream_options.include_usage`.
 
 ## Serving on your network
 

@@ -21,9 +21,9 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence, TextIO
 
-from . import (actions, cfgedit, gateway as gateway_mod, hardware, intents, library, network,
-               render, report, schema, support as support_mod, tuner, update as update_mod,
-               usage as usage_mod)
+from . import (actions, cfgedit, gateway as gateway_mod, hardware, intents, library,
+               metrics as metrics_mod, network, render, report, schema,
+               support as support_mod, tuner, update as update_mod, usage as usage_mod)
 from .usage import UsageProbe
 from .actions import ActionError
 from .calibration import Calibration
@@ -855,6 +855,15 @@ def cmd_ps(args: argparse.Namespace, sv: Services) -> int:
     return EXIT_OK
 
 
+def cmd_stats(args: argparse.Namespace, sv: Services) -> int:
+    """``llamactl stats``: what the gateway served, by user, model, day or endpoint."""
+    cutoff = 0.0 if args.since <= 0 else sv.now() - args.since * 86400
+    records = list(metrics_mod.read(metrics_mod.REQUESTS_FILE, cutoff))
+    sv.emit(args.json, report.stats_data(records, args.by, args.since),
+            render.render_stats)
+    return EXIT_OK
+
+
 def _usage_estimator(sv: Services) -> Callable[[str], tuple[int | None, str]]:
     """`usage.estimator` bound to the service's config, host, calibration and GGUF cache."""
     def info_for(path: str) -> ModelInfo | None:
@@ -1182,6 +1191,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--new-api-key", action="store_true",
                     help="generate a gateway API key, save it and print it once")
     add("ps", cmd_ps, "show gateway models and standalone servers", json_out=True)
+    sp = add("stats", cmd_stats, "request usage the gateway recorded: tokens by user, "
+             "model, day or endpoint", json_out=True)
+    sp.add_argument("--since", type=int, default=7, metavar="DAYS",
+                    help="days of history to include (0 = all; default 7)")
+    sp.add_argument("--by", choices=("user", "model", "day", "endpoint"), default="user",
+                    help="group rows by (default: user)")
     sp = add("load", cmd_load, "load a model in the gateway")
     sp.add_argument("name", metavar="NAME", help="model id as `llamactl ps` lists it")
     sp.add_argument("--no-wait", action="store_true", help="do not wait until it is loaded")
@@ -1205,7 +1220,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def is_read_only(args: argparse.Namespace) -> bool:
     """True for invocations that must not write any state file."""
-    return args.command in ("hw", "ls", "ps", "logs") or (
+    return args.command in ("hw", "ls", "ps", "logs", "stats") or (
         args.command == "plan" and not args.save) or (
         args.command == "config" and not args.pairs and not args.new_api_key)
 

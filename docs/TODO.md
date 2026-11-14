@@ -241,3 +241,15 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Retain full build/path, WSL advice and copy action with wrapping and scrolling
 - [x] Run focused summary and narrow-modal interaction checks only
 - [ ] Owner: full suite and manual terminal/hardware validation
+
+## Phase 28 - Request usage metrics (SPEC 7.1)
+
+- [x] `metrics.py`: request records, caller identity from upstream headers/body/peer,
+  SSE+JSON usage sniffer, JSONL store with rotation, tail reading and rollups
+- [x] Supervisor records every forwarded request (never `/__llamactl/` control),
+  resolves the leased model name, and keeps status/TTFT/duration even on failures
+- [x] `llamactl stats [--since DAYS] [--by user|model|day|endpoint] [--json]`,
+  read-only; Home gateway card shows today's requests and tokens
+- [x] Focused sniffer/identity/store/rollup checks plus an end-to-end supervisor test
+- [ ] Owner: real Open-WebUI traffic with ENABLE_FORWARD_USER_INFO_HEADERS, streaming
+  clients without include_usage, and `stats` output review

@@ -6,6 +6,11 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+- Record per-request gateway usage to `requests.jsonl`: caller identity from Open-WebUI
+  `X-OpenWebUI-User-*` headers, generic proxy user headers, the OpenAI `user` field or
+  the peer address, plus endpoint, resolved model, status, TTFT/duration and llama.cpp's
+  `usage`/`timings` token counts. New `llamactl stats [--since DAYS] [--by
+  user|model|day|endpoint]` reports it; Home's gateway card shows today's totals.
 - Simplify Home's hardware card and add a Details modal with Resources, Memory estimates
   and Runtime tabs, readable calibration evidence, wrapped text and optional WSL copy action.
 - Refine memory calibration with comparable model/architecture/backend fallbacks, hardware

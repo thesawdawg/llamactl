@@ -28,7 +28,8 @@ from textual.widget import Widget
 from textual.widgets import ContentSwitcher, Footer, Header, Label, ListItem, ListView
 from textual.worker import Worker, get_current_worker
 
-from . import actions, hardware, library, network, onboarding, planner, tuner, usage as usage_mod
+from . import (actions, hardware, library, metrics as metrics_mod, network, onboarding,
+               planner, tuner, usage as usage_mod)
 from .actions import ActionError
 from .calibration import Calibration
 from .config import Config
@@ -723,7 +724,9 @@ class LlamaCtl(App):
                                            self.infos.get)
             snap = gather(self.gateway, self.store, self.health,
                           usage=lambda st, models, sessions: usage_mod.served_usage(
-                              self.probe, st, models, sessions, estimate))
+                              self.probe, st, models, sessions, estimate),
+                          activity=lambda: metrics_mod.today_summary(
+                              metrics_mod.REQUESTS_FILE))
             self.post_message(ServingChanged(snap))
 
         self.run_bg(work, label="Checking the gateway", group="serving", exclusive=True,
