@@ -111,6 +111,8 @@ def speed_label(preset: Preset | None) -> str:
     if value is None or preset is None or preset.measured is None:
         return "-"
     m = preset.measured
+    if m.benchmark_kind == "decision":
+        return f"{m.latency_ms:.1f} ms decision"
     metric = "effective" if m.effective_tps else "generation" if m.gen_tps else "input"
     return f"{value:.1f} {metric} TPS"
 

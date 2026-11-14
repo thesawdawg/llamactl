@@ -19,6 +19,7 @@ class TuningGoals:
         min_gen_tps: Optional output-generation floor; zero disables it.
         max_context: Maximum tokens per slot; zero inherits the purpose ceiling.
         benchmark: Quick, normal or full workload suite.
+        max_latency_ms: Maximum measured request latency; zero disables it.
     """
 
     min_effective_tps: float = 20.0
@@ -26,6 +27,7 @@ class TuningGoals:
     min_gen_tps: float = 0.0
     max_context: int = 0
     benchmark: str = "normal"
+    max_latency_ms: float = 0.0
 
     def __post_init__(self) -> None:
         """Reject invalid goals before a search or configuration save.
@@ -33,9 +35,10 @@ class TuningGoals:
         Raises:
             ValueError: If a speed is negative/nonfinite or the context/mode is invalid.
         """
-        for value in (self.min_effective_tps, self.min_prompt_tps, self.min_gen_tps):
+        for value in (self.min_effective_tps, self.min_prompt_tps, self.min_gen_tps,
+                      self.max_latency_ms):
             if not math.isfinite(value) or value < 0:
-                raise ValueError("speed floors must be finite nonnegative numbers")
+                raise ValueError("speed floors and latency limit must be finite nonnegative numbers")
         if self.max_context < 0 or int(self.max_context) != self.max_context:
             raise ValueError("maximum context must be a nonnegative integer")
         if self.benchmark not in ("quick", "normal", "full"):
@@ -61,7 +64,8 @@ class TuningGoals:
             return cls(float(data.get("min_effective_tps", 20)),
                        float(data.get("min_prompt_tps", 0)),
                        float(data.get("min_gen_tps", 0)),
-                       context, str(data.get("benchmark", "normal")))
+                       context, str(data.get("benchmark", "normal")),
+                       float(data.get("max_latency_ms", 0)))
         except (TypeError, ValueError, OverflowError):
             return cls()
 
@@ -87,6 +91,21 @@ class TuningGoals:
         """
         return asdict(self)
 
+    @classmethod
+    def for_intent(cls, key: str) -> TuningGoals:
+        """Provide initial goals for a purpose without replacing stored goals.
+
+        Args:
+            key: Intent identifier.
+
+        Returns:
+            Decision latency goals or the existing generative defaults.
+        """
+        if key in ("decision", "decision-context"):
+            return cls(min_effective_tps=0, benchmark="full",
+                       max_latency_ms=500 if key == "decision" else 2000)
+        return cls()
+
 
 @dataclass(frozen=True)
 class TuningPolicy:
@@ -96,11 +115,13 @@ class TuningPolicy:
         cache: Allow cache precision and flash-attention changes.
         placement: Allow GPU layers, expert placement, fit and tensor split changes.
         threads: Allow the planner to choose generation threads.
+        batches: Allow decision batch/microbatch sizes to follow the tested context.
     """
 
     cache: bool = True
     placement: bool = True
     threads: bool = True
+    batches: bool = False
 
     @property
     def adjustable(self) -> frozenset[str]:
@@ -116,4 +137,6 @@ class TuningPolicy:
             keys.update(("gpu_layers", "n_cpu_moe", "fit", "fit_target", "tensor_split"))
         if self.threads:
             keys.add("threads")
+        if self.batches:
+            keys.update(("batch_size", "ubatch_size"))
         return frozenset(keys)

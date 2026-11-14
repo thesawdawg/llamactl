@@ -67,6 +67,15 @@ def measurement_guidance(measurement: Measurement | None, *, detailed: bool = Tr
     if measurement is None or not measurement.ok:
         return "Throughput not measured; memory fit alone does not prove a speed target."
     m = measurement
+    if m.benchmark_kind == "decision":
+        counts = ", ".join(f"{w.label}: {w.prompt_tokens:,} input, {w.request_s * 1000:.1f} ms, "
+                           f"{w.samples} samples" for w in m.workloads)
+        return (f"Decision latency: slowest workload median {m.latency_ms:.1f} ms; "
+                + (f"{1000 / m.latency_ms:.2f} requests/s at that latency. " if m.latency_ms > 0 else "") +
+                f"Input throughput {m.prompt_tps:.0f} tokens/s including request overhead; "
+                f"{m.benchmark_level} text-only System One suite, one four-option choice/request, "
+                f"{m.active_requests} active request(s); no generated tokens. "
+                + (counts if detailed else "Accuracy/calibration not measured."))
     effective = f"{m.effective_tps:.1f} TPS" if m.effective_tps else "unavailable (legacy)"
     speeds = (f"Effective turn output {effective}; "
               f"output generation {m.gen_tps:.1f} TPS; input processing {m.prompt_tps:.0f} TPS."

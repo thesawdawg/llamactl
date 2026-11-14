@@ -211,3 +211,33 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Clean config/cache/views after deletion; retain unrelated files and benchmark history
 - [x] Add focused CPU, deletion, CLI and UI-flow regression coverage and documentation
 - [ ] Owner: real CPU model benchmarks and full user test suite, including deletion on the target filesystem
+
+## Phase 25 - Native decision / System One profiles (SPEC 18)
+
+- [x] Recognize native GGUF decision heads and offer short-state and larger-context purposes
+- [x] Persist editable latency goals and preserve saved presets and explicit acceptance
+- [x] Benchmark native typed choices, validate probabilities and measure request-latency medians
+- [x] Size whole-request batches; expose fixed/adjustable batch permissions and CPU-only compatibility
+- [x] Show latency metrics and decision-specific explanations across TUI and CLI
+- [x] Add focused core/runner/CLI checks and document workload/quality limits
+- [x] Handle non-additive tokenization when building decision input; include benchmark failures in logs
+- [ ] Owner: real Clef-Flash CPU/GPU runs, UI suite, representative schemas and accuracy/calibration checks
+
+## Phase 26 - Comparable empirical memory calibration (SPEC 19)
+
+- [x] Prefer comparable model, architecture and balanced backend evidence
+- [x] Match hardware/build and model revision; separate CPU/GPU and workload groups
+- [x] Retain raw history and labelled legacy fallback with usable measurement/model counts
+- [x] Parse execution-pool KV/working buffers and apply component/residual corrections once
+- [x] Show Memory calibration provenance in hardware, budgets and CLI
+- [x] Add focused matching, balancing, component, history and presentation checks
+- [ ] Owner: full suite, real tuning results and hardware-panel validation
+
+## Phase 27 - Hardware summary and details (SPEC 20)
+
+- [x] Replace dense Home explanations with a compact resource/calibration summary
+- [x] Add toggleable Details modal with Resources, Memory estimates and Runtime tabs
+- [x] Organize evidence counts, correction, identity, selection rules and limits
+- [x] Retain full build/path, WSL advice and copy action with wrapping and scrolling
+- [x] Run focused summary and narrow-modal interaction checks only
+- [ ] Owner: full suite and manual terminal/hardware validation

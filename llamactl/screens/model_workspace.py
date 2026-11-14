@@ -14,6 +14,7 @@ from textual.widgets import Button, Collapsible, DataTable, Footer, Header, Inpu
 from .. import actions, schema
 from ..config import Preset, Profile
 from ..goals import TuningGoals
+from ..decision import DECISION_HELP
 from ..guidance import (BENCHMARK_HELP, SEARCH_HELP, SPEED_HELP, context_guidance,
                         launch_guidance, measurement_guidance)
 from ..gguf import ModelInfo
@@ -54,6 +55,7 @@ def goal_changes(saved: TuningGoals | None, candidate: TuningGoals) -> list[tupl
               ("min_effective_tps", "Goal: effective output TPS"),
               ("min_prompt_tps", "Goal: input TPS floor"),
               ("min_gen_tps", "Goal: output TPS floor"),
+              ("max_latency_ms", "Goal: maximum request latency (ms)"),
               ("benchmark", "Goal: benchmark level"))
     return [(label, str(getattr(saved, key)) if saved else "Not saved",
              str(getattr(candidate, key))) for key, label in fields
@@ -158,6 +160,7 @@ class ModelWorkspace(Screen[None]):
     ModelWorkspace #workspace_body { padding: 0 2; }
     ModelWorkspace .step { text-style: bold; margin-top: 1; }
     ModelWorkspace Input, ModelWorkspace Select { width: 100%; }
+    ModelWorkspace Label { width: 100%; height: auto; text-wrap: wrap; text-overflow: fold; }
     ModelWorkspace #workspace_status { height: auto; color: $text-muted; }
     """
 
@@ -185,18 +188,24 @@ class ModelWorkspace(Screen[None]):
                 yield Button("Use GGUF limit", id="goal_model_limit",
                              disabled=not self.info.ctx_train)
             yield Label("Minimum effective output tokens/s (per turn: new input + generation)"
-                        if not self.info.is_embedding else "Effective output TPS: N/A for embeddings")
+                        if not (self.info.is_embedding or self.info.is_decision) else "Output TPS: N/A for this model")
             yield Input("20", id="goal_effective", validators=[Number(minimum=0)],
-                        disabled=self.info.is_embedding)
+                        disabled=self.info.is_embedding or self.info.is_decision)
+            yield Label("Maximum request latency in milliseconds (0 = off)")
+            yield Input("0", id="goal_latency", validators=[Number(minimum=0)])
             yield Static("Includes the wait for new-input processing. Generation TPS describes "
                          "streaming speed; it has a separate optional floor."
-                         if not self.info.is_embedding else
+                         if not (self.info.is_embedding or self.info.is_decision) else
+                         DECISION_HELP if self.info.is_decision else
                          "No output-generation target; optional input TPS applies to embeddings.",
                          markup=False)
             yield Label("Benchmark level")
-            yield Select([("Quick — 2k turn", "quick"),
+            yield Select(([('Quick — short decision', 'quick'),
+                           ('Normal — short + 2k decision', 'normal'),
+                           ('Full — decision context occupancies', 'full')]
+                          if self.info.is_decision else [("Quick — 2k turn", "quick"),
                           ("Normal — 2k turn + turn at 25k occupancy", "normal"),
-                          ("Full — 5%, 25%, 50%, 75%, 95% occupancy", "full")],
+                          ("Full — 5%, 25%, 50%, 75%, 95% occupancy", "full")]),
                          value="normal", allow_blank=False, id="goal_benchmark",
                          disabled=self.info.is_embedding)
             yield Static("One active request. Use Full to check high-occupancy speed."
@@ -204,19 +213,21 @@ class ModelWorkspace(Screen[None]):
                          "Embedding tuning measures a fixed input; occupancy suites do not apply.",
                          markup=False)
             with Collapsible(title="How speed goals and benchmarks work", collapsed=True):
-                yield Static(SPEED_HELP if not self.info.is_embedding else
+                yield Static(DECISION_HELP if self.info.is_decision else SPEED_HELP if not self.info.is_embedding else
                              "Embeddings use input TPS and fixed-input latency. "
                              "Reranking and vision need task-specific workloads.", markup=False)
-                if not self.info.is_embedding:
+                if not (self.info.is_embedding or self.info.is_decision):
                     yield Static(BENCHMARK_HELP, markup=False)
             with Collapsible(title="Advanced speed limits", collapsed=True):
                 yield Label("Minimum input-processing tokens/s (0 = off)")
                 yield Input("0", id="goal_prompt", validators=[Number(minimum=0)])
                 yield Label("Minimum output-generation tokens/s (0 = off)")
                 yield Input("0", id="goal_generation", validators=[Number(minimum=0)],
-                            disabled=self.info.is_embedding)
+                            disabled=self.info.is_embedding or self.info.is_decision)
             yield Label("2. Review a plan or measure candidates", classes="step")
-            yield Static("Finds the largest tested context meeting every speed floor. "
+            yield Static("Finds the largest tested context meeting the enabled latency/input limits. "
+                         "Review a candidate before saving it." if self.info.is_decision else
+                         "Finds the largest tested context meeting every speed floor. "
                          "Review a candidate before saving it.", markup=False)
             with Collapsible(title="What planning and tuning may change", collapsed=True):
                 yield Static(SEARCH_HELP, markup=False)
@@ -275,10 +286,11 @@ class ModelWorkspace(Screen[None]):
             None.
         """
         preset = self.app.cfg.preset(self.model, self.key)
-        goals = preset.goals if preset else TuningGoals()
+        goals = actions.tuning_goals(self.app.cfg, self.model, self.key)
         if load_goals:
             for name, value in (("context", goals.max_context), ("effective", goals.min_effective_tps),
-                                ("prompt", goals.min_prompt_tps), ("generation", goals.min_gen_tps)):
+                                ("prompt", goals.min_prompt_tps), ("generation", goals.min_gen_tps),
+                                ("latency", goals.max_latency_ms)):
                 self.query_one(f"#goal_{name}", Input).value = str(value)
             self.query_one("#goal_benchmark", Select).value = goals.benchmark
         ent = self.app.cfg.models.get(self.model)
@@ -358,9 +370,10 @@ class ModelWorkspace(Screen[None]):
         try:
             return TuningGoals(
                 max_context=int(self.query_one("#goal_context", Input).value),
-                min_effective_tps=float(self.query_one("#goal_effective", Input).value),
+                min_effective_tps=0 if self.info.is_decision else float(self.query_one("#goal_effective", Input).value),
                 min_prompt_tps=float(self.query_one("#goal_prompt", Input).value),
-                min_gen_tps=float(self.query_one("#goal_generation", Input).value),
+                min_gen_tps=0 if self.info.is_decision else float(self.query_one("#goal_generation", Input).value),
+                max_latency_ms=float(self.query_one("#goal_latency", Input).value),
                 benchmark=str(self.query_one("#goal_benchmark", Select).value))
         except (ValueError, OverflowError) as error:
             self.query_one("#workspace_status", Static).update(str(error))

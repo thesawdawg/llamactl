@@ -574,7 +574,7 @@ def finish(cfg: Config, draft: Draft, infos: dict[str, ModelInfo], host: Host,
             model=draft.model, intent=intent.key, preset=chosen.name, created=chosen.created,
             served=served, url=out.url, urls=out.urls, exposed=out.exposed, new_key=new_key,
             snippet=actions.curl_snippet(url, served, api_key=bool(cfg.gateway.api_key),
-                                         embedding=info.is_embedding),
+                                         embedding=info.is_embedding, decision=info.is_decision),
             start_gateway=draft.start_gateway and runnable, tune=draft.tune and runnable,
             bin_changed=bin_changed, dirs_changed=dirs_changed)
     cfg.save()

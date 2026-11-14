@@ -106,7 +106,7 @@ def tuning_goals(cfg: Config, model: str, key: str,
         Validated goals without mutating configuration.
     """
     preset = cfg.preset(model, key)
-    return goals if goals is not None else preset.goals if preset else TuningGoals()
+    return goals if goals is not None else preset.goals if preset else TuningGoals.for_intent(key)
 
 
 def store_plan(cfg: Config, model: str, plan: Plan, *, activate: bool = False,
@@ -137,7 +137,7 @@ def store_plan(cfg: Config, model: str, plan: Plan, *, activate: bool = False,
         raise ActionError(f"the '{plan.intent}' preset is {old.source}; it would be replaced "
                           "by an estimate (use --force to do that)")
     preset = Preset(plan.intent, plan.profile, ESTIMATED,
-                    goals=old.goals if old else TuningGoals())
+                    goals=old.goals if old else TuningGoals.for_intent(plan.intent))
     if save:
         save_preset(cfg, model, preset, activate=activate)
     else:
@@ -762,23 +762,28 @@ def count_presets(ini: Path) -> int:
 
 
 def curl_snippet(base_url: str, model: str | None, *, api_key: bool = False,
-                 embedding: bool = False) -> str:
-    """A one-line ``curl`` call against an OpenAI-compatible endpoint.
+                 embedding: bool = False, decision: bool = False) -> str:
+    """A one-line ``curl`` call against the model's native endpoint.
 
     Args:
         base_url: Server URL without ``/v1``.
         model: Model id to put in the request, or None to leave it out (standalone servers).
         api_key: Add an Authorization header with a ``YOUR_API_KEY`` placeholder.
         embedding: Call ``/v1/embeddings`` instead of chat completions.
+        decision: Call ``/v1/systemone`` with a typed decision request.
 
     Returns:
         The command line.
     """
     body: dict = {"input": "Hello"} if embedding else {
         "messages": [{"role": "user", "content": "Hello"}]}
+    if decision:
+        body = {"state": "Checkout is failing and orders are blocked.", "questions": {
+            "route": {"type": "choice", "instructions": "Which team should handle this?",
+                      "criteria": {"billing": "Payments", "technical": "Bugs or outages"}}}}
     if model:
         body = {"model": model, **body}
-    path = "/v1/embeddings" if embedding else "/v1/chat/completions"
+    path = "/v1/systemone" if decision else "/v1/embeddings" if embedding else "/v1/chat/completions"
     auth = " -H 'Authorization: Bearer YOUR_API_KEY'" if api_key else ""
     return (f"curl {base_url.rstrip('/')}{path} -H 'Content-Type: application/json'{auth} "
             f"-d '{json.dumps(body)}'")

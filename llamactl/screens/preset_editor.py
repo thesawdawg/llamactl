@@ -109,6 +109,8 @@ class PresetEditor(Screen[Profile | None]):
     def _disabled_reason(self, s: schema.Setting) -> str:
         """Why a field is disabled for this model/host, or ''."""
         if self.info is not None:
+            if self.info.is_decision and s.group == Group.SAMPLING:
+                return "native decision probabilities use the model's head calibration, not text sampling"
             if s.key in ("n_cpu_moe", "override_tensor") and self.info.expert_count == 0:
                 return "not a MoE model"
         if s.key == "tensor_split" and len(self.host.gpus) < 2:

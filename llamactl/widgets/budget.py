@@ -48,6 +48,7 @@ class BudgetPanel(Vertical):
         yield ProgressBar(id="ram_bar", total=100, show_eta=False)
         yield Label("", classes="verdict")
         yield Label("", classes="nums cache_layout")
+        yield Label("", classes="nums memory_calibration")
 
     def update_budget(self, budget: Budget, host: Host, headroom_pct: float = 10,
                       expert_ram: int = 0, verdict_text: str = "") -> None:
@@ -64,6 +65,7 @@ class BudgetPanel(Vertical):
         """
         if budget.cpu_only:
             host, expert_ram = host.for_cpu(), 0
+        self.query_one(".memory_calibration", Label).update(budget.calibration_note)
         total = budget.total() or 1
         if expert_ram:
             parts = [budget.weights - expert_ram, expert_ram,

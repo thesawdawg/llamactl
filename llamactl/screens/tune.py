@@ -26,6 +26,7 @@ from ..config import Preset, Profile
 from .model_workspace import goal_changes, profile_changes
 from .preset_editor import PresetEditor
 from ..hardware import Host
+from ..decision import DECISION_HELP
 from ..intents import Intent
 from ..measure import Measurement
 from ..planner import GB, Plan
@@ -94,6 +95,7 @@ def trial_cells(index: int, summary: str, m: Measurement | None,
     memory = f"{m.ram_used / GB:.1f} GB RAM" if cpu_only else f"{m.vram_used / GB:.1f} GB"
     return (str(index), change, ctx, moe, f"{m.load_s:.0f}", memory,
             f"{m.prompt_tps:.0f}", f"{m.gen_tps:.1f}" if m.gen_tps else "-",
+            f"{m.latency_ms:.1f}" if m.benchmark_kind == "decision" else
             f"{m.effective_tps:.1f}" if m.effective_tps else "-", out)
 
 
@@ -129,7 +131,10 @@ def summary_text(plan: Plan, outcome: TuneOutcome, active: bool) -> Text:
     best, m = r.best, r.measurement
     if r.baseline is not None and r.baseline.ok and r.baseline_profile is not None:
         ctx = r.baseline_profile.ctx_size // max(1, r.baseline_profile.parallel)
-        t.append(f"Candidate change: {best.ctx_per_slot - ctx:+,} tokens/request; "
+        t.append((f"Candidate change: {best.ctx_per_slot - ctx:+,} tokens/request; "
+                  f"{m.latency_ms - r.baseline.latency_ms:+.1f} ms request latency.\n")
+                 if m.benchmark_kind == "decision" else
+                 f"Candidate change: {best.ctx_per_slot - ctx:+,} tokens/request; "
                  f"{m.effective_tps - r.baseline.effective_tps:+.1f} effective TPS; "
                  f"{m.gen_tps - r.baseline.gen_tps:+.1f} generation TPS.\n")
     size = m.ram_used if best.profile.cpu_only else m.vram_used
@@ -238,10 +243,13 @@ class TuneScreen(ModalScreen[str | None]):
                     yield Static("", id="t_context_hint", markup=False)
                     yield Label("Minimum effective output TPS (0 = off)")
                     yield Input("20", id="t_effective", validators=[Number(minimum=0)],
-                                disabled=self.info.is_embedding)
-                    yield Label("Minimum generation TPS (0 = off; 18 for streaming)")
+                                disabled=self.info.is_embedding or self.info.is_decision)
+                    yield Label("Maximum request latency in milliseconds (0 = off)")
+                    yield Input("0", id="t_latency", validators=[Number(minimum=0)])
+                    yield Label("Generation TPS: N/A for native decisions" if self.info.is_decision else
+                                "Minimum generation TPS (0 = off; 18 for streaming)")
                     yield Input("0", id="t_generation", validators=[Number(minimum=0)],
-                                disabled=self.info.is_embedding)
+                                disabled=self.info.is_embedding or self.info.is_decision)
                     yield Label("Minimum input TPS (0 = off)")
                     yield Input("0", id="t_prompt", validators=[Number(minimum=0)])
                     yield Label("Benchmark suite")
@@ -251,7 +259,10 @@ class TuneScreen(ModalScreen[str | None]):
                     yield Checkbox("Allow cache precision / flash-attention changes", True, id="t_cache")
                     yield Checkbox("Allow GPU / expert placement changes", True, id="t_placement")
                     yield Checkbox("Allow planner to choose generation threads", True, id="t_threads")
-                    yield Static("Context is searched up to your ceiling. Unchecked groups and all "
+                    if self.info.is_decision:
+                        yield Checkbox("Allow decision batch sizes to follow context", True, id="t_batches")
+                    yield Static(DECISION_HELP if self.info.is_decision else
+                                 "Context is searched up to your ceiling. Unchecked groups and all "
                                  "other parameters, including slots and batch sizes, stay fixed. "
                                  "Edit any starting parameter with Edit model settings.\n"
                                  "The first launch benchmarks this reviewed profile. The baseline "
@@ -260,7 +271,7 @@ class TuneScreen(ModalScreen[str | None]):
                                  "loopback, a temporary port, no API key and no idle sleep. "
                                  "Sampling defaults remain in the saved candidate.", markup=False)
                 with Collapsible(title="Speed metrics and benchmark coverage", collapsed=True):
-                    yield Static(SPEED_HELP + "\n" + BENCHMARK_HELP, markup=False)
+                    yield Static(DECISION_HELP if self.info.is_decision else SPEED_HELP + "\n" + BENCHMARK_HELP, markup=False)
             yield DataTable(id="t_trials", cursor_type="row")
             yield Label("", id="t_progress")
             with VerticalScroll(id="t_results", classes="t_scroll"):
@@ -282,13 +293,14 @@ class TuneScreen(ModalScreen[str | None]):
         """Fill the title and columns, then run the pre-flight check."""
         a = self.app
         self._saved = a.cfg.preset(self.model, self.intent.key)
-        self.goals = self.goals or (self._saved.goals if self._saved else TuningGoals())
+        self.goals = actions.tuning_goals(a.cfg, self.model, self.intent.key, self.goals)
         comparison = self.query_one("#t_comparison", DataTable)
         comparison.add_columns("Setting", "Saved / reviewed baseline", "Candidate")
         comparison.display = False
         workloads = self.query_one("#t_workloads", DataTable)
-        workloads.add_columns("Workload", "New input", "Cached", "Output", "Turn s",
-                              "Turn TPS", "In TPS", "Out TPS", "Samples")
+        workloads.add_columns("Workload", "New input", "Cached", "Output", "Request s",
+                              "Latency ms" if self.info.is_decision else "Turn TPS",
+                              "In TPS", "Out TPS", "Samples")
         workloads.display = False
         self.query_one("#t_title", Label).update(
             f"Tune {a.alias_of(self.model)} for {self.intent.label}  "
@@ -296,13 +308,14 @@ class TuneScreen(ModalScreen[str | None]):
             f"{tuner.trial_budget(self.info, self.trials)} trials)")
         t = self.query_one("#t_trials", DataTable)
         for label, key in COLUMNS:
-            t.add_column(label, key=key)
+            t.add_column("latency ms" if key == "effective" and self.info.is_decision else label, key=key)
         self.set_interval(ELAPSED_EVERY, self._tick)
         self._buttons()
         self.base, self.source = actions.tuning_profile(a.cfg, self.info, a.host, self.intent,
                                                        a.calibration, goals=self.goals)
         for key, value in (("context", self.goals.max_context), ("effective", self.goals.min_effective_tps),
-                           ("generation", self.goals.min_gen_tps), ("prompt", self.goals.min_prompt_tps)):
+                           ("generation", self.goals.min_gen_tps), ("prompt", self.goals.min_prompt_tps),
+                           ("latency", self.goals.max_latency_ms)):
             self.query_one(f"#t_{key}", Input).value = str(value)
         self.query_one("#t_benchmark", Select).value = self.goals.benchmark
         self._show_setup()
@@ -365,9 +378,10 @@ class TuneScreen(ModalScreen[str | None]):
         """
         return TuningGoals(
             max_context=int(self.query_one("#t_context", Input).value),
-            min_effective_tps=float(self.query_one("#t_effective", Input).value),
-            min_gen_tps=float(self.query_one("#t_generation", Input).value),
+            min_effective_tps=0 if self.info.is_decision else float(self.query_one("#t_effective", Input).value),
+            min_gen_tps=0 if self.info.is_decision else float(self.query_one("#t_generation", Input).value),
             min_prompt_tps=float(self.query_one("#t_prompt", Input).value),
+            max_latency_ms=float(self.query_one("#t_latency", Input).value),
             benchmark=str(self.query_one("#t_benchmark", Select).value))
 
     @on(Input.Changed, "#t_context")
@@ -435,7 +449,8 @@ class TuneScreen(ModalScreen[str | None]):
         self.policy = TuningPolicy(
             cache=self.query_one("#t_cache", Checkbox).value,
             placement=self.query_one("#t_placement", Checkbox).value and not self.base.cpu_only,
-            threads=self.query_one("#t_threads", Checkbox).value)
+            threads=self.query_one("#t_threads", Checkbox).value,
+            batches=self.info.is_decision and self.query_one("#t_batches", Checkbox).value)
         self.preflight()
 
     @on(Button.Pressed, "#setup")
@@ -672,8 +687,11 @@ class TuneScreen(ModalScreen[str | None]):
                     for row in goal_changes(self._saved.goals if self._saved else None, self.goals):
                         comparison.add_row(*row)
                 old_measurement = result.baseline
-                comparison.add_row("Effective TPS: reviewed baseline → candidate",
+                comparison.add_row("Latency ms: reviewed baseline → candidate" if self.info.is_decision else
+                                   "Effective TPS: reviewed baseline → candidate",
+                                   f"{old_measurement.latency_ms:.1f}" if self.info.is_decision and old_measurement else
                                    f"{old_measurement.effective_tps:.1f}" if old_measurement and old_measurement.effective_tps else "Not measured",
+                                   f"{result.measurement.latency_ms:.1f}" if self.info.is_decision else
                                    f"{result.measurement.effective_tps:.1f}")
                 if comparison.row_count == 0:
                     comparison.add_row("Launch settings", "Current", "Unchanged")
@@ -683,7 +701,8 @@ class TuneScreen(ModalScreen[str | None]):
                 for item in result.measurement.workloads:
                     workloads.add_row(item.label, str(item.prompt_tokens),
                                       str(item.cached_tokens), str(item.generated_tokens),
-                                      f"{item.request_s:.2f}", f"{item.effective_tps:.1f}",
+                                      f"{item.request_s:.2f}",
+                                      f"{item.request_s * 1000:.1f}" if self.info.is_decision else f"{item.effective_tps:.1f}",
                                       f"{item.prompt_tps:.1f}", f"{item.gen_tps:.1f}",
                                       str(item.samples))
                 workloads.display = bool(workloads.row_count)

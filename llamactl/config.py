@@ -229,7 +229,8 @@ class Preset:
         return cls(intent=str(data.get("intent") or name),
                    profile=Profile.from_dict(data.get("profile") or {}),
                    source=str(data.get("source") or "edited"), measured=measured,
-                   goals=TuningGoals.from_dict(data.get("goals")))
+                   goals=(TuningGoals.from_dict(data["goals"]) if "goals" in data else
+                          TuningGoals.for_intent(str(data.get("intent") or name))))
 
     def to_dict(self) -> dict:
         """Serialise to a JSON-able dict."""

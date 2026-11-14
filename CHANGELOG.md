@@ -6,6 +6,18 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+- Simplify Home's hardware card and add a Details modal with Resources, Memory estimates
+  and Runtime tabs, readable calibration evidence, wrapped text and optional WSL copy action.
+- Refine memory calibration with comparable model/architecture/backend fallbacks, hardware
+  and build matching, separate CPU/workload groups, model-balanced evidence, and logged KV
+  and working-buffer corrections. Show usable tuning measurements and provenance in the
+  hardware panel, budgets and CLI; retain labelled legacy history.
+- Fix decision tuning stopping after warmup when repeated text merges tokenizer boundaries;
+  expand input until its measured token count fills the workload and retain benchmark errors
+  in the trial log.
+- Add native Decision / System One and Decision context profiles with editable request-latency
+  limits, `/v1/systemone` benchmarks, probability validation, latency reports and whole-request
+  batch sizing for Clef. Keep CPU-only mode, reviewed settings and explicit acceptance.
 - Wrap preset editor help, warnings, budget details and command previews within their
   containers; let tensor-placement example buttons reflow on narrow forms.
 - Add CPU-only tuning and saved execution profiles, off by default on GPU hosts. Use RAM-only

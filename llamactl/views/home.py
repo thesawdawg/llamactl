@@ -9,7 +9,7 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import DataTable, OptionList, Static
+from textual.widgets import Button, DataTable, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .. import actions, hardware, network
@@ -19,6 +19,7 @@ from ..hardware import Host
 from ..guidance import context_guidance, measurement_guidance, named_preset
 from ..intents import by_key
 from ..screens.confirm import ConfirmScreen
+from ..screens.hardware import HardwareDetails
 from ..serving import (GW_RUNNING, GW_STARTING, GW_STOPPED, GW_STOPPING, GW_UNHEALTHY,
                        ServingSnapshot, gateway_state)
 from ..suggest import Suggestion, binary_found, next_steps
@@ -66,7 +67,7 @@ def _usage_line(label: str, used: float, total: float, note: str = "") -> Text:
 
 def hardware_text(host: Host, calibration: Calibration, bin_dir: str, found: bool,
                   build: str, windows_ram: int | None = None) -> Text:
-    """The hardware card: devices with usage bars, RAM, CPU, calibration and llama.cpp.
+    """Summarize resources and calibration without the advanced explanation.
 
     Args:
         host: Host snapshot.
@@ -89,28 +90,21 @@ def hardware_text(host: Host, calibration: Calibration, bin_dir: str, found: boo
         lines.append(Text("no GPU found: models run on the CPU", style="yellow"))
     lines.append(_usage_line("RAM", host.ram_total - host.ram_free, host.ram_total,
                              "shared with the GPU" if host.unified else ""))
-    lines.append(Text(f"{'CPU':<8}{host.cpu_name or '?'}"))
-    lines.append(Text(f"{'':<8}{host.cpu_threads} threads, {host.cpu_cores} cores", style="dim"))
-    factors = []
-    for backend in dict.fromkeys(g.backend for g in host.gpus):
-        n = sum(1 for t in calibration.trials if t.backend == backend and t.ratio() is not None)
-        factors.append(f"{backend} x{calibration.factor(backend):.2f} ({n} trial{'s' * (n != 1)})"
-                       if n else f"{backend} not calibrated yet")
-    if factors:
-        lines.append(Text(f"{'Fit est':<8}" + ", ".join(factors)))
-    lines.append(Text(f"{'Build':<8}" + (build or ("unknown" if found else "llama-server not found")),
-                      style="" if found else "red"))
-    lines.append(Text(f"{'':<8}{bin_dir}", style="dim"))
+    lines.append(Text(f"{'CPU':<8}{host.cpu_threads} threads, {host.cpu_cores} cores"))
+    count = sum(e.samples for e in calibration.summaries(host, build).values())
+    status = (f"{count} usable candidate measurement{'s' if count != 1 else ''}"
+              if count else "No comparable measurements yet; using model estimates")
+    lines.append(Text(f"Memory calibration: {status}", style="dim"))
+    lines.append(Text("llama.cpp: " + ("installed" if found else "llama-server not found"),
+                      style="dim" if found else "red"))
     if network.wsl_mode() is not None:
-        if advice := hardware.wsl_advice(host, windows_ram):
-            lines.append(Text(f"{'WSL':<8}{advice.text}"))
-            for ln in advice.snippet.rstrip("\n").split("\n"):
-                lines.append(Text(f"{'':<8}{ln}", style="dim"))
-            lines.append(Text(f"{'':<8}then run `wsl --shutdown` in Windows  (w copies)",
-                              style="dim"))
+        advice = hardware.wsl_advice(host, windows_ram)
+        if advice:
+            lines.append(Text("WSL: more RAM may be available; see details" if advice.worth
+                              else "WSL: memory allowance checked; see details",
+                              style="yellow" if advice.worth else "dim"))
         else:
-            lines.append(Text(f"{'WSL':<8}Windows RAM unknown: set it in Settings to see "
-                              "whether WSL can use more", style="yellow"))
+            lines.append(Text("WSL: set Windows RAM in Settings for advice", style="dim"))
     return Text("\n").join(lines)
 
 
@@ -162,6 +156,7 @@ class HomeView(BaseView):
         Binding("d", "stop_gateway", "Stop gateway"),
         Binding("y", "copy_url", "Copy URL"),
         Binding("c", "copy_snippet", "Copy curl"),
+        Binding("h", "hardware_details", "Hardware details"),
         Binding("w", "copy_wslconfig", "Copy .wslconfig", show=False),
     ]
     # The -narrow / -wide.-short rules key off classes of the screen (an ancestor), so this
@@ -172,11 +167,12 @@ class HomeView(BaseView):
     #home_row { height: 1fr; }
     #home_left { width: 1fr; height: 1fr; }
     #home_right { width: 1fr; height: 1fr; }
-    #hw_card, #gw_card, #loaded_box, #steps_box { border: round $primary; padding: 0 1;
+    #hw_box, #gw_card, #loaded_box, #steps_box { border: round $primary; padding: 0 1;
         border-title-color: $accent; border-title-style: bold; }
-    #hw_card:focus-within, #gw_card:focus-within, #loaded_box:focus-within,
+    #hw_box:focus-within, #gw_card:focus-within, #loaded_box:focus-within,
         #steps_box:focus-within { border: round $accent; }
-    #hw_card { height: auto; }
+    #hw_box, #hw_card { height: auto; }
+    #hardware_details { height: 1; min-width: 0; border: none; padding: 0 1; }
     #gw_card { height: 1fr; }
     #gw_snippet { margin-top: 1; color: $text-muted; }
     #loaded_box { height: auto; max-height: 12; }
@@ -202,7 +198,9 @@ class HomeView(BaseView):
         """Hardware and gateway cards on the left, loaded models and next steps on the right."""
         with Horizontal(id="home_row"):
             with Vertical(id="home_left"):
-                yield Static("", id="hw_card")
+                with Vertical(id="hw_box"):
+                    yield Static("", id="hw_card")
+                    yield Button("Details (h)", id="hardware_details")
                 with VerticalScroll(id="gw_card"):
                     yield Static("", id="gw_info")
                     yield Static("", id="gw_snippet")
@@ -218,7 +216,7 @@ class HomeView(BaseView):
 
     def on_mount(self) -> None:
         """Set the card titles, build the loaded table and draw everything."""
-        self.query_one("#hw_card").border_title = "Hardware"
+        self.query_one("#hw_box").border_title = "Hardware · memory used / total"
         self.query_one("#gw_card").border_title = "Gateway"
         self.query_one("#loaded_box").border_title = "Loaded now"
         self.query_one("#steps_box").border_title = "Next steps (Enter)"
@@ -402,6 +400,18 @@ class HomeView(BaseView):
             self.focus_primary()            # the first render may come after the view was shown
 
     # -- actions ----------------------------------------------------------------------
+
+    @on(Button.Pressed, "#hardware_details")
+    def action_hardware_details(self) -> None:
+        """Open the full resource, calibration and runtime snapshot.
+
+        Returns:
+            None.
+        """
+        a = self.app
+        self.app.push_screen(HardwareDetails(
+            a.host, a.calibration, a.cfg.bin_dir, binary_found(a.cfg), a.build,
+            a.cfg.wsl_windows_ram))
 
     @on(OptionList.OptionSelected, "#steps")
     def _step_chosen(self, event: OptionList.OptionSelected) -> None:

@@ -170,11 +170,12 @@ def render_hw(d: dict, style: Style) -> str:
         ("Unified memory", "yes (GPU memory is system RAM)" if d["unified"] else "no"),
     ], "  ")]
     cal = d["calibration"]
-    lines += ["", heading("Estimate calibration", style)]
+    lines += ["", heading("Memory calibration", style)]
     if cal:
-        lines.append(kv([(b, f"x{c['factor']:.2f} from {c['trials']} measured trial"
-                             f"{'s' * (c['trials'] != 1)}" if c["trials"] else "x1.00 (nothing measured yet)")
+        lines.append(kv([(b, c.get("description", "uncalibrated"))
                          for b, c in cal.items()], "  "))
+        lines.append("  Counts candidate measurements, not whole tuning runs. Model estimates prefer "
+                     "comparable model/architecture evidence; failed and hybrid trials are excluded.")
     else:
         lines.append("  not applicable without a GPU")
     ll = d["llama_cpp"]
@@ -324,14 +325,20 @@ def render_tune(d: dict, style: Style) -> str:
             before = baseline["measurement"]
             profile = baseline["profile"]
             ctx = profile["ctx_size"] // max(1, profile["parallel"])
-            lines.append(f"  baseline → candidate: {best['ctx_per_slot'] - ctx:+,} tokens/request, "
+            lines.append((f"  baseline → candidate: {best['ctx_per_slot'] - ctx:+,} tokens/request, "
+                          f"{Measurement.from_dict(m).latency_ms - Measurement.from_dict(before).latency_ms:+.1f} ms latency")
+                         if m.get("benchmark_kind") == "decision" else
+                         f"  baseline → candidate: {best['ctx_per_slot'] - ctx:+,} tokens/request, "
                          f"{m.get('effective_tps', 0) - before.get('effective_tps', 0):+.1f} effective TPS, "
                          f"{m['gen_tps'] - before['gen_tps']:+.1f} generation TPS")
         lines.append("  " + measurement_guidance(Measurement.from_dict(m)))
         lines.append(kv([
             ("context", f"{best['ctx_per_slot']} per slot, {best['cache_type']} KV, {best['verdict']}"),
-            ("speed", f"{m['gen_tps']:.1f} tok/s generation, {m['prompt_tps']:.1f} tok/s prompt"),
-            ("effective output", f"{m.get('effective_tps', 0):.1f} tok/s per turn "
+            ("speed", f"{Measurement.from_dict(m).latency_ms:.1f} ms decision latency" if m.get("benchmark_kind") == "decision" else
+             f"{m['gen_tps']:.1f} tok/s generation, {m['prompt_tps']:.1f} tok/s prompt"),
+            ("output" if m.get("benchmark_kind") == "decision" else "effective output",
+             "N/A: typed decisions, no generated tokens" if m.get("benchmark_kind") == "decision" else
+             f"{m.get('effective_tps', 0):.1f} tok/s per turn "
              "(new input + generation)"),
             ("memory", f"{gb(m['vram_used'])} VRAM, {gb(m['ram_used'])} RAM"),
         ], "  "))
@@ -345,11 +352,14 @@ def render_tune(d: dict, style: Style) -> str:
             speed = workload.get("generated_tokens", 0) / elapsed if elapsed > 0 else 0
             cached = f" + {workload['cached_tokens']} cached" if workload.get("cached_tokens") else ""
             samples = f" (median of {workload['samples']})" if workload.get("samples", 1) > 1 else ""
-            lines.append(f"  {workload['label']}: {workload['prompt_tokens']} new input{cached} "
+            lines.append((f"  {workload['label']}: {workload['prompt_tokens']} input tokens, "
+                          f"{elapsed * 1000:.1f} ms/request{samples}") if m.get("benchmark_kind") == "decision" else
+                         f"  {workload['label']}: {workload['prompt_tokens']} new input{cached} "
                          f"tokens, {speed:.1f} effective tok/s per turn{samples}")
         lines.append(f"  saved as the '{d['intent']}' preset; applies on next load"
                      if d.get("saved", True) else "  candidate only; saved preset unchanged")
-    lines.append(f"  calibration factor now x{d['calibration_factor']:.2f}")
+    lines.append("  memory calibration: " + d["memory_calibration"] if d.get("memory_calibration") else
+                 f"  calibration factor now x{d['calibration_factor']:.2f}")
     if d["gateway_reloaded"]:
         lines.append("  gateway reloaded")
     return "\n".join(lines)

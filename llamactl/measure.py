@@ -115,6 +115,8 @@ class Measurement:
         benchmark_level: Suite used at measurement time; empty for legacy data.
         active_requests: Simultaneously active requests in this benchmark.
         kv_bytes: Cache bytes reported in the llama.cpp load log, zero if unknown.
+        benchmark_kind: Native decision benchmark or text generation/legacy.
+        compute_bytes: Logged compute buffers in the execution memory pool, zero if unavailable.
     """
 
     ok: bool = False
@@ -135,6 +137,13 @@ class Measurement:
     benchmark_level: str = ""
     active_requests: int = 1
     kv_bytes: int = 0
+    benchmark_kind: str = ""
+    compute_bytes: int = 0
+
+    @property
+    def latency_ms(self) -> float:
+        """Return the slowest workload's measured request latency in milliseconds."""
+        return max((w.request_s * 1000 for w in self.workloads), default=self.request_s * 1000)
 
     @classmethod
     def from_dict(cls, data: Any) -> "Measurement":

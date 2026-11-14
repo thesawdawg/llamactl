@@ -141,6 +141,54 @@ def completion_ok(world: World, body: Any = None) -> None:
     world.routes[("POST", "/completion")] = Resp(200, body or TIMINGS)
 
 
+def test_native_decision_runner_uses_systemone(world: World, model: Path) -> None:
+    """Exercise native endpoint selection through the real runner's launch lifecycle.
+
+    Args:
+        world: Fake process, clock and HTTP transport.
+        model: Scratch model file.
+
+    Returns:
+        None.
+    """
+    from dataclasses import replace
+
+    from fakes import make_host, make_info
+    from llamactl.intents import by_key
+    from test_decision_tuning import DecisionHTTP
+
+    native = DecisionHTTP()
+
+    def respond(path: str, kwargs: dict[str, Any]) -> Resp:
+        """Bridge native fake responses onto the process world's clock.
+
+        Args:
+            path: Native route.
+            kwargs: Request arguments.
+
+        Returns:
+            Fake native HTTP response.
+        """
+        before = native.now
+        response = native.request("POST", path, **kwargs)
+        world.now += native.now - before
+        return Resp(response.status_code, response.json())
+
+    for path in ("/v1/systemone", "/tokenize", "/detokenize"):
+        world.routes[("POST", path)] = lambda kwargs, route=path: respond(route, kwargs)
+    runner = make(world)
+    info = replace(make_info(str(model)), architecture="clef", decision_type="clef")
+    result = tuner.tune(by_key["decision"], info, make_host(),
+                        Profile(ctx_size=2048, parallel=1), runner,
+                        goals=TuningGoals(min_effective_tps=0, max_context=2048,
+                                          max_latency_ms=500, benchmark="quick"), max_trials=1)
+    assert result.ok, result.message
+    assert result.measurement.benchmark_kind == "decision"
+    assert result.measurement.generated_tokens == result.measurement.gen_tps == 0
+    assert result.measurement.latency_ms == pytest.approx(110)
+    assert not world.alive and "/completion" not in native.paths
+
+
 def kv_slot(world: World, gen: int = 100, pp: float = 5000.0, tg: float = 50.0,
             advance: float = 4.0, change: dict[str, Any] | None = None) -> None:
     """Fake ``POST /completion`` emulating the llama-server slot prompt cache.
@@ -266,6 +314,8 @@ def test_process_is_stopped_when_the_http_call_raises(world: World, model: Path)
     m = make(world).measure(model, Profile())
     assert not m.ok and m.error.startswith(ERR_BENCH) and "slow" in m.error
     assert PID not in world.alive and world.signals[0] == (PID, signal.SIGTERM)
+    log = Path(world.popens[0][1]["stdout"].name)
+    assert "llamactl benchmark: slow" in log.read_text()
 
 
 def test_process_is_stopped_even_for_an_unexpected_exception(world: World, model: Path) -> None:

@@ -405,20 +405,21 @@ class ServingView(BaseView):
             return self.app.push_screen(LogScreen(snap.log, "gateway"))
         self.say("The gateway is not running; it has no log to show.")
 
-    def _target(self) -> tuple[str, str | None, bool]:
-        """(base URL, model id or None, embedding) of the highlighted row, else the gateway."""
+    def _target(self) -> tuple[str, str | None, bool, bool]:
+        """Return URL, optional model ID, embedding and decision modes for the selection."""
         s = self.selected_session()
         if s is not None:
-            return (s.url if s.external else network.primary_url(s.urls)), None, False
+            info = self.app.infos.get(s.model_files[0]) if s.model_files else None
+            return ((s.url if s.external else network.primary_url(s.urls)), None,
+                    bool(info and info.is_embedding), bool(info and info.is_decision))
         m = self.selected_model()
         url = self.app.gateway_url()
         if m is None:
-            return url, None, False
+            return url, None, False, False
         alias = m.name.split("@", 1)[0]
-        embedding = any(ent.alias == alias and p in self.app.infos
-                        and self.app.infos[p].is_embedding
-                        for p, ent in self.app.cfg.models.items())
-        return url, m.name, embedding
+        info = next((self.app.infos[p] for p, ent in self.app.cfg.models.items()
+                     if ent.alias == alias and p in self.app.infos), None)
+        return url, m.name, bool(info and info.is_embedding), bool(info and info.is_decision)
 
     def action_copy_url(self) -> None:
         """Copy the OpenAI-style base URL of the highlighted server (the gateway's for models)."""
@@ -428,10 +429,10 @@ class ServingView(BaseView):
 
     def action_copy_snippet(self) -> None:
         """Copy a curl command for the highlighted model or server."""
-        url, model, embedding = self._target()
+        url, model, embedding, decision = self._target()
         if model is None and self.selected_session() is None:
             return self.say("Select a model or server first.")
         self.app.copy_to_clipboard(actions.curl_snippet(
             url, model, api_key=bool(self.app.cfg.gateway.api_key) and model is not None,
-            embedding=embedding))
+            embedding=embedding, decision=decision))
         self.say("Copied the curl command")

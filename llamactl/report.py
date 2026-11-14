@@ -43,16 +43,16 @@ def hw_data(host: Host, calibration: Calibration, bin_dir: str, found: bool, bui
     Returns:
         Dict with devices, ram, cpu, unified, calibration, llama_cpp and wsl (null off WSL).
     """
-    backends = list(dict.fromkeys(g.backend for g in host.gpus))
+    summaries = calibration.summaries(host, build)
     return {
         "devices": [asdict(g) for g in host.gpus],
         "ram": {"total": host.ram_total, "free": host.ram_free},
         "cpu": {"name": host.cpu_name, "threads": host.cpu_threads, "cores": host.cpu_cores},
         "unified": host.unified,
-        "calibration": {b: {"factor": round(calibration.factor(b), 4),
-                            "trials": sum(1 for t in calibration.trials
-                                          if t.backend == b and t.ratio() is not None)}
-                        for b in backends},
+        "calibration": {name: {"factor": round(e.factor, 4), "trials": e.samples,
+                               "models": e.models, "scope": e.scope, "legacy": e.legacy,
+                               "workload": e.workload, "description": e.description()}
+                        for name, e in summaries.items()},
         "llama_cpp": {"bin_dir": bin_dir, "found": found, "build": build},
         "wsl": wsl_data(host, windows_ram),
     }
@@ -109,6 +109,7 @@ def preset_rows(entry: ModelEntry | None, path: Path, calibration: Calibration,
                     "gen_tps": m.gen_tps if m and m.ok else None,
                     "effective_tps": m.effective_tps if m and m.ok else None,
                     "measurement_summary": measurement_guidance(m),
+                    "latency_ms": m.latency_ms if m and m.ok and m.benchmark_kind == "decision" else None,
                     "goals": p.goals.to_dict()})
     return out
 
@@ -243,6 +244,7 @@ def plan_data(cfg: Config, path: Path, alias: str, info: ModelInfo, host: Host, 
             info, intent, actions.tuning_goals(cfg, str(path), plan.intent)),
         "budget": {"weights": b.weights, "kv": b.kv, "compute": b.compute,
                    "overhead": b.overhead, "scale": b.scale, "total": b.total(),
+                   "uncalibrated_total": b.raw_total(), "calibration": b.calibration_note,
                    "cache_description": b.cache_description, "kv_attention": b.kv_attention,
                    "cpu_only": b.cpu_only},
         "memory": {"vram_total": host.vram_total, "vram_free": host.vram_free,
@@ -312,6 +314,8 @@ def event_line(e: TrialEvent) -> str:
     if not m.ok:
         return f"{head} failed  {e.summary}: {m.error}"
     speed = f"{m.gen_tps:.1f} tok/s" if m.gen_tps else f"{m.prompt_tps:.1f} prompt tok/s"
+    if m.benchmark_kind == "decision":
+        speed = f"{m.latency_ms:.1f} ms decision latency"
     return f"{head} ok      {e.summary}: {m.vram_used / 1e9:.1f} GB VRAM, {speed}, load {m.load_s:.0f} s"
 
 

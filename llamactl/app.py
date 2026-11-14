@@ -665,6 +665,7 @@ class LlamaCtl(App):
     def _build_known(self, build: str) -> None:
         """The llama-server version is known: views re-judge stale presets."""
         self.build = build
+        self.calibration.build = build
         for v in self.views.values():
             v.on_presets_changed(())
 

@@ -8,11 +8,13 @@ missing or prints no devices. Every subprocess call goes through an injectable `
 from __future__ import annotations
 
 import os
+import hashlib
+import json
 import re
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field, replace, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -96,6 +98,16 @@ class Host:
             Snapshot sharing CPU/RAM facts and excluding GPU and unified-memory capacity.
         """
         return replace(self, gpus=[], unified=False)
+
+    def calibration_key(self) -> str:
+        """Identify execution hardware without including changing free-memory values.
+
+        Returns:
+            Stable digest of CPU/RAM capacity and the available device configuration.
+        """
+        data = (self.cpu_name, self.cpu_threads, self.cpu_cores, self.ram_total, self.unified,
+                sorted((g.id, g.backend, g.name, g.total) for g in self.gpus))
+        return hashlib.sha256(json.dumps(data).encode()).hexdigest()[:24]
 
     @property
     def vram_total(self) -> int:

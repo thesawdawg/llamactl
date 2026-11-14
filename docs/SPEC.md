@@ -1052,3 +1052,77 @@ deletion executes. New standalone session records retain primary/draft/projector
 legacy sessions retain name-based detection. Untracked external processes are outside these
 known-session checks. Real file deletion is never performed during development beyond isolated
 temporary test files; full real-model validation belongs to the owner.
+
+## 18. Native decision / System One tuning
+
+Phase 25 recognizes native `*.decision.type` GGUF metadata and the `clef` architecture,
+independently of pooling. Offer `decision` (512/2048/4096 tokens, 500 ms) and
+`decision-context` (1024/8192/16384 tokens, 2000 ms), each one slot and f16 KV without
+planned CPU spill. Default to Full coverage to exercise near-ceiling request latency.
+Context goals remain editable and capped by GGUF metadata. Defaults
+apply only to new purposes; existing profiles/goals are retained.
+
+Persist optional `max_latency_ms` in tuning goals (zero disables); check each workload's
+latency alongside input throughput. Native decisions have no effective/generation TPS floors.
+Use `/v1/systemone` with one four-option choice, never `/completion`. Discard a native
+warmup, account for measured schema/template overhead, and report server usage input tokens
+and local wall time. Quick tests a short request; Normal adds ~2k; Full tests context
+occupancies 5/25/50/75/95%. Measure three requests per workload and retain median latency.
+Vary the beginning of each state to avoid identical-state cache hits; native causal heads
+can still reuse template tokens. Validate usage, allowed choice and finite normalized
+probabilities. HTTP/shape failures are actionable; there is no text-generation fallback.
+
+Search for maximum context within the latency limit, break ties by lower latency, and
+allow finer 128-token bisection intervals for small decision contexts. Retain the reviewed
+baseline, permissions, CPU-only isolation and explicit acceptance. Whole-prompt heads
+(including Clef) require batch and microbatch capacity for the entire state plus schema.
+Plans account for these sizes; a dedicated tuning permission allows them to follow context,
+or users can keep them fixed in TUI/CLI. This never changes the reviewed baseline.
+
+UI and CLI show request latency rather than generated TPS, distinguish the GGUF capacity
+ceiling from publisher defaults (local Clef-Flash: 262144 vs encoder default 16384), and
+explain microbatch memory and input-thread settings. Synthetic text benchmarks do not
+claim decision accuracy, confidence calibration, question-count scaling, multimodal or
+concurrent performance. Those remain owner validation with real workloads. No dependencies
+or real-model configuration changes are introduced by development checks.
+
+## 19. Comparable empirical memory calibration
+
+Phase 26 replaces the hardware card's ambiguous Fit est label with Memory calibration.
+Count usable candidate measurements, never whole runs; expose model counts, scope, sparse
+evidence and unverified legacy identity. Keep CPU RAM, device VRAM and generation/decision/
+embedding groups separate. Failed measurements, partial offload and invalid ratios are not
+eligible. Successful allocation evidence remains usable when a candidate misses speed goals
+or is not accepted. Hardware summaries are backend-wide; budgets disclose their selected scope.
+
+Prefer comparable measurements of the same model revision, then matching architecture,
+then backend fallback. Compare cache precision, slots, flash attention, memory/placement flags
+and context/batch sizes (within 2×). Known hardware/build mismatches and known changed model
+revisions are excluded. Verified identity wins over legacy evidence within the chosen scope;
+old records remain loadable and explicitly unverified. Give model revisions equal weight by
+taking per-model medians before an across-model median.
+
+New Trial fields retain execution hardware digest, model size and raw compute estimate;
+GGUF metadata retains file revision time. Optional Measurement.compute_bytes complements
+logged attention KV bytes. Parse per-buffer device/CPU allocations without summary totals
+or host staging buffers in device evidence. Correct attention KV and working buffers
+separately (0.25–4×); derive the residual total factor from estimates after those corrections
+(0.8–1.5×). Keep uncorrected totals/components in history so learning never compounds itself.
+Missing logged allocation is unknown, not zero consumption. RAM/device availability deltas
+remain subject to external-process and file-cache noise, and do not prove workload speed.
+Planner capacity probes and final budgets use the same corrections; CPU masking, reviewed
+parameters and acceptance semantics remain unchanged.
+
+## 20. Hardware summary and details
+
+Phase 27 keeps Home's hardware card compact: used/total memory bars, CPU thread/core
+counts, usable candidate measurement count and runtime availability. WSL shows a short
+actionable status. A Details button and `h` open a snapshot modal; `h`, Esc or Close dismiss
+it. Keep Close outside the scrolling content and wrap long names, paths and guidance.
+
+Group the full snapshot into Resources (devices/backends, free/total memory, CPU, shared
+memory and units), Memory estimates (per-backend/workload counts, multiplier, identity and
+limited evidence, followed by matching rules, correction methodology and practical limits),
+and Runtime (full build/path and WSL allowance, suggestion and copy action). Make clear that
+hardware factors are backend summaries; Budget shows the model-specific evidence. Opening
+details reads existing snapshots without launching probes or modifying configuration.

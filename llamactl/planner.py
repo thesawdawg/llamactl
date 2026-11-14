@@ -49,6 +49,8 @@ class Budget:
         cache_description: Layout assumptions displayed with the memory estimate.
         kv_attention: Attention cache without recurrent state, for load-log comparison.
         cpu_only: Evaluate and display this allocation against RAM only.
+        uncalibrated_total: Original total before component corrections, for history targets.
+        calibration_note: Selected evidence scope, factors and provenance.
     """
 
     weights: int
@@ -59,14 +61,17 @@ class Budget:
     cache_description: str = ""
     kv_attention: int = 0
     cpu_only: bool = False
+    uncalibrated_total: int | None = None
+    calibration_note: str = ""
 
     def raw_total(self) -> int:
         """All components summed, before calibration."""
-        return self.weights + self.kv + self.compute + self.overhead
+        return (self.uncalibrated_total if self.uncalibrated_total is not None else
+                self.weights + self.kv + self.compute + self.overhead)
 
     def total(self) -> int:
         """All components summed and multiplied by the calibration factor."""
-        return round(self.raw_total() * self.scale)
+        return round((self.weights + self.kv + self.compute + self.overhead) * self.scale)
 
     def fits_vram(self, host: Host) -> bool:
         """True when the total fits in currently free VRAM."""
@@ -110,18 +115,18 @@ def placeholder_info(size: int) -> ModelInfo:
 
 
 def calibration_factor(host: Host, calibration: Calibration | None) -> float:
-    """Correction factor for the host's backend (its first GPU's).
+    """Return the hardware/build-matched generation fallback multiplier.
 
     Args:
         host: Host snapshot.
         calibration: Measured data, or None.
 
     Returns:
-        The factor; 1.0 without a GPU or without data.
+        Model-balanced backend factor; one when no usable evidence exists.
     """
-    if calibration is None or not host.gpus:
+    if calibration is None:
         return 1.0
-    return calibration.factor(host.gpus[0].backend)
+    return calibration.evidence(host).factor
 
 
 def moe_split(info: ModelInfo, overflow: int) -> tuple[int, int] | None:
@@ -212,7 +217,15 @@ def estimate_budget(info: ModelInfo, prof: Profile, host: Host,
     """
     if prof.cpu_only:
         host, prof = host.for_cpu(), effective_profile(prof)
-    return _budget(info, prof, calibration_factor(host, calibration))
+    budget = _budget(info, prof, 1.0)
+    if calibration is None:
+        return budget
+    correction = calibration.evidence(host, info, prof)
+    attention = round(budget.kv_attention * correction.kv_factor)
+    return replace(budget, kv=budget.kv - budget.kv_attention + attention,
+                   kv_attention=attention, compute=round(budget.compute * correction.compute_factor),
+                   scale=correction.factor, uncalibrated_total=budget.raw_total(),
+                   calibration_note=correction.description())
 
 
 def headroom_bytes(total: int, headroom_pct: float) -> int:
@@ -359,7 +372,6 @@ class _Env:
         host: Host snapshot.
         base: Base profile with the intent's slots and extras applied.
         pct: Headroom percentage.
-        factor: Calibration factor.
         cands: Candidate contexts per slot, ascending.
         target: Context per slot the intent aims for (resolved, capped by the trained ctx).
         floor: Smallest acceptable context per slot (resolved).
@@ -372,18 +384,21 @@ class _Env:
     host: Host
     base: Profile
     pct: float
-    factor: float
     cands: tuple[int, ...]
     target: int
     floor: int
     gpu_limit: int
     spill_limit: int
+    calibration: Calibration | None = None
 
     def budget(self, ctx: int, kv: str) -> Budget:
         """Budget of `ctx` tokens per slot with K and V both stored as `kv`."""
         prof = self.base.merged(ctx_size=ctx * self.intent.slots, cache_type_k=kv,
-                                cache_type_v=kv)
-        return _budget(self.info, prof, self.factor)
+                                cache_type_v=kv,
+                                flash_attn="on" if self.host.gpus or kv != F16 else "auto")
+        if self.info.requires_full_batch:
+            prof = prof.merged(batch_size=ctx, ubatch_size=ctx)
+        return estimate_budget(self.info, prof, self.host, self.calibration)
 
     def fits(self, ctx: int, kv: str, limit: int) -> bool:
         """True when `ctx` per slot with `kv` cache fits in `limit` bytes.
@@ -460,8 +475,8 @@ def _make_env(intent: Intent, info: ModelInfo, host: Host, base: Profile, pct: f
     """Assemble the planning environment."""
     cands, target, floor = ctx_bounds(intent, info)
     prof = base.merged(parallel=intent.slots, **intent.extra)
-    return _Env(intent, info, host, prof, pct, calibration_factor(host, calibration),
-                cands, target, floor, gpu_limit(host, pct), spill_limit(host, pct))
+    return _Env(intent, info, host, prof, pct,
+                cands, target, floor, gpu_limit(host, pct), spill_limit(host, pct), calibration)
 
 
 def _largest(env: _Env, limit: int, kv: str) -> int:
@@ -617,7 +632,9 @@ def _apply_ctx(d: _Draft, env: _Env, lay: _Layout) -> None:
     """Context size, KV cache types and flash attention."""
     slots = env.intent.slots
     total_ctx, b = lay.ctx * slots, env.budget(lay.ctx, lay.kv)
-    calib = f" (x{env.factor:.2f} calibration)" if env.factor != 1.0 else ""
+    calib = f" (x{b.scale:.2f} calibration)" if b.scale != 1.0 else ""
+    if b.calibration_note:
+        calib += f"; {b.calibration_note}"
     d.set("ctx_size", total_ctx,
           f"{lay.ctx} ctx x {slots} slot{'s' * (slots != 1)} = {total_ctx} -c; "
           f"KV {_gb(b.kv)} ({lay.kv}); needs {_gb(b.total())} of {_where(env, lay.mode)}{calib}")
@@ -732,21 +749,26 @@ def plan(intent: Intent, info: ModelInfo, host: Host, base: Profile, headroom_pc
     if base.cpu_only:
         host, base = host.for_cpu(), effective_profile(base)
     if support is not None and support.blocks:
-        return Plan(intent.key, base, {}, _budget(info, base, calibration_factor(host, calibration)),
+        return Plan(intent.key, base, {}, estimate_budget(info, base, host, calibration),
                     VERDICT_UNSUPPORTED, 0, (support.reason(),), support=support)
     env = _make_env(intent, info, host, base, headroom_pct, calibration)
     lay = _choose(env)
     d = _Draft(base)
     _apply_fixed(d, env)
     _apply_ctx(d, env, lay)
+    if info.is_decision:
+        d.set("embedding", False, "native decisions use /v1/systemone, not embeddings")
+        if info.requires_full_batch:
+            for key in ("batch_size", "ubatch_size"):
+                d.set(key, lay.ctx, "this decision head evaluates the complete state and schema in one physical batch")
     _apply_placement(d, env, lay)
-    budget = _budget(info, d.profile, env.factor)
+    budget = estimate_budget(info, d.profile, host, calibration)
     v = verdict(budget, host, headroom_pct)
     n_moe = d.profile.n_cpu_moe if lay.mode == _MOE else 0
     expert_ram = sum(info.expert_bytes[:n_moe])
     layer_gain = info.expert_bytes[n_moe - 1] if n_moe and n_moe <= len(info.expert_bytes) else 0
     warnings = _warnings(env, lay, v, expert_ram)
-    if calibration and (warning := calibration.kv_warning(info.architecture)):
+    if calibration and (warning := calibration.kv_warning(info.architecture, host=host, profile=d.profile)):
         warnings += (warning,)
     return Plan(intent.key, d.profile, d.reasons, budget, v, lay.ctx,
                 warnings,

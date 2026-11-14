@@ -55,6 +55,8 @@ class ModelInfo:
         expert_used: {arch}.expert_used_count (routed experts used per token), 0 when absent.
         memory_metadata: Architecture metadata retained for cache layout estimates.
         source_url: Publisher/source URL declared by the GGUF, if available.
+        decision_type: Native System One head declared by the GGUF, if available.
+        file_mtime: File revision timestamp captured while reading metadata.
     """
 
     path: Path
@@ -78,11 +80,24 @@ class ModelInfo:
     expert_used: int = 0
     memory_metadata: dict[str, Any] = field(default_factory=dict)
     source_url: str = ""
+    decision_type: str = ""
+    file_mtime: float = 0.0
+
+    @property
+    def is_decision(self) -> bool:
+        """Return whether metadata identifies a native typed-decision model."""
+        return bool(self.decision_type) or self.architecture == "clef"
+
+    @property
+    def requires_full_batch(self) -> bool:
+        """Return whether the native head needs a complete prompt in one microbatch."""
+        kinds = {"clef", "laya", "vllm-d3", "lfm2-d1-omni"}
+        return self.is_decision and (self.decision_type in kinds or self.architecture in kinds)
 
     @property
     def is_embedding(self) -> bool:
         """True for embedding/reranker models: the GGUF declares a pooling type."""
-        return self.pooling_type > 0
+        return self.pooling_type > 0 and not self.is_decision
 
 
 def _read_kv(fh) -> dict:
@@ -307,6 +322,8 @@ def read_model_info(path: Path) -> ModelInfo:
         source_url=str(kv.get("general.source.url") or
                        kv.get("general.source.huggingface.repository") or
                        kv.get("general.base_model.0.repo_url") or ""),
+        decision_type=str(kv.get(a + "decision.type") or ""),
+        file_mtime=path.stat().st_mtime,
     )
 
 
@@ -338,7 +355,7 @@ class ModelInfoCache:
         """
         ent = self._data.get(str(path))
         if not ent or any(key not in ent for key in
-                          ("pooling_type", "expert_bytes", "memory_metadata")):
+                          ("pooling_type", "expert_bytes", "memory_metadata", "decision_type", "file_mtime")):
             return None                                    # entries from older versions are re-read
         try:
             if ent["mtime"] != path.stat().st_mtime:

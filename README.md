@@ -2,15 +2,16 @@
 
 A server manager for [llama.cpp](https://github.com/ggml-org/llama.cpp), with a terminal UI
 and a headless command line over the same core. You pick what a model is for, llamactl works
-out settings for your hardware, and the model is served from one OpenAI-compatible endpoint
-that chat frontends and agent harnesses connect to.
+out settings for your hardware, and serves models through one gateway with OpenAI-compatible
+APIs and native System One decisions for compatible clients.
 
 llamactl does not include a chat client. It starts and manages servers; use any client that
 speaks the OpenAI API to talk to them.
 
 How it works:
 
-1. **Plan.** You choose an intent (chat, agent, context, speed, api, embed). The planner
+1. **Plan.** You choose an intent (chat, agent, context, speed, api, embed, decision,
+   decision-context). The planner
    estimates context size, KV cache type, GPU offload and threads from the model's GGUF header
    and the devices llama.cpp reports (`llama-server --list-devices`, so any backend it
    supports). Each setting comes with a one-line reason.
@@ -79,12 +80,94 @@ An intent states what the model is for. Context sizes are per slot.
 | `speed` | highest tokens per second | 4k / 8k / 16k | 1 | f16 KV cache only; stays on the GPU |
 | `api` | several concurrent clients | 4k / 8k / 16k | 4 | q8_0 KV cache only if needed; stays on the GPU; metrics on |
 | `embed` | embedding models | trained | 4 | embeddings-only server; f16 KV cache only |
+| `decision` | native System One routing/classification | 512 / 2k / 4k | 1 | 500 ms request-latency budget; f16 KV; avoid CPU spill |
+| `decision-context` | decisions over larger state/schemas | 1k / 8k / 16k | 1 | 2,000 ms latency budget; f16 KV; avoid CPU spill |
 
-`embed` applies only to models whose GGUF declares a pooling type; the other intents apply
-only to models that do not. A model can hold several presets (one per intent, plus edited
+The two decision purposes apply to models with native GGUF `*.decision.type` metadata
+(also recognized by the `clef` architecture). They use `/v1/systemone`. `embed` applies
+to other models declaring a pooling type; text-generation intents apply to the rest.
+A model can hold several presets (one per intent, plus edited
 ones); one is active.
 
 ## Guided tuning
+
+### Decision / System One models
+
+Clef-Flash returns typed choices/probabilities without generating output tokens. The
+decision profiles therefore disable output TPS goals and use an editable **maximum request
+latency in milliseconds**, plus an optional input-throughput floor. Zero disables the latency
+limit. Each profile searches for the largest tested context satisfying these limits; at equal
+context it prefers lower latency. This is a constrained context search, not an exhaustive
+latency, thread, batch or accuracy optimization.
+
+Decision profiles default to Full so latency is checked near the requested context ceiling.
+Quick measures a short request; Normal adds a ~2k request; Full checks 5/25/50/75/95% of the
+configured context. State lengths account for measured schema overhead. Every workload uses
+one four-option choice and one active request, discards a native warmup, and records the
+median latency of three requests. Input tokens come from API usage; throughput includes the
+decision head and local HTTP overhead. Requests vary their state prefix to avoid identical
+state-cache hits; causal heads can still reuse template tokens. There are no text-completion
+requests or cached-prefix priming. Workload reports show actual input lengths and latency;
+Quick/Normal do not validate the whole context. These synthetic text probes do not measure
+accuracy, confidence calibration, question/option scaling, multimodal input or concurrency.
+
+Clef requires the entire state **and question/options schema** in one physical microbatch.
+Plans size both `batch_size` and `ubatch_size` for the request context. Tune setup lets these
+sizes follow context or remain fixed (`--keep-batches`); the first trial always uses the
+reviewed settings exactly. Increasing microbatch size also raises working memory. Edit
+`threads_batch` for CPU input processing and keep the normal CPU-only control when testing
+edge deployments. Sampling settings do not control native decision probabilities.
+
+The local Clef-Flash GGUF reports 262,144 context tokens; the publisher's encoder defaults to
+16,384. The `decision-context` starting ceiling is 16,384, editable up to the GGUF limit.
+Neither metadata nor a performance pass establishes decision quality at extended lengths.
+Native serving needs a compatible llama.cpp build with `/v1/systemone`; the existing
+architecture check still applies. See the [publisher model card](https://huggingface.co/Cloudflare/clef-flash)
+and [llama.cpp System One contract](https://github.com/ggml-org/llama.cpp/tree/master/tools/server#typesafe-compatible-api-endpoints).
+
+```bash
+llamactl tune Cloudflare_clef-flash-Q8_0 --for decision --run \
+  --max-latency-ms 500 --benchmark full
+llamactl tune Cloudflare_clef-flash-Q8_0 --for decision-context --cpu-only --run \
+  --max-context 8192 --max-latency-ms 2000 --set threads_batch=6
+```
+
+### How tuning improves memory estimates
+
+Home shows a compact hardware summary: memory usage, CPU capacity and the available
+calibration count. Select **Details (h)** to open the full snapshot, organized into
+**Resources**, **Memory estimates** and **Runtime** tabs. The memory tab explains each
+evidence group and its limits; Runtime includes the full build/path and WSL advice with a
+copy button when available. Press **Esc**, **h**, or **Close** to return to Home.
+
+The hardware summary's **Memory calibration** counts usable **candidate measurements**, not
+whole tuning runs. Completed measurements remain evidence even when you keep the saved
+preset. Failed benchmarks, hybrid GPU/CPU placement and invalid allocations do not train the
+correction. CPU-only RAM, GPU VRAM, text generation, native decisions and embeddings have
+separate evidence groups. This estimates memory fit; it does not predict TPS or decision latency.
+
+Plans prefer the same model revision with comparable cache precision, slots, batch/context
+size and memory settings, then matching architecture, then a backend fallback. Known device
+or llama.cpp build mismatches are excluded. New trials capture an execution-hardware digest
+and raw component estimates. Older history is retained as an explicitly labelled
+**legacy/unverified** fallback; verified evidence takes precedence within each scope.
+Backend/architecture fallbacks take a median per model revision before taking the median
+across models, so repeatedly tuning one model cannot dominate other models' evidence.
+
+Where allocation logs are available, attention KV and working buffers are corrected
+separately (bounded to 0.25–4× their raw component estimate). The remaining memory multiplier
+is calculated **after** those component corrections and remains bounded to 0.8–1.5×, so the
+same discrepancy is not applied twice. History always stores raw estimates to avoid learning
+from its own corrected outputs. CPU/device buffers are kept separate and missing log values
+remain unknown. Budget details show the selected scope, corrections and measurement/model
+counts; sparse evidence is labelled limited. Hardware-panel numbers are backend summaries;
+a particular model's correction can differ.
+
+Measurements use execution-memory availability snapshots, so unrelated processes and CPU
+file caching can affect observations. These corrections remain estimates, with existing
+headroom and explicit real-workload tuning still relevant.
+
+### Text-generation models
 
 Each model/purpose preset can have its own context ceiling and throughput goals. The default
 minimum is 20 effective output tokens/s; optional input-processing and output-generation

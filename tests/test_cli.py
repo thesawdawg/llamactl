@@ -344,8 +344,8 @@ def test_help_for_every_command(capsys: pytest.CaptureFixture[str]) -> None:
 def test_hw_text(world, capsys) -> None:
     r = world.run(capsys, "hw")
     assert r.code == 0 and "\x1b" not in r.out
-    for want in ("CUDA0", "cuda", "GPU", "16.0 GB", "Test CPU", "8 cores", "x1.00",
-                 "nothing measured", BUILD, str(world.bin_dir)):
+    for want in ("CUDA0", "cuda", "GPU", "16.0 GB", "Test CPU", "8 cores", "Memory calibration",
+                 "uncalibrated", "not whole tuning runs", BUILD, str(world.bin_dir)):
         assert want in r.out
 
 
@@ -1468,3 +1468,32 @@ def test_cpu_only_tune_overrides_gpu_profile_and_reports_cpu(world, capsys) -> N
     assert data["best"]["verdict"] == "CPU" and data["best"]["profile"]["device"] == "none"
     assert all(profile.gpu_layers == "0" for profile in world.runner.profiles)
     assert not data["saved"]
+
+
+def test_decision_tune_cli_uses_latency_goals(world, capsys) -> None:
+    """Select native profiles and persist only explicitly accepted latency goals.
+
+    Args:
+        world: Isolated CLI services.
+        capsys: Captured output.
+
+    Returns:
+        None.
+    """
+    from conftest import kv_str
+    from llamactl.measure import WorkloadMeasurement
+
+    _model_file(world.qwen, [*MINI_KVS, kv_str("testarch.decision.type", "clef")])
+    m = Measurement(ok=True, benchmark_kind="decision", prompt_tps=10000,
+                    workloads=(WorkloadMeasurement("Decision short", 256, 0, 0.1, 2560),))
+    world.runner.answers = [m]
+    result = world.run(capsys, "tune", "qwen3", "--for", "decision", "--json",
+                       "--max-context", "2048", "--max-latency-ms", "200", "--keep-batches")
+    assert result.code == 0, result.err
+    data = json.loads(result.out)
+    assert data["best"]["measurement"]["benchmark_kind"] == "decision"
+    assert "latency" in data["message"] and not data["saved"]
+    assert all(profile.ubatch_size == 2048 for profile in world.runner.profiles)
+    assert "max_latency_ms" in result.err and "System One" in result.err
+    text = render.render_tune(data, render.Style())
+    assert "100.0 ms decision latency" in text and "0.0 generation TPS" not in text

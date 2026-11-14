@@ -32,6 +32,7 @@ from . import hardware, planner
 from .calibration import TUNED, Calibration, Trial
 from .command import build_command, effective_profile
 from .config import LOG_DIR, Config, Preset, Profile
+from .decision import DecisionBenchmark
 from .gateway import terminate_group
 from .gguf import ModelInfo
 from .goals import TuningGoals, TuningPolicy
@@ -279,6 +280,10 @@ class SearchSpace:
 
     def candidate(self, profile: Profile, how: str) -> Candidate:
         """Wrap a profile with its context per slot and verdict."""
+        if how != "baseline" and self.info.requires_full_batch:
+            context = profile.ctx_size // max(1, profile.parallel)
+            profile = profile.merged(**{key: context for key in ("batch_size", "ubatch_size")
+                                       if key not in self.fixed})
         profile = profile.merged(**self.fixed)
         slots = max(1, profile.parallel)
         ctx = (profile.ctx_size or planner.ctx_bounds(self.intent, self.info)[1]) // slots
@@ -714,6 +719,27 @@ def _why(space: SearchSpace, best: Candidate, m: Measurement,
     return out + f"; prompt {m.prompt_tps:.0f} tok/s"
 
 
+def measured_trial(intent: str, info: ModelInfo, host: Host, candidate: Candidate,
+                   measurement: Measurement) -> Trial:
+    """Capture raw estimates and execution identity without compounding calibration.
+
+    Args:
+        intent: Purpose identifier.
+        info: Model metadata/revision.
+        host: Execution hardware snapshot, masked for CPU-only runs.
+        candidate: Configuration that was measured.
+        measurement: Observed allocations and performance.
+
+    Returns:
+        Backward-compatible history record with raw component estimates.
+    """
+    budget = planner.estimate_budget(info, candidate.profile, host)
+    return Trial(str(info.path), info.file_mtime or _mtime(info.path), intent,
+                 candidate.profile.to_dict(), budget.raw_total(), candidate.verdict,
+                 _backend(host), measurement, info.architecture, budget.kv_attention,
+                 host.calibration_key(), info.size, budget.compute)
+
+
 def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Runner, *,
          headroom_pct: float = 10, calibration: Calibration | None = None, max_trials: int = 6,
          progress: Callable[[TrialEvent], None] | None = None,
@@ -749,8 +775,8 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
     """
     if base.cpu_only:
         host, base = host.for_cpu(), effective_profile(base)
-    if goals is not None or baseline or policy is not None:
-        return tune_goals(intent, info, host, base, runner, goals or TuningGoals(), headroom_pct=headroom_pct,
+    if goals is not None or baseline or policy is not None or info.is_decision:
+        return tune_goals(intent, info, host, base, runner, goals or TuningGoals.for_intent(intent.key), headroom_pct=headroom_pct,
                           calibration=calibration, max_trials=max_trials, progress=progress,
                           cancel=cancel, baseline=baseline, policy=policy)
     space = SearchSpace(intent, info, host, headroom_pct)
@@ -758,7 +784,6 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
     if plan.verdict == VERDICT_NO:
         why = plan.warnings[0] if plan.warnings else "does not fit this machine"
         return TuneResult(intent.key, None, None, [], False, f"not tried: {why}")
-    mtime = _mtime(info.path)
     budget = trial_budget(info, max_trials)
     history: History = []
     trials: list[Trial] = []
@@ -784,12 +809,7 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
                                     n_cpu_moe=cand.profile.n_cpu_moe))
             break
         history.append((cand, m))
-        trials.append(Trial(
-            model=str(info.path), mtime=mtime, intent=intent.key, profile=cand.profile.to_dict(),
-            estimated_total=planner.estimate_budget(info, cand.profile, host).raw_total(),
-            verdict=cand.verdict, backend=_backend(host), measurement=m,
-            architecture=info.architecture,
-            estimated_kv=planner.estimate_budget(info, cand.profile, host).kv_attention))
+        trials.append(measured_trial(intent.key, info, host, cand, m))
         if progress:
             note = space.reject_reason(cand, m, history) if m.ok else ""
             progress(TrialEvent(index, budget, "done", cand.summary, m, note,
@@ -823,6 +843,10 @@ def goal_failure(goals: TuningGoals, measurement: Measurement) -> str:
     workloads = measurement.workloads or (measurement,)
     for workload in workloads:
         label = getattr(workload, "label", "benchmark")
+        if goals.max_latency_ms:
+            latency = workload.request_s * 1000
+            if not math.isfinite(latency) or latency <= 0 or latency > goals.max_latency_ms:
+                return f"{label}: latency {latency:.1f} ms exceeds {goals.max_latency_ms:g} ms maximum"
         for name, value, floor in (("effective", workload.effective_tps, goals.min_effective_tps),
                                    ("input", workload.prompt_tps, goals.min_prompt_tps),
                                    ("generation", workload.gen_tps, goals.min_gen_tps)):
@@ -831,19 +855,20 @@ def goal_failure(goals: TuningGoals, measurement: Measurement) -> str:
     return ""
 
 
-def _bisect_next(lo: int, hi: int) -> int | None:
+def _bisect_next(lo: int, hi: int, *, minimum_interval: int = 1024) -> int | None:
     """Next context probe between a proven pass and a proven failure, or None.
 
     Args:
         lo: Largest context per slot that passed every floor (0 for none yet).
         hi: Smallest context that provably failed.
+        minimum_interval: Smallest interval worth probing; 128 for decision workloads.
 
     Returns:
         The interval midpoint aligned down to a `CTX_STEP` multiple (the raw midpoint
         when the aligned one would not advance), or None when the open interval is
         within ~`CTX_BISECT_TOL` of `hi` or `hi` is at the 256-token minimum.
     """
-    if hi <= 256 or hi - lo <= max(1024, int(hi * CTX_BISECT_TOL)):
+    if hi <= 256 or hi - lo <= max(minimum_interval, int(hi * CTX_BISECT_TOL)):
         return None
     mid = (lo + hi) // 2
     aligned = mid // CTX_STEP * CTX_STEP
@@ -910,9 +935,9 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     if base.cpu_only:
         host, base = host.for_cpu(), effective_profile(base)
     intent = goals.resolve_intent(intent)
-    if info.is_embedding:
+    if info.is_embedding or info.is_decision:
         goals = replace(goals, min_effective_tps=0, min_gen_tps=0)
-    policy = policy or TuningPolicy()
+    policy = policy or TuningPolicy(batches=info.is_decision)
     if baseline:
         slots = base.parallel or intent.slots
         base = base.merged(parallel=slots, ctx_size=base.ctx_size or info.ctx_train
@@ -926,6 +951,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         return TuneResult(intent.key, None, None, message="goals unmet: model does not fit available memory")
     if isinstance(runner, ServerRunner):
         runner.goals = goals
+        runner.decision_model = info.is_decision
     ceiling = planner.ctx_ceiling(intent, info)
     history: History = []
     trials: list[Trial] = []
@@ -1048,14 +1074,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         failure = (reject if measurement.ok else measurement.error) or goal_failure(goals, measurement)
         last_failure = failure
         notes.append(failure)
-        trials.append(Trial(model=str(info.path), mtime=_mtime(info.path), intent=intent.key,
-                            profile=candidate.profile.to_dict(),
-                            estimated_total=planner.estimate_budget(info, candidate.profile,
-                                                                    host).raw_total(),
-                            verdict=candidate.verdict, backend=_backend(host),
-                            measurement=measurement, architecture=info.architecture,
-                            estimated_kv=planner.estimate_budget(
-                                info, candidate.profile, host).kv_attention))
+        trials.append(measured_trial(intent.key, info, host, candidate, measurement))
         if progress:
             progress(TrialEvent(index, budget, "done", candidate.summary, measurement,
                                 failure, candidate.profile.n_cpu_moe))
@@ -1078,7 +1097,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
                 complete = True
                 break
             nxt = (min(ceiling, max(lo + 1, lo * 2)) if hi is None
-                   else _bisect_next(lo, hi))
+                   else _bisect_next(lo, hi, minimum_interval=128 if info.is_decision else 1024))
             if nxt is None or nxt <= lo:
                 complete = True
                 break
@@ -1100,7 +1119,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
                 candidate = smaller
                 continue
         hi = min(hi, candidate.ctx_per_slot) if hi is not None else candidate.ctx_per_slot
-        nxt = _bisect_next(lo, hi)
+        nxt = _bisect_next(lo, hi, minimum_interval=128 if info.is_decision else 1024)
         if nxt is None:
             complete = True
             break
@@ -1112,10 +1131,16 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
                           cancelled=cancelled, notes=tuple(notes),
                           baseline=baseline_measurement, baseline_profile=base if baseline else None)
     best, measurement = max(passing, key=lambda cm: (cm[0].ctx_per_slot,
-                                                    cm[1].effective_tps))
+                                                    -cm[1].latency_ms if info.is_decision
+                                                    else cm[1].effective_tps))
     why = (f"Largest tested context meeting every enabled speed floor: {best.ctx_per_slot} "
            f"tokens/request; {measurement.effective_tps:.1f} effective output TPS per turn "
            f"(cached prefix + new input). {goals.benchmark.capitalize()} workload suite.")
+    if info.is_decision:
+        why = (f"Largest tested decision context meeting the enabled latency/input limits: "
+               f"{best.ctx_per_slot} tokens/request; slowest workload median "
+               f"{measurement.latency_ms:.1f} ms. Native System One, "
+               f"{goals.benchmark} text-only suite; no generated tokens.")
     reduced = [w.label for w in measurement.workloads if "reduced" in w.label]
     if reduced:
         why += " Reduced workload coverage: " + "; ".join(reduced) + "."
@@ -1253,23 +1278,46 @@ def classify_failure(log_tail: str) -> str:
     return f"{ERR_LOAD}: {show(pick)}"
 
 
-def logged_kv_bytes(log: Path) -> int:
-    """Read per-buffer KV allocation lines without double-counting summary totals.
+def logged_memory_buffers(log: Path, *, cpu_only: bool | None = None) -> tuple[int, int]:
+    """Read allocation lines, excluding summaries and buffers outside the execution pool.
 
     Args:
         log: Isolated trial log produced by llama.cpp.
+        cpu_only: CPU buffers only when true, device buffers only when false, all when None.
 
     Returns:
-        Sum of logged KV buffers in bytes, zero when absent or unreadable.
+        Attention KV and compute buffer bytes; missing measurements remain zero.
     """
     try:
         with log.open("r", errors="replace") as handle:
             text = handle.read(2 * 1024 * 1024)
     except OSError:
-        return 0
-    matches = re.findall(r"\bKV buffer size\s*=\s*([\d.]+)\s*(KiB|MiB|GiB)", text)
+        return 0, 0
+    matches = re.findall(r"(\S+)\s+(KV|compute) buffer size\s*=\s*([\d.]+)\s*(KiB|MiB|GiB)", text)
     units = {"KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3}
-    return round(sum(float(value) * units[unit] for value, unit in matches))
+    totals = {"KV": 0.0, "compute": 0.0}
+    for device, kind, value, unit in matches:
+        cpu_buffer = device.startswith("CPU")
+        if cpu_only is not None and cpu_buffer != cpu_only:
+            continue
+        if cpu_only is False and "Host" in device:
+            continue
+        amount = float(value) * units[unit]
+        if math.isfinite(amount) and amount > 0:
+            totals[kind] += amount
+    return round(totals["KV"]), round(totals["compute"])
+
+
+def logged_kv_bytes(log: Path) -> int:
+    """Read all per-buffer KV allocations for legacy reporting.
+
+    Args:
+        log: Isolated trial log.
+
+    Returns:
+        Summed KV bytes without duplicate summary totals.
+    """
+    return logged_memory_buffers(log)[0]
 
 
 def live_devices(bin_dir: str) -> list[Device]:
@@ -1311,6 +1359,7 @@ class ServerRunner:
                  goals: TuningGoals | None = None) -> None:
         self.cfg = cfg
         self.goals = goals
+        self.decision_model: bool = False
         self._popen = popen
         self._http = http
         self._devices = devices or (lambda: live_devices(cfg.bin_dir))
@@ -1493,9 +1542,10 @@ class ServerRunner:
             vram_load, ram_load = self._snapshot(prof.cpu_only)
             try:
                 workloads: tuple[WorkloadMeasurement, ...] = ()
-                if self.goals is not None and not prof.embedding:
-                    workloads = self._workloads(client, (prof.ctx_size or 4096) //
-                                                max(1, prof.parallel), cancel)
+                if self.goals is not None and (self.decision_model or not prof.embedding):
+                    context = (prof.ctx_size or 4096) // max(1, prof.parallel)
+                    workloads = (DecisionBenchmark(client, self._clock, cancel).run(context, self.goals)
+                                 if self.decision_model else self._workloads(client, context, cancel))
                     prompt_tps = min(w.prompt_tps for w in workloads)
                     gen_tps = min(w.gen_tps for w in workloads)
                 else:
@@ -1504,9 +1554,15 @@ class ServerRunner:
                                                            max(1, prof.parallel)))
             except (httpx.HTTPError, ValueError, KeyError, TypeError, OverflowError) as e:
                 error = str(e)
+                try:
+                    with log.open("a", encoding="utf-8") as fh:
+                        fh.write(f"\nllamactl benchmark: {error}\n")
+                except OSError:
+                    pass  # Keep the benchmark failure even if its log cannot be appended.
                 return failed(error if error.startswith(ERR_CANCELLED)
                               else f"{ERR_BENCH}: {error}", load_s)
             vram_end, ram_end = self._snapshot(prof.cpu_only)
+        kv_bytes, compute_bytes = logged_memory_buffers(log, cpu_only=prof.cpu_only)
         return Measurement(
             ok=True, load_s=load_s, vram_used=max(0, vram_before - min(vram_load, vram_end)),
             ram_used=max(0, ram_before - min(ram_load, ram_end)), prompt_tps=prompt_tps,
@@ -1518,7 +1574,8 @@ class ServerRunner:
             cached_tokens=sum(w.cached_tokens for w in workloads), workloads=workloads,
             benchmark_level=(self.goals.benchmark if workloads and self.goals else
                              "embedding fixed input" if prof.embedding else "legacy"),
-            active_requests=1, kv_bytes=logged_kv_bytes(log))
+            active_requests=1, kv_bytes=kv_bytes, compute_bytes=compute_bytes,
+            benchmark_kind="decision" if self.decision_model else "")
 
     def _completion(self, client: Any, prompt: list[int], n_predict: int,
                     cache_prompt: bool, timeout: float) -> tuple[dict, float]:

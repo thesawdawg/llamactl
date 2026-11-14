@@ -35,7 +35,7 @@ from .base import BaseView
 COLUMNS = (("Model (alias)", "model"), ("Size", "size"), ("Quant", "quant"),
            ("Fits purposes", "best"), ("Preset", "preset"), ("Measured speed", "measured"))
 INTENT_COLUMNS = (("Intent", "intent"), ("Verdict", "verdict"), ("Ctx", "ctx"), ("KV", "kv"),
-                  ("Needs / usable", "mem"), ("Measured TPS", "tps"), ("Preset", "preset"))
+                  ("Needs / usable", "mem"), ("Measured speed / latency", "tps"), ("Preset", "preset"))
 SOURCE_STYLE = {"tuned": "green", "estimated": "dim", "edited": "cyan"}
 DEBOUNCE = 0.1          # seconds: detail pane waits for the cursor to settle; plans for the scan
 GB = 1e9
@@ -658,7 +658,7 @@ class ModelsView(BaseView):
                 if yes:
                     try:
                         actions.save_preset(a.cfg, model, Preset(key, new, EDITED, None,
-                                                               old.goals if old else TuningGoals()))
+                                                               old.goals if old else TuningGoals.for_intent(key)))
                     except OSError as error:
                         a.fail(f"Cannot save candidate: {error}")
                         return

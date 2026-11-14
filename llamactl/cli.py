@@ -147,6 +147,7 @@ class Services:
         """Measured trials from ``tuning.json``."""
         if self._calibration is None:
             self._calibration = Calibration.load()
+        self._calibration.build = self.build()
         return self._calibration
 
     @property
@@ -452,11 +453,12 @@ def _serve_hint(sv: Services, urls: list[str], model: str | None, info: ModelInf
         info: Model metadata.
         api_key: A key is required (the curl line gets a placeholder header).
     """
-    rows = [("base URL", f"{urls[0].rstrip('/')}/v1  (OpenAI compatible)")]
+    rows = [("base URL", f"{urls[0].rstrip('/')}/v1  "
+             + ("(System One)" if info.is_decision else "(OpenAI compatible)"))]
     rows += [("on network", f"{u.rstrip('/')}/v1") for u in urls[1:]]
     rows += [("model", model or "(any; one model per server)"),
              ("try", actions.curl_snippet(network.primary_url(urls), model, api_key=api_key,
-                                          embedding=info.is_embedding))]
+                                          embedding=info.is_embedding, decision=info.is_decision))]
     sv.say(render.kv(rows))
 
 
@@ -592,7 +594,7 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
     sv.require_binary()
     host = sv.fresh_host()
     overrides = {key: getattr(args, key) for key in (
-        "min_effective_tps", "min_prompt_tps", "min_gen_tps", "max_context", "benchmark")
+        "min_effective_tps", "min_prompt_tps", "min_gen_tps", "max_context", "benchmark", "max_latency_ms")
                  if getattr(args, key) is not None}
     try:
         goals = replace(actions.tuning_goals(sv.cfg, str(path), intent.key), **overrides)
@@ -620,7 +622,8 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
             raise UsageError(str(error)) from None
     if base.ctx_size <= 0 or base.parallel <= 0:
         raise UsageError("tuning requires explicit positive ctx_size and parallel; set them with --set")
-    policy = TuningPolicy(not args.keep_cache, not args.keep_placement, not args.keep_threads)
+    policy = TuningPolicy(not args.keep_cache, not args.keep_placement, not args.keep_threads,
+                          info.is_decision and not args.keep_batches)
     if refusal := actions.tune_refusal(sv.cfg, str(path), intent.key, base=base, policy=policy):
         raise CliError(f"cannot tune {alias}: {refusal}")
     sv.note(source + ("; command-line draft overrides applied" if updates else ""))
@@ -630,7 +633,12 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
             value = "Set" if value else "Empty"
         sv.note(f"  {setting.key} = {value}")
     sv.note(f"Goals: {goals.to_dict()}; optimizer may change: {', '.join(sorted(policy.adjustable))}")
-    sv.note("First trial benchmarks the reviewed profile. Slots and other settings stay fixed. "
+    if info.is_decision:
+        from .decision import DECISION_HELP
+        sv.note(DECISION_HELP)
+    sv.note("First trial benchmarks the reviewed profile using native System One requests. "
+            "Output TPS and text sampling do not apply." if info.is_decision else
+            "First trial benchmarks the reviewed profile. Slots and other settings stay fixed. "
             "Benchmarks use seed 42 / temperature 0 and a temporary loopback endpoint.")
     if not (args.run or args.yes):
         if args.json or not sv.tty():
@@ -662,7 +670,9 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
                     previous = "Set" if previous else "Empty"
                     value = "Set" if value else "Empty"
                 changes.append({"setting": key, "saved": previous, "candidate": value})
-    data = report.tune_data(alias, result, False, sv.calibration.factor(backend))
+    correction = sv.calibration.evidence(host, info, result.best.profile if result.best else base)
+    data = report.tune_data(alias, result, False, correction.factor)
+    data["memory_calibration"] = correction.description()
     data.update(saved=False, changes=changes, goals=goals.to_dict(), source=source,
                 adjustable=sorted(policy.adjustable))
     if result.ok and not result.cancelled:
@@ -1144,9 +1154,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--keep-cache", action="store_true", help="keep reviewed cache types and flash attention")
     sp.add_argument("--keep-placement", action="store_true", help="keep reviewed GPU/expert placement")
     sp.add_argument("--keep-threads", action="store_true", help="keep reviewed generation threads")
+    sp.add_argument("--keep-batches", action="store_true", help="keep reviewed decision batch/microbatch sizes")
     sp.add_argument("--force", action="store_true", help="skip the free-memory check")
     sp.add_argument("-y", "--yes", action="store_true", help="confirm launch and accept a successful candidate for the next load")
     sp.add_argument("--min-effective-tps", type=float, help="minimum effective output tokens/s (default 20)")
+    sp.add_argument("--max-latency-ms", type=float, help="maximum request latency in ms (0 = off; decisions use workload medians)")
     sp.add_argument("--min-prompt-tps", type=float, help="optional input-processing floor")
     sp.add_argument("--min-gen-tps", type=float, help="optional output-generation floor")
     sp.add_argument("--max-context", type=_positive, help="maximum context tokens per request")
