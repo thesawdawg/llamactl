@@ -470,6 +470,9 @@ def render_config(d: dict, style: Style) -> str:
             ("gateway.api_key", key), ("gateway.models_max", str(g["models_max"])),
             ("gateway.sleep_idle", str(g["sleep_idle"])),
             ("gateway.autostart", "true" if g["autostart"] else "false"),
+            ("gateway.metrics", "true" if g["metrics"] else "false"),
+            ("gateway.metrics_users", "true" if g["metrics_users"] else "false"),
+            ("gateway.metrics_exclude", g["metrics_exclude"] or "(none)"),
             ("default_intent", d["default_intent"]), ("headroom_pct", str(d["headroom_pct"]))]
     lines = [kv(rows), "", heading("Clients connect to", style)]
     lines += [f"  {u}/v1" for u in d["urls"]]

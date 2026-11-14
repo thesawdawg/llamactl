@@ -250,6 +250,9 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
   resolves the leased model name, and keeps status/TTFT/duration even on failures
 - [x] `llamactl stats [--since DAYS] [--by user|model|day|endpoint] [--json]`,
   read-only; Home gateway card shows today's requests and tokens
+- [x] `gateway.metrics` / `gateway.metrics_users` / `gateway.metrics_exclude`
+  settings (config file, `llamactl config`, Settings view) applied live; default
+  `health` exclusion keeps llamactl's own probes out of the log
 - [x] Focused sniffer/identity/store/rollup checks plus an end-to-end supervisor test
 - [ ] Owner: real Open-WebUI traffic with ENABLE_FORWARD_USER_INFO_HEADERS, streaming
   clients without include_usage, and `stats` output review

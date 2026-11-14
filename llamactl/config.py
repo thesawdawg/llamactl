@@ -286,6 +286,12 @@ class GatewaySettings:
         models_max: Models kept loaded at once.
         sleep_idle: Idle seconds before an unused model unloads; 0 = never.
         autostart: Start the gateway when the TUI opens.
+        metrics: Record forwarded requests to ``requests.jsonl``.
+        metrics_users: Attribute requests to a user (upstream headers, the OpenAI
+            ``user`` field or the peer); off counts requests unattributed.
+        metrics_exclude: Comma-separated endpoint names (``health``, ``models``,
+            ``chat``, ``completion``, ``embeddings``, ``rerank``, ``other``) or
+            ``/path-prefixes`` never recorded.
     """
 
     host: str = "127.0.0.1"
@@ -294,6 +300,9 @@ class GatewaySettings:
     models_max: int = 1
     sleep_idle: int = 600
     autostart: bool = False
+    metrics: bool = True
+    metrics_users: bool = True
+    metrics_exclude: str = "health"
 
     @classmethod
     def from_dict(cls, data: dict) -> "GatewaySettings":

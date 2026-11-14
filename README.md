@@ -376,6 +376,15 @@ The user comes from upstream headers when a frontend sends them: Open-WebUI's
 come from llama.cpp's own `usage`/`timings` response objects; streamed responses report
 them even when the client did not ask for `stream_options.include_usage`.
 
+Three settings control what is captured (Settings view or `llamactl config`, applied live
+without a gateway restart):
+
+| Setting | Default | Effect |
+|---|---|---|
+| `gateway.metrics` | `true` | record forwarded requests at all |
+| `gateway.metrics_users` | `true` | attribute requests to a user/peer; `false` counts them anonymously |
+| `gateway.metrics_exclude` | `health` | comma-separated endpoint names (`chat`, `completion`, `embeddings`, `rerank`, `models`, `health`, `other`) or `/path-prefixes` never recorded — excluded routes still respond normally |
+
 ## Serving on your network
 
 Everything listens on `127.0.0.1` (this machine only) until you change it. To serve chat

@@ -148,7 +148,8 @@ class Preset:
     }
   },
   "gateway": { "host": "127.0.0.1", "port": 8080, "api_key": "", "models_max": 1,
-               "sleep_idle": 600, "autostart": false },
+               "sleep_idle": 600, "autostart": false, "metrics": true,
+               "metrics_users": true, "metrics_exclude": "health" },
   "onboarded": true
 }
 ```
@@ -386,7 +387,11 @@ llama-server --models-preset ~/.config/llamactl/gateway.ini --models-max N \
   streams the client did not ask for usage on). Private `/__llamactl/` control calls are never
   recorded. `llamactl stats` aggregates the file by user, model, day or endpoint; the Home
   gateway card shows today's request and token counts. Standalone servers have no proxy and
-  are not recorded.
+  are not recorded. `gateway.metrics` turns recording off, `gateway.metrics_users` off
+  keeps counts but drops user and peer identity, and `gateway.metrics_exclude` is a
+  comma-separated list of endpoint names or `/path-prefixes` that are never recorded
+  (default `health`, which covers llamactl's own probes); excluded requests still proxy
+  normally and the switches apply live on the next admission, no restart needed.
 
 ### 7.2 Standalone and attached servers (`sessions.py`)
 
@@ -439,6 +444,7 @@ local network is a first-class path, not a hidden text field. Loopback stays the
     the gateway settings, `default_intent` and `headroom_pct`, with the API key masked. With
     `KEY=VALUE` pairs it validates and saves them. Keys: `gateway.host`, `gateway.port`,
     `gateway.api_key`, `gateway.models_max`, `gateway.sleep_idle`, `gateway.autostart`,
+    `gateway.metrics`, `gateway.metrics_users`, `gateway.metrics_exclude`,
     `default_intent`, `headroom_pct`. `gateway.host` also accepts `local` and `lan`.
     `--new-api-key` generates, saves and prints a key once.
   - Changing a restart field while the gateway runs says that `down` and `up` apply it.

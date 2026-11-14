@@ -36,6 +36,9 @@ GENERIC_USER_HEADERS = ("x-forwarded-user", "x-remote-user", "remote-user", "x-u
 
 _EVENT_SEP = re.compile(rb"\r?\n\r?\n")
 
+# Endpoint names `classify` returns; also accepted in `gateway.metrics_exclude`.
+ENDPOINTS = ("chat", "completion", "embeddings", "rerank", "models", "health", "other")
+
 
 @dataclass
 class RequestRecord:
@@ -163,6 +166,34 @@ def classify(path: str) -> str:
     if p.endswith("/health") or p.endswith("/healthz"):
         return "health"
     return "other"
+
+
+def excluded(path: str, spec: str) -> bool:
+    """Whether `spec` keeps `path` out of the metrics file.
+
+    Comma-separated entries: an endpoint name (one of `ENDPOINTS`) matches
+    `classify(path)`; an entry starting with ``/`` is a case-insensitive path prefix, so
+    ``/health`` also covers ``/healthz`` and ``/health/live``.
+
+    Args:
+        path: Request path.
+        spec: The exclusion list (``gateway.metrics_exclude``).
+
+    Returns:
+        True when the request should not be recorded.
+    """
+    ep = classify(path)
+    p = path.lower().split("?", 1)[0]
+    for item in spec.split(","):
+        item = item.strip().lower()
+        if not item:
+            continue
+        if item.startswith("/"):
+            if p.startswith(item):
+                return True
+        elif item == ep:
+            return True
+    return False
 
 
 def new_record(method: str, path: str, headers: Mapping[str, str],
@@ -409,7 +440,7 @@ def _group_key(rec: RequestRecord, by: str) -> str:
         return rec.model or "(no model)"
     if by == "endpoint":
         return rec.endpoint or "other"
-    return rec.user
+    return rec.user or "(unknown)"
 
 
 def _empty() -> dict[str, Any]:

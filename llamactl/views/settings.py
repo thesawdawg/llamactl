@@ -12,7 +12,7 @@ from textual.validation import Function, Integer, Number
 from textual.widgets import Button, Input, Label, Select, Static, Switch
 from rich.text import Text
 
-from .. import hf, network
+from .. import cfgedit, hf, network
 from ..hardware import GiB
 from ..intents import INTENTS
 from ..screens.prompt import PromptScreen
@@ -24,7 +24,7 @@ from .hf import TOKEN_HINT
 LISTEN_OPTIONS = [("This machine (127.0.0.1)", network.LOCAL),
                   ("Local network (0.0.0.0)", network.LAN), ("Custom address", network.CUSTOM)]
 TEXT_INPUTS = ("bin_dir", "gauge_interval", "headroom_pct", "gw_host", "gw_port", "gw_models_max",
-               "gw_sleep_idle", "wsl_ram")
+               "gw_sleep_idle", "wsl_ram", "gw_metrics_exclude")
 RESTART_FIELDS = (("host", "host"), ("port", "port"), ("api_key", "API key"),
                   ("models_max", "models-max"))     # gateway settings that are command line options
 
@@ -112,6 +112,19 @@ class SettingsView(BaseView):
                                                          validators=[Integer(minimum=0)]),
                       "0 = never; unloading frees memory, next use pays loading time")
             yield row("Start gateway on launch", Switch(g.autostart, id="gw_autostart"))
+            yield Label("Metrics", classes="section")
+            yield Static("Recorded per gateway request; `llamactl stats` reports it. "
+                         "Changes apply live, without restarting the gateway.",
+                         classes="hint", markup=False)
+            yield row("Record request metrics", Switch(g.metrics, id="gw_metrics"),
+                      "endpoint, model, timings and token counts per request")
+            yield row("Attribute users", Switch(g.metrics_users, id="gw_metrics_users"),
+                      "off = count requests without user or peer identity")
+            yield row("Exclude routes", Input(g.metrics_exclude, id="gw_metrics_exclude",
+                                              compact=True, validators=[Function(
+                                                  self._exclude_ok,
+                                                  "endpoint names or /path-prefixes")]),
+                      "endpoints (health, models, ...) or /path-prefixes, comma-separated")
             yield Label("Planning and display", classes="section")
             yield row("VRAM headroom (%)", Input(str(cfg.headroom_pct), id="headroom_pct",
                                                  compact=True, validators=[
@@ -206,6 +219,15 @@ class SettingsView(BaseView):
         """True when the dir contains a llama-server executable."""
         return (Path(value).expanduser() / "llama-server").exists()
 
+    @staticmethod
+    def _exclude_ok(value: str) -> bool:
+        """True when every entry is an endpoint name or a ``/path-prefix``."""
+        try:
+            cfgedit._exclude(value)
+        except ValueError:
+            return False
+        return True
+
     def _token_state(self) -> None:
         """Label the token button with whether a token exists."""
         self.query_one("#set_token", Button).label = (
@@ -260,6 +282,9 @@ class SettingsView(BaseView):
         g.models_max = int(self.query_one("#gw_models_max", Input).value)
         g.sleep_idle = int(self.query_one("#gw_sleep_idle", Input).value)
         g.autostart = self.query_one("#gw_autostart", Switch).value
+        g.metrics = self.query_one("#gw_metrics", Switch).value
+        g.metrics_users = self.query_one("#gw_metrics_users", Switch).value
+        g.metrics_exclude = self.query_one("#gw_metrics_exclude", Input).value.strip()
         if self.query_one("#wsl_row").display:
             wsl_raw = self.query_one("#wsl_ram", Input).value.strip()
             gib = int(wsl_raw) if wsl_raw.isdigit() else 0

@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from . import intents, network
+from . import intents, metrics, network
 from .config import Config
 
 TRUE, FALSE = ("1", "true", "on", "yes"), ("0", "false", "off", "no")
@@ -84,6 +84,20 @@ def _any(text: str) -> str:
     return text
 
 
+def _exclude(text: str) -> str:
+    """Parse a metrics exclusion list: endpoint names or ``/path-prefixes``.
+
+    Raises:
+        ValueError: When an entry is neither.
+    """
+    items = [s.strip() for s in text.split(",") if s.strip()]
+    bad = [s for s in items if not s.startswith("/") and s.lower() not in metrics.ENDPOINTS]
+    if bad:
+        raise ValueError(f"{', '.join(bad)}: expected an endpoint "
+                         f"({', '.join(metrics.ENDPOINTS)}) or a /path-prefix")
+    return ", ".join(items)
+
+
 @dataclass(frozen=True)
 class Key:
     """One setting of ``llamactl config``.
@@ -116,6 +130,9 @@ KEYS: dict[str, Key] = {k.name: k for k in (
     _gateway("models_max", _int(1)),
     _gateway("sleep_idle", _int(0)),
     _gateway("autostart", _bool, restart=False),
+    _gateway("metrics", _bool, restart=False),
+    _gateway("metrics_users", _bool, restart=False),
+    _gateway("metrics_exclude", _exclude, restart=False),
     Key("default_intent", _intent, lambda c: c.default_intent,
         lambda c, v: setattr(c, "default_intent", v)),
     Key("headroom_pct", _int(0, 50), lambda c: c.headroom_pct,
@@ -188,7 +205,9 @@ def show(cfg: Config) -> dict:
     return {
         "gateway": {"host": g.host, "mode": network.bind_mode(g.host), "port": g.port,
                     "api_key": network.mask_key(g.api_key), "models_max": g.models_max,
-                    "sleep_idle": g.sleep_idle, "autostart": g.autostart},
+                    "sleep_idle": g.sleep_idle, "autostart": g.autostart,
+                    "metrics": g.metrics, "metrics_users": g.metrics_users,
+                    "metrics_exclude": g.metrics_exclude},
         "default_intent": cfg.default_intent,
         "headroom_pct": cfg.headroom_pct,
         "urls": network.client_urls(g.host, g.port),

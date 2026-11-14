@@ -25,7 +25,7 @@ import httpx
 from . import config, gateway
 from .config import Config
 from .gateway import FAILED, LOADED, LOADING, SLEEPING, UNLOADED, Gateway, GatewayError
-from .metrics import MetricsLog, RequestRecord, UsageSniffer, new_record
+from .metrics import MetricsLog, RequestRecord, UsageSniffer, excluded, new_record
 
 HOP_HEADERS = frozenset({"connection", "keep-alive", "proxy-authenticate",
                          "proxy-authorization", "te", "trailer", "transfer-encoding",
@@ -382,20 +382,28 @@ class SupervisorHandler(BaseHTTPRequestHandler):
                 result = self.server.controller.control(str(data.get("action", "")),
                            str(data.get("model", "")), data.get("presets"))
                 return self._json(200, result)
-            rec = new_record(self.command, parsed.path, self.headers, data,
-                             self.client_address[0])
+            # The settings refresh on the next admission, so metrics toggles apply live.
+            gw = self.server.controller.backend.cfg.gateway
+            if gw.metrics and not excluded(parsed.path, gw.metrics_exclude):
+                rec = new_record(self.command, parsed.path, self.headers, data,
+                                 self.client_address[0])
+                if not gw.metrics_users:
+                    rec.user = rec.user_id = rec.chat_id = rec.client = ""
             if parsed.path == "/models" and "reload" in parse_qs(parsed.query):
-                rec.status = 200
+                if rec is not None:
+                    rec.status = 200
                 return self._json(200, self.server.controller.control("reload"))
             if parsed.path in ("/models/load", "/models/unload") and self.command == "POST":
                 action = "load" if parsed.path.endswith("/load") else "unload"
-                rec.status = 200
+                if rec is not None:
+                    rec.status = 200
                 return self._json(200, self.server.controller.control(action, str(data.get("model", ""))))
             if self.command == "POST":
                 model = data.get("model")
                 with self.server.controller.lease(
                         model if isinstance(model, str) else None) as served:
-                    rec.model = served
+                    if rec is not None:
+                        rec.model = served
                     self._forward(body, rec)
             else:
                 self._forward(body, rec)
@@ -423,13 +431,14 @@ class SupervisorHandler(BaseHTTPRequestHandler):
                 rec.ms = int((time.monotonic() - started) * 1000)
                 self.server.metrics.append(rec)
 
-    def _forward(self, body: bytes, rec: RequestRecord) -> None:
+    def _forward(self, body: bytes, rec: RequestRecord | None) -> None:
         """Stream the private response without holding the model admission lock.
 
         Args:
             body: Decoded HTTP request body.
-            rec: The request's metrics record; gets the status, time-to-first-byte and
-                whatever usage the response reports.
+            rec: The request's metrics record (None when metrics or this route are off);
+                gets the status, time-to-first-byte and whatever usage the response
+                reports.
 
         Raises:
             httpx.HTTPError: If the upstream request fails.
@@ -443,21 +452,23 @@ class SupervisorHandler(BaseHTTPRequestHandler):
             with client.stream(self.command, self.server.backend_url + self.path,
                                headers=headers, content=body) as response:
                 self.send_response(response.status_code)
-                rec.status = response.status_code
-                sniff = UsageSniffer(response.headers.get("content-type", ""))
                 self.response_started = True
+                if rec is not None:
+                    rec.status = response.status_code
+                    sniff = UsageSniffer(response.headers.get("content-type", ""))
                 for key, value in response.headers.items():
                     if key.lower() not in HOP_HEADERS:
                         self.send_header(key, value)
                 self.send_header("Connection", "close")
                 self.end_headers()
                 for chunk in response.iter_raw():
-                    if not rec.ttfb_ms:
-                        rec.ttfb_ms = int((time.monotonic() - started) * 1000)
-                    sniff.feed(chunk)
+                    if sniff is not None and rec is not None:
+                        if not rec.ttfb_ms:
+                            rec.ttfb_ms = int((time.monotonic() - started) * 1000)
+                        sniff.feed(chunk)
                     self.wfile.write(chunk)
                     self.wfile.flush()
-        if sniff is not None:
+        if sniff is not None and rec is not None:
             for key, value in sniff.finish().items():
                 setattr(rec, key, value)
         self.close_connection = True

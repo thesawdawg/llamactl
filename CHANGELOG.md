@@ -11,6 +11,10 @@ there are no earlier tagged releases. Commit entries retain their original subje
   the peer address, plus endpoint, resolved model, status, TTFT/duration and llama.cpp's
   `usage`/`timings` token counts. New `llamactl stats [--since DAYS] [--by
   user|model|day|endpoint]` reports it; Home's gateway card shows today's totals.
+  `gateway.metrics` turns recording off, `gateway.metrics_users` off keeps counts
+  without identity, and `gateway.metrics_exclude` skips endpoint names or
+  `/path-prefixes` (default `health`); all three apply live without a restart and are
+  settable via `llamactl config` or the Settings view.
 - Simplify Home's hardware card and add a Details modal with Resources, Memory estimates
   and Runtime tabs, readable calibration evidence, wrapped text and optional WSL copy action.
 - Refine memory calibration with comparable model/architecture/backend fallbacks, hardware

@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from llamactl.metrics import (MetricsLog, RequestRecord, UsageSniffer, aggregate,
-                              classify, identify, new_record, read, read_recent,
+                              classify, excluded, identify, new_record, read, read_recent,
                               today_summary)
 
 
@@ -47,6 +47,17 @@ def test_classify_covers_the_gateway_paths() -> None:
     assert classify("/models/load") == "models" and classify("/v1/models") == "models"
     assert classify("/health") == "health"
     assert classify("/tokenize") == "other"
+
+
+def test_excluded_matches_endpoints_and_path_prefixes() -> None:
+    assert excluded("/health", "health") and excluded("/healthz", "health")
+    assert excluded("/v1/chat/completions", "chat")
+    assert excluded("/v1/chat/completions", "/v1/chat")
+    assert excluded("/api/ping", "/api")
+    assert not excluded("/v1/chat/completions", "health, models")
+    assert not excluded("/v1/chat/completions", "")
+    assert excluded("/Health", "/health")            # case-insensitive prefix
+    assert excluded("/props", "other")               # introspection as endpoint name
 
 
 # --------------------------------------------------------------------------- UsageSniffer

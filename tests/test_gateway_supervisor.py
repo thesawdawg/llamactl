@@ -299,10 +299,44 @@ def test_forwarded_requests_leave_a_metrics_record(controller_env: SimpleNamespa
                 client.post("/__llamactl/control", json={"action": "sync"},
                             headers={"X-Llamactl-Control": "control-secret"})
     records = list(read(log.path))
-    assert len(records) == 2          # the control call is internal and not recorded
-    chat, health = records
+    assert len(records) == 1  # control is internal; /health is excluded by default
+    chat = records[0]
     assert (chat.user, chat.user_id, chat.model, chat.endpoint, chat.status) == \
         ("Sawyer", "u-1", "qwen3-8b", "chat", 200)
     assert (chat.prompt_tokens, chat.completion_tokens, chat.gen_tps) == (12, 8, 40.0)
     assert chat.ms >= 0 and chat.client == "127.0.0.1"
-    assert (health.endpoint, health.user, health.status) == ("health", "local", 200)
+
+
+def test_metrics_settings_filter_live(controller_env: SimpleNamespace, tmp_path: Path) -> None:
+    """The metrics/exclude/users switches apply to forwarded requests without a restart.
+
+    Args:
+        controller_env: Supervisor over the deterministic native-router fake.
+        tmp_path: Scratch metrics file directory.
+    """
+    g = controller_env.base.cfg.gateway
+    log = MetricsLog(tmp_path / "requests.jsonl")
+    native = ThreadingHTTPServer(("127.0.0.1", 0), UsageBackend)
+    with running_server(native) as backend_url:
+        public = SupervisorServer(("127.0.0.1", 0), controller_env.controller,
+                                  "", "control-secret", backend_url, log)
+        with running_server(public) as url:
+            with httpx.Client(base_url=url) as client:
+                g.metrics_exclude = ""           # un-exclude /health
+                assert client.get("/health").status_code == 200
+                g.metrics_users = False          # count, do not attribute
+                assert client.post("/v1/chat/completions", json={"model": "qwen3-8b"},
+                                   headers={"X-OpenWebUI-User-Id": "u-1"}).status_code == 200
+                g.metrics = False                # off: forwards work, nothing is recorded
+                g.metrics_users = True
+                assert client.post("/v1/chat/completions",
+                                   json={"model": "qwen3-8b"}).status_code == 200
+                g.metrics, g.metrics_exclude = True, "/v1"   # a path prefix exclusion
+                assert client.post("/v1/chat/completions",
+                                   json={"model": "qwen3-8b"}).status_code == 200
+    records = list(read(log.path))
+    assert [r.endpoint for r in records] == ["health", "chat"]
+    anonymous = records[1]
+    assert (anonymous.user, anonymous.user_id, anonymous.chat_id, anonymous.client) == \
+        ("", "", "", "")
+    assert anonymous.status == 200 and anonymous.prompt_tokens == 12
