@@ -160,6 +160,7 @@ class LlamaCtl(App):
         self.models: list[Path] = []
         self.infos: dict[str, ModelInfo] = {}
         self.scanning = False
+        self._deleting_models = False
         self.build = ""
         self.snapshot: ServingSnapshot | None = None
         self.gw_busy = ""                      # "starting" / "stopping" while the app does that
@@ -454,6 +455,10 @@ class LlamaCtl(App):
 
     def rescan(self) -> None:
         """Scan the model folders and read the GGUF headers, progressively, in a worker."""
+        if self._deleting_models:
+            self.say("Model deletion is in progress; wait for it to finish.")
+            return
+
         self._scan_gen += 1
         gen = self._scan_gen
         self.scanning = True
@@ -468,6 +473,122 @@ class LlamaCtl(App):
 
         self.run_bg(work, label="Scanning models", group="scan", exclusive=True,
                     always=partial(self._scan_ended, gen))
+
+    def delete_model(self, path: str) -> None:
+        """Review exact model files and delete them only after explicit confirmation.
+
+        Args:
+            path: Selected library model, including unreadable GGUF files.
+
+        Returns:
+            None.
+        """
+        from .deletion import DeletionPlan, ModelDeletion
+        from .screens.delete_model import DeleteModelScreen
+
+        def busy() -> bool:
+            """Refuse file changes while local model launches or tuning are in flight.
+
+            Returns:
+                Whether the user must wait for another operation first.
+            """
+            return bool(self._deleting_models or self.cancel_flags or self.gw_busy or
+                        any(worker.group == "serve" and worker.is_running for worker in self.workers))
+
+        if busy():
+            return self.say("Wait for tuning or server operations to finish before deleting a model.")
+        if Path(path) not in self.models:
+            return self.say("That model is no longer in the library; rescan first.")
+        removal = ModelDeletion(self.cfg, self.gateway, self.store)
+        alias = self.alias_of(path)
+
+        def reviewed(plan: DeletionPlan) -> None:
+            """Show the manifest produced by the read-only review worker.
+
+            Args:
+                plan: Exact files available for deletion.
+
+            Returns:
+                None.
+            """
+            def confirmed(yes: bool) -> None:
+                """Execute only the accepted manifest, then remove its saved presets.
+
+                Args:
+                    yes: Explicit file deletion confirmation.
+
+                Returns:
+                    None.
+                """
+                if not yes:
+                    return
+                if busy():
+                    return self.say("Wait for tuning or server operations to finish, then review deletion again.")
+                self._deleting_models = True
+                self._scan_gen += 1  # ignore any stale scan results already in flight
+                self.scanning = False
+                cache_paths = [Path(key) for key in self.infos if plan.matches(key)]
+                cache_paths.extend(item.path for item in plan.files)
+
+                def work() -> tuple[int, str]:
+                    """Withdraw gateway definitions and delete the reviewed files.
+
+                    Returns:
+                        Deleted file count and any nonfatal cache-cleanup warning.
+                    """
+                    with self._gw_lock:
+                        count = removal.execute(plan)
+                    try:
+                        self.info_cache.discard(cache_paths)
+                    except OSError as error:
+                        return count, f"Metadata cache cleanup failed: {error}"
+                    return count, ""
+
+                def done(result: tuple[int, str]) -> None:
+                    """Clean up application configuration on the UI thread after deletion.
+
+                    Args:
+                        result: File count and optional cache warning.
+
+                    Returns:
+                        None.
+                    """
+                    from .screens.model_workspace import ModelWorkspace
+
+                    for key in list(self.cfg.models):
+                        if plan.matches(key):
+                            self.cfg.models.pop(key)
+                    warning = result[1]
+                    try:
+                        self.cfg.save()
+                    except OSError as error:
+                        warning += f" Files were deleted, but config cleanup failed: {error}"
+                    self._models_found(self._scan_gen,
+                                       [model for model in self.models if not plan.matches(model)])
+                    if isinstance(self.screen, ModelWorkspace) and plan.matches(self.screen.model):
+                        self.pop_screen()
+                    self.say(f"Deleted {alias}: {result[0]} model file(s).")
+                    self.notify(f"Deleted {alias}: {result[0]} model file(s).", markup=False)
+                    if warning:
+                        self.fail(warning)
+
+                def finished() -> None:
+                    """Unlock file operations and rescan, including after partial failures.
+
+                    Returns:
+                        None.
+                    """
+                    self._deleting_models = False
+                    self.rescan()
+                    self.refresh_serving()
+
+                self.run_bg(work, label=f"Deleting {alias}", group="delete-model", done=done,
+                            always=finished)
+
+            self.push_screen(DeleteModelScreen(alias, plan), confirmed)
+
+        self.run_bg(lambda: removal.prepare(path), label=f"Reviewing deletion of {alias}",
+                    group="delete-review", exclusive=True, done=reviewed)
 
     def read_header(self, path: Path) -> ModelInfo | None:
         """The GGUF header of a model, from the cache or the file (blocking: call in a worker).
@@ -677,6 +798,10 @@ class LlamaCtl(App):
             finished: Called on the UI thread when the attempt ended, with "" when the gateway
                 runs and the reason when it could not be started.
         """
+        if self._deleting_models:
+            self.say("Model deletion is in progress; wait for it to finish.")
+            return
+
         if self.gw_busy:
             return
         if not binary_found(self.cfg):
@@ -733,6 +858,10 @@ class LlamaCtl(App):
         Args:
             name: Model id (``alias`` or ``alias@preset``).
         """
+        if self._deleting_models:
+            self.say("Model deletion is in progress; wait for it to finish.")
+            return
+
         size = self._size_of_served(name)
 
         def work() -> str:
@@ -796,6 +925,10 @@ class LlamaCtl(App):
             intent_key: Intent to serve, or None for the active preset.
             standalone: Run a llama-server of its own instead of using the gateway.
         """
+        if self._deleting_models:
+            self.say("Model deletion is in progress; wait for it to finish.")
+            return
+
         info = self.infos.get(path)
         if info is None:
             return self.say("Still reading the model header - try again in a moment.")
@@ -942,6 +1075,12 @@ class LlamaCtl(App):
             intent_key: Intent to tune for.
             goals: Unsaved preset goals to use for this candidate search.
         """
+        if self._deleting_models:
+            self.say("Model deletion is in progress; wait for it to finish.")
+            return
+
+        if not self.host.ram_total:
+            return self.say("Still detecting hardware; try tuning again in a moment.")
         from .screens.tune import TuneScreen
 
         info = self.infos.get(path)

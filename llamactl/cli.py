@@ -27,6 +27,7 @@ from . import (actions, cfgedit, gateway as gateway_mod, hardware, intents, libr
 from .usage import UsageProbe
 from .actions import ActionError
 from .calibration import Calibration
+from .command import effective_profile
 from .config import CONFIG_FILE, PRESET_SEP, Config
 from .gateway import Gateway, GatewayError
 from .gguf import GGUFError, ModelInfo, ModelInfoCache, read_model_info
@@ -597,7 +598,8 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
         goals = replace(actions.tuning_goals(sv.cfg, str(path), intent.key), **overrides)
     except ValueError as e:
         raise UsageError(str(e)) from None
-    base, source = actions.tuning_profile(sv.cfg, info, host, intent, sv.calibration, goals=goals)
+    planning_host = host.for_cpu() if args.cpu_only else host
+    base, source = actions.tuning_profile(sv.cfg, info, planning_host, intent, sv.calibration, goals=goals)
     updates: dict[str, Any] = {}
     for item in args.settings:
         key, sep, value = item.partition("=")
@@ -609,6 +611,13 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
         except ValueError as error:
             raise UsageError(f"--set {key}: {error}") from None
     base = base.merged(**updates)
+    if args.cpu_only or not host.gpus:
+        base = base.merged(cpu_only=True)
+    if base.cpu_only:
+        try:
+            base = effective_profile(base)
+        except ValueError as error:
+            raise UsageError(str(error)) from None
     if base.ctx_size <= 0 or base.parallel <= 0:
         raise UsageError("tuning requires explicit positive ctx_size and parallel; set them with --set")
     policy = TuningPolicy(not args.keep_cache, not args.keep_placement, not args.keep_threads)
@@ -640,7 +649,7 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
                                    goals=goals, save=False, base=base, policy=policy)
     except ActionError as e:
         raise CliError(f"cannot tune {alias}: {e}; --force tries anyway") from None
-    backend = host.gpus[0].backend if host.gpus else "cpu"
+    backend = host.gpus[0].backend if host.gpus and not base.cpu_only else "cpu"
     result = outcome.result
     actions.record_tune(result, sv.calibration)
     changes = []
@@ -1128,6 +1137,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("tune", cmd_tune, "measure and compare a candidate; save after acceptance",
              json_out=True, model=True, intent=True)
     sp.add_argument("--trials", type=_positive, default=32, metavar="N", help="most launches (default 32)")
+    sp.add_argument("--cpu-only", action="store_true", help="tune using CPU/RAM only, even on a GPU host")
     sp.add_argument("--run", action="store_true", help="confirm benchmark launch without accepting a candidate")
     sp.add_argument("--set", dest="settings", action="append", default=[], metavar="KEY=VALUE",
                     help="override any model setting in this draft (repeatable; use schema keys)")

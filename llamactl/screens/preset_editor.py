@@ -11,7 +11,7 @@ from textual.widgets import Button, Collapsible, Footer, Header, Label, Static
 
 from .. import actions, schema
 from ..calibration import Calibration
-from ..command import build_command, command_string, extra_setting_overrides, fit_conflict
+from ..command import build_command, command_string, effective_profile, extra_setting_overrides, fit_conflict
 from ..config import Config, Profile
 from ..fmt import human
 from ..gguf import ModelInfo, tensor_table
@@ -71,6 +71,9 @@ class PresetEditor(Screen[Profile | None]):
     #editor { height: 1fr; }
     #fields { width: 3fr; padding: 0 1; }
     #side { width: 2fr; padding: 0 1; }
+    #side > Static, #ot_preview, #ed_status {
+        width: 100%; height: auto; text-wrap: wrap; text-overflow: fold;
+    }
     #preview { border: round $primary; padding: 0 1; height: auto; }
     #preview:focus-within { border: round $accent; }
     #ed_status { height: auto; padding: 0 1; color: $text-muted; }
@@ -127,7 +130,7 @@ class PresetEditor(Screen[Profile | None]):
                             yield f
                             if s.key == "override_tensor" and self._moe():
                                 h = (self.info or placeholder_info(0)).n_layer // 2
-                                with Horizontal(id="ot_examples"):
+                                with ButtonBar(id="ot_examples"):
                                     yield Button(f"experts of layers {h}+ to CPU",
                                                  id="ot_layers", compact=True)
                                     yield Button("only down-projection experts to CPU",
@@ -189,7 +192,14 @@ class PresetEditor(Screen[Profile | None]):
     def _recompute(self) -> None:
         """Refresh draft, impacts, budget panel and command preview."""
         self._rebuild_draft()
-        text = launch_guidance(self._draft, self.info)
+        try:
+            effective = effective_profile(self._draft)
+        except ValueError as error:
+            self.fields["extra_args"].show_warning(str(error))
+            self.query_one("#save", Button).disabled = True
+            self.query_one("#preview", Static).update(str(error))
+            return
+        text = launch_guidance(effective, self.info)
         if self.info is not None:
             intent = self.intent or actions.choose_intent(
                 None, self.cfg.default_intent, self.info)
@@ -224,7 +234,7 @@ class PresetEditor(Screen[Profile | None]):
         budget = estimate_budget(info, self._draft, self.host, self.calibration)
         v = verdict(budget, self.host, self.cfg.headroom_pct)
         expert_ram = expert_ram_bytes(info, self._draft)
-        if self.tensors is not None:
+        if self.tensors is not None and not self._draft.cpu_only:
             try:
                 overrides = parse_overrides(self._draft.override_tensor)
             except ValueError:
@@ -249,6 +259,9 @@ class PresetEditor(Screen[Profile | None]):
         except NoMatches:
             return
         text = ""
+        if self._draft.cpu_only:
+            w.update("CPU-only: all weights stay in RAM; tensor placement overrides are ignored.")
+            return
         if self._draft.override_tensor.strip():
             if self._tensor_err:
                 text = f"cannot read the tensor list: {self._tensor_err}"

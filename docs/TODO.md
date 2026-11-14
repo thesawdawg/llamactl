@@ -179,6 +179,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Preserve draft goals through Advanced and explain review effects, config scope and application timing
 - [x] Explain benchmark coverage and correct stale search/MoE guidance across model, plan, tune, Home, Serving, Discover, setup, Settings and CLI surfaces
 - [x] Show cache-layout assumptions, memory deltas and extra-argument overrides in the editor
+- [x] Wrap editor labels, help, warnings and previews within their containers
 - [x] Update documentation and run focused calculation/guidance checks only, per owner request
 - [ ] Owner: full test suite and manual UI/hardware validation
 
@@ -198,3 +199,15 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Expose CLI draft overrides and launch confirmation; reject conflicting free-form overrides
 - [x] Add focused core/CLI and one UI-flow regression check; update user documentation
 - [ ] Owner validation: review/edit/confirm, fixed groups, baseline comparisons and explicit acceptance on real models
+
+
+## Phase 24 - CPU-only tuning and model deletion (SPEC 17)
+
+- [x] Add CPU-only setup/editor control and CLI switch; default off on GPU hosts
+- [x] Preserve CPU isolation through planner, search, runner, saved profiles and launch formats
+- [x] Use RAM-only budgets/preflight and skip GPU measurements for CPU benchmarks
+- [x] Add a distinct model-file deletion action and exact shard/link review before confirmation
+- [x] Check dependencies/known servers, stage files, withdraw definitions and recover preparation failures
+- [x] Clean config/cache/views after deletion; retain unrelated files and benchmark history
+- [x] Add focused CPU, deletion, CLI and UI-flow regression coverage and documentation
+- [ ] Owner: real CPU model benchmarks and full user test suite, including deletion on the target filesystem

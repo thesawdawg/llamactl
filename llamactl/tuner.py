@@ -30,7 +30,7 @@ import httpx
 
 from . import hardware, planner
 from .calibration import TUNED, Calibration, Trial
-from .command import build_command
+from .command import build_command, effective_profile
 from .config import LOG_DIR, Config, Preset, Profile
 from .gateway import terminate_group
 from .gguf import ModelInfo
@@ -747,6 +747,8 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
     Returns:
         The result; ``trials`` holds every launch, ``best`` the winner (None if nothing loaded).
     """
+    if base.cpu_only:
+        host, base = host.for_cpu(), effective_profile(base)
     if goals is not None or baseline or policy is not None:
         return tune_goals(intent, info, host, base, runner, goals or TuningGoals(), headroom_pct=headroom_pct,
                           calibration=calibration, max_trials=max_trials, progress=progress,
@@ -862,6 +864,8 @@ def profile_plan(intent: Intent, info: ModelInfo, host: Host, profile: Profile,
     Returns:
         A plan describing exactly the supplied allocation for preflight.
     """
+    if profile.cpu_only:
+        host, profile = host.for_cpu(), effective_profile(profile)
     budget = planner.estimate_budget(info, profile, host, calibration)
     slots = max(1, profile.parallel)
     return Plan(intent.key, profile, {}, budget, trial_verdict(profile, host),
@@ -903,6 +907,8 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     Returns:
         Best passing candidate, or an unmet-goal outcome; no configuration is saved.
     """
+    if base.cpu_only:
+        host, base = host.for_cpu(), effective_profile(base)
     intent = goals.resolve_intent(intent)
     if info.is_embedding:
         goals = replace(goals, min_effective_tps=0, min_gen_tps=0)
@@ -1333,9 +1339,16 @@ class ServerRunner:
             self._build = parse_build(text)
         return self._build
 
-    def _snapshot(self) -> tuple[int, int]:
-        """(free device memory summed over devices, available RAM), in bytes."""
-        return sum(d.free for d in self._devices()), self._ram_free()
+    def _snapshot(self, cpu_only: bool = False) -> tuple[int, int]:
+        """Measure available execution memory without querying GPUs for CPU-only trials.
+
+        Args:
+            cpu_only: Exclude GPU measurements entirely.
+
+        Returns:
+            Free device memory and available system RAM in bytes.
+        """
+        return (0 if cpu_only else sum(d.free for d in self._devices())), self._ram_free()
 
     @staticmethod
     def _new_log(model: Path) -> Path:
@@ -1421,7 +1434,7 @@ class ServerRunner:
         prof = profile.merged(host=LOOPBACK, port=port, api_key="", sleep_idle=0)
         argv = build_command(self.cfg, str(model), prof, port)
         log = self._new_log(model)
-        vram_before, ram_before = self._snapshot()
+        vram_before, ram_before = self._snapshot(prof.cpu_only)
         start = self._clock()
         try:
             with log.open("ab") as fh:
@@ -1435,7 +1448,8 @@ class ServerRunner:
                                       ram_before, build, cancel)
         finally:
             self._stop(proc.pid)
-            self._settle(vram_before)
+            if not prof.cpu_only:
+                self._settle(vram_before)
         if m.ok or m.cancelled:
             log.unlink(missing_ok=True)
         return m
@@ -1476,7 +1490,7 @@ class ServerRunner:
             load_s = self._clock() - start
             if cancel is not None and cancel():
                 return failed(f"{ERR_CANCELLED}: stopped before the benchmark", load_s)
-            vram_load, ram_load = self._snapshot()
+            vram_load, ram_load = self._snapshot(prof.cpu_only)
             try:
                 workloads: tuple[WorkloadMeasurement, ...] = ()
                 if self.goals is not None and not prof.embedding:
@@ -1492,7 +1506,7 @@ class ServerRunner:
                 error = str(e)
                 return failed(error if error.startswith(ERR_CANCELLED)
                               else f"{ERR_BENCH}: {error}", load_s)
-            vram_end, ram_end = self._snapshot()
+            vram_end, ram_end = self._snapshot(prof.cpu_only)
         return Measurement(
             ok=True, load_s=load_s, vram_used=max(0, vram_before - min(vram_load, vram_end)),
             ram_used=max(0, ram_before - min(ram_load, ram_end)), prompt_tps=prompt_tps,

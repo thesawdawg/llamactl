@@ -10,7 +10,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.timer import Timer
-from textual.widgets import DataTable, Static
+from textual.widgets import Button, DataTable, Static
 
 from .. import actions, hf, planner, support
 from ..command import build_command, command_string
@@ -107,6 +107,7 @@ class ModelsView(BaseView):
         Binding("e", "edit", "Edit preset"),
         Binding("a", "activate", "Set active"),
         Binding("delete", "delete_preset", "Delete preset"),
+        Binding("ctrl+delete", "delete_model", "Delete model files"),
         Binding("D", "edit_default", "Defaults"),
         Binding("g", "guide", "MoE guide"),
         Binding("c", "copy_rebuild", "Copy rebuild cmds", show=False),
@@ -153,6 +154,7 @@ class ModelsView(BaseView):
                     yield IntentTable(id="intent_table", cursor_type="row")
                     yield Static("", id="m_warnings")
                     yield Static("", id="m_command")
+                    yield Button("Delete selected model files…", id="m_delete_model", variant="error")
                 with VerticalScroll(id="m_side"):
                     yield BudgetPanel()
 
@@ -544,6 +546,18 @@ class ModelsView(BaseView):
         got = self._need_intent()
         if got:
             self.app.serve_model(got[0], got[2], standalone=True)
+
+    @on(Button.Pressed, "#m_delete_model")
+    def action_delete_model(self) -> None:
+        """Review deletion of the selected model file independently of preset removal.
+
+        Returns:
+            None.
+        """
+        model = self.selected_model()
+        if model is None:
+            return self.say("No model selected.")
+        self.app.delete_model(model)
 
     def action_tune(self) -> None:
         """Tune the highlighted intent."""

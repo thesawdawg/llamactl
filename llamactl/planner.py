@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from .calibration import Calibration
 from .cache import BYTES_PER_ELEM, CacheLayout
+from .command import effective_profile
 from .config import Profile
 from .gguf import ModelInfo
 from .hardware import Host
@@ -47,6 +48,7 @@ class Budget:
         scale: Calibration factor applied to the total (1.0 = uncalibrated).
         cache_description: Layout assumptions displayed with the memory estimate.
         kv_attention: Attention cache without recurrent state, for load-log comparison.
+        cpu_only: Evaluate and display this allocation against RAM only.
     """
 
     weights: int
@@ -56,6 +58,7 @@ class Budget:
     scale: float = 1.0
     cache_description: str = ""
     kv_attention: int = 0
+    cpu_only: bool = False
 
     def raw_total(self) -> int:
         """All components summed, before calibration."""
@@ -67,7 +70,7 @@ class Budget:
 
     def fits_vram(self, host: Host) -> bool:
         """True when the total fits in currently free VRAM."""
-        return self.total() <= host.vram_free
+        return not self.cpu_only and self.total() <= host.vram_free
 
     def fits_ram(self, host: Host) -> bool:
         """True when the total fits in currently free RAM."""
@@ -189,7 +192,7 @@ def _budget(info: ModelInfo, prof: Profile, factor: float) -> Budget:
     compute = max(COMPUTE_MIN, info.n_embd * (prof.ubatch_size or 512) * 4 * 8)
     return Budget(weights=info.size, kv=cache.total, compute=compute, overhead=OVERHEAD,
                   scale=factor, cache_description=cache.description,
-                  kv_attention=cache.attention)
+                  kv_attention=cache.attention, cpu_only=prof.cpu_only)
 
 
 def estimate_budget(info: ModelInfo, prof: Profile, host: Host,
@@ -207,6 +210,8 @@ def estimate_budget(info: ModelInfo, prof: Profile, host: Host,
     Returns:
         The budget; ``total()`` includes the calibration factor.
     """
+    if prof.cpu_only:
+        host, prof = host.for_cpu(), effective_profile(prof)
     return _budget(info, prof, calibration_factor(host, calibration))
 
 
@@ -275,6 +280,8 @@ def verdict(budget: Budget, host: Host, headroom_pct: float = 10) -> str:
         "GPU" when it fits GPU memory with headroom, "GPU+CPU" when it needs RAM too,
         "CPU" on a GPU-less host, "NO" when nothing fits.
     """
+    if budget.cpu_only:
+        host = host.for_cpu()
     total = budget.total()
     if not host.gpus:
         return VERDICT_CPU if total <= host.ram_free else VERDICT_NO
@@ -722,6 +729,8 @@ def plan(intent: Intent, info: ModelInfo, host: Host, base: Profile, headroom_pc
     Returns:
         The plan; ``reasons`` lists exactly the keys that differ from `base`.
     """
+    if base.cpu_only:
+        host, base = host.for_cpu(), effective_profile(base)
     if support is not None and support.blocks:
         return Plan(intent.key, base, {}, _budget(info, base, calibration_factor(host, calibration)),
                     VERDICT_UNSUPPORTED, 0, (support.reason(),), support=support)

@@ -241,6 +241,8 @@ def estimator(cfg: Config, host: hardware.Host, calibration: Calibration,
             preset = ent.presets.get(preset_name or ent.active)
             if preset is None:
                 return None, SRC_UNKNOWN
+            if preset.profile.cpu_only:
+                return 0, SRC_ESTIMATE
             measured = preset.measured
             if measured is not None and measured.ok and measured.vram_used > 0:
                 return measured.vram_used, SRC_TUNED

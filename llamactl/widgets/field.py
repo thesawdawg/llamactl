@@ -70,6 +70,7 @@ class SettingField(Widget):
 
     DEFAULT_CSS = """
     SettingField { height: auto; margin-bottom: 1; }
+    SettingField Label { width: 100%; height: auto; text-wrap: wrap; text-overflow: fold; }
     SettingField .hint { color: $text-muted; text-style: italic; }
     SettingField .impact { color: $secondary; }
     SettingField .impact.recommended { color: $success; text-style: bold; }

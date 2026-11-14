@@ -6,6 +6,13 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+- Wrap preset editor help, warnings, budget details and command previews within their
+  containers; let tensor-placement example buttons reflow on narrow forms.
+- Add CPU-only tuning and saved execution profiles, off by default on GPU hosts. Use RAM-only
+  planning, explicit offload isolation, CPU-labelled results and matching CLI `--cpu-only`.
+- Add confirmed model-file deletion from Models and the model workspace, with exact shard
+  manifests, symlink handling, known-server/dependency checks and recovery before unlinking.
+
 - Require a tuning setup review before launch, with editable goals, all model parameters and
   controls to keep cache, placement or threads fixed. Benchmark the reviewed profile first,
   preserve slot count and unrelated edits, and compare fresh baseline/candidate results.

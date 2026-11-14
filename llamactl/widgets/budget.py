@@ -31,6 +31,7 @@ class BudgetPanel(Vertical):
     BudgetPanel { height: auto; border: round $primary; padding: 0 1;
         border-title-color: $accent; border-title-style: bold; }
     BudgetPanel:focus-within { border: round $accent; }
+    BudgetPanel Label { width: 100%; height: auto; text-wrap: wrap; text-overflow: fold; }
     BudgetPanel .bar { height: 1; }
     BudgetPanel .nums { color: $text-muted; width: 100%; height: auto; }
     BudgetPanel .verdict { text-style: bold; }
@@ -41,7 +42,7 @@ class BudgetPanel(Vertical):
     def compose(self) -> ComposeResult:
         yield Label("", id="stacked", classes="bar")
         yield Label("", classes="nums")
-        yield Label("VRAM")
+        yield Label("VRAM", id="vram_label")
         yield ProgressBar(id="vram_bar", total=100, show_eta=False)
         yield Label("RAM")
         yield ProgressBar(id="ram_bar", total=100, show_eta=False)
@@ -61,6 +62,8 @@ class BudgetPanel(Vertical):
             verdict_text: Text after "Verdict:" (`verdict_label`, e.g. "GPU+experts");
                 computed from the budget when empty.
         """
+        if budget.cpu_only:
+            host, expert_ram = host.for_cpu(), 0
         total = budget.total() or 1
         if expert_ram:
             parts = [budget.weights - expert_ram, expert_ram,
@@ -79,6 +82,7 @@ class BudgetPanel(Vertical):
         gpu_part = total - expert_ram
         vram_bar = self.query_one("#vram_bar", ProgressBar)
         vram_bar.display = bool(host.vram_total)
+        self.query_one("#vram_label", Label).display = bool(host.vram_total)
         if host.vram_total:
             vram_bar.update(total=host.vram_total, progress=min(gpu_part, host.vram_total))
             vram_bar.set_class(gpu_part > host.vram_total, "over")

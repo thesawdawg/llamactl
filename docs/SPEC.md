@@ -1021,3 +1021,34 @@ CLI prints the setup, accepts repeatable typed `--set KEY=VALUE` draft overrides
 headless/JSON use requires `--run` (measure only) or `--yes` (launch and accept success).
 Optimizer permissions are per run; accepted profiles/goals keep their normal persistence.
 These controls do not add an exhaustive parameter sweep or guarantee the highest possible speed.
+
+
+## 17. CPU-only tuning and model file deletion
+
+Phase 24 adds `Profile.cpu_only` (default false) as a shared TUI/CLI execution constraint.
+Tune setup defaults to CPU on GPU-less hosts and otherwise preserves saved CPU-only profiles.
+CPU runs use a copied CPU/RAM host snapshot, without modifying detected hardware. Command
+and router-preset rendering force zero GPU layers, device none, fit off, no tensor/expert
+placement and disabled KV/operation/projector/draft offload. Conflicting free-form GPU flags
+are refused. Every candidate and accepted saved profile retains this constraint. Preflight,
+cache/budget UI and measurement/calibration backend use CPU/RAM, and the benchmark runner
+skips GPU memory probes and settle waits. CLI exposes `tune --cpu-only`; existing draft,
+baseline, floor, review and acceptance semantics remain. CPU mode does not add a thread sweep.
+
+Model file deletion is distinct from preset deletion. Expose buttons in Models and the model
+workspace, plus Ctrl+Delete in Models, including for unreadable GGUFs. Review exact filenames,
+logical bytes and link-only semantics in a scrollable modal with Cancel focused by default.
+Only configured model folders and the selected GGUF's exact shard set are eligible; never
+include projectors, unrelated quantizations, download folders or symlink targets implicitly.
+Check other-preset/default dependencies, known standalone sessions and fresh router model
+state/arguments. Capture file identity, recheck before mutation, rename reviewed files within
+the same directory, withdraw absent model definitions, and recheck running users before
+unlinking. Restore filenames on preparation errors; report partial unlink/recovery failures.
+
+After successful deletion, clean model configuration on the UI thread, discard metadata,
+refresh library/views and keep benchmark history. Skip disappeared files and dangling links
+on scans. Serialize router updates and block competing local tuning/launch operations while
+deletion executes. New standalone session records retain primary/draft/projector paths for reliable checks;
+legacy sessions retain name-based detection. Untracked external processes are outside these
+known-session checks. Real file deletion is never performed during development beyond isolated
+temporary test files; full real-model validation belongs to the owner.

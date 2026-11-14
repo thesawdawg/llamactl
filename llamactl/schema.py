@@ -119,6 +119,8 @@ def _budget_impact(prof: Profile, info: ModelInfo | None, host: Host) -> str:
     if info is None:
         return f"Host: {_gb(host.vram_free)} VRAM free, {_gb(host.ram_free)} RAM free"
     b = estimate_budget(info, prof, host)
+    if prof.cpu_only:
+        return f"CPU-only: needs ~{_gb(b.total())} ({_gb(b.kv)} KV); {_gb(host.ram_free)} RAM free"
     return (f"Needs ~{_gb(b.total())} ({_gb(b.kv)} KV) - {_gb(host.vram_free)} VRAM free, "
             f"{_gb(host.ram_free)} RAM free")
 
@@ -202,6 +204,15 @@ def validate(setting: Setting, raw: str) -> Any:
 
 # Registry order is the order the editor shows settings.
 SETTINGS: tuple[Setting, ...] = (
+    Setting(
+        key="cpu_only", flag="", preset_key="", kind=Kind.BOOL, label="CPU-only execution",
+        group=Group.MEMORY, default=False, unset=False,
+        hint="Use RAM and CPU only, including KV, operations, draft model and projector.",
+        help=("For edge and decision models, benchmark CPU execution even when GPUs are present.\n"
+              "Disabled by default on GPU hosts. Tuning ignores GPU capacity and keeps every\n"
+              "candidate on the CPU. Accepted settings also apply when serving this preset.\n"
+              "CPU-only mode replaces GPU placement, disables auto-fit and offload, and ignores\n"
+              "tensor/expert placement. Context, cache precision, batching and threads remain editable.")),
     Setting(
         key="ctx_size", flag="-c", preset_key="ctx-size", kind=Kind.INT, label="Context size", group=Group.MEMORY,
         hint="Total context pool (input + output), divided among slots. 0 = server/model default.",

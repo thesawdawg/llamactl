@@ -362,3 +362,22 @@ class ModelInfoCache:
                 return
             self.cache_file.parent.mkdir(parents=True, exist_ok=True)
             self.cache_file.write_text(json.dumps(self._data, indent=2))
+
+    def discard(self, paths: list[Path]) -> None:
+        """Remove deleted model metadata from memory and disk.
+
+        Args:
+            paths: Filenames whose cache entries should be forgotten.
+
+        Returns:
+            None.
+
+        Raises:
+            OSError: Updated cache cannot be persisted.
+        """
+        with self._lock:
+            for path in paths:
+                self._data.pop(str(path), None)
+            if self.writable:
+                self.cache_file.parent.mkdir(parents=True, exist_ok=True)
+                self.cache_file.write_text(json.dumps(self._data, indent=2))

@@ -105,7 +105,8 @@ def launch_guidance(profile: Profile, info: ModelInfo | None = None) -> str:
     if profile.parallel == 0:
         allocation = (f"{total:,} total tokens; automatic slots resolved by llama.cpp at load"
                       if total else "context and automatic slots resolved by llama.cpp at load")
-    return (f"Launch allocation: {allocation}. "
+    execution = "CPU-only execution. " if profile.cpu_only else ""
+    return (execution + f"Launch allocation: {allocation}. "
             "Saving applies on next load; running models keep their launch settings.")
 
 

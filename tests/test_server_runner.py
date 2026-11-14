@@ -633,3 +633,33 @@ def test_the_runner_waits_for_device_memory_to_settle(world: World, model: Path)
     make(world).measure(model, Profile())
     assert world.free_seq == [16 * GB]                 # polled until the free total returned
     assert world.sleeps > before                       # settle polls actually slept
+
+
+def test_cpu_only_measurement_never_queries_or_waits_for_gpu_memory(
+        world: World, model: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """CPU benchmarks use RAM measurements even if device probing would fail.
+
+    Args:
+        world: Isolated process, HTTP and timing fakes.
+        model: Temporary model file.
+        monkeypatch: Fixture replacing GPU probing.
+
+    Returns:
+        None.
+    """
+    def no_devices() -> list[Device]:
+        """Reject GPU probing in the CPU-only path.
+
+        Raises:
+            AssertionError: If the runner tries to query GPU memory.
+        """
+        raise AssertionError("CPU-only benchmark queried GPU memory")
+
+    monkeypatch.setattr(world, "devices", no_devices)
+    completion_ok(world)
+    measured = make(world).measure(model, Profile(cpu_only=True, ctx_size=8192, parallel=1))
+    assert measured.ok, measured.error
+    assert measured.vram_used == 0
+    argv = world.popens[0][0]
+    assert argv[argv.index("-dev") + 1] == "none"
+    assert "--no-op-offload" in argv and "--no-kv-offload" in argv

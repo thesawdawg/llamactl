@@ -83,6 +83,7 @@ class Profile:
     Unset values (0, -1, "", "auto"/"f16" defaults) mean "let llama.cpp decide".
     """
 
+    cpu_only: bool = False
     ctx_size: int = 0
     gpu_layers: str = "all"
     override_tensor: str = ""

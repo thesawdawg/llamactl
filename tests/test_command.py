@@ -84,7 +84,7 @@ def test_bool_handling_is_generic() -> None:
     """Default-off BOOLs emit their flag when True; default-on BOOLs emit the negation when False."""
     from llamactl import schema
     for s in schema.SETTINGS:
-        if s.kind != schema.Kind.BOOL:
+        if s.kind != schema.Kind.BOOL or not s.flag:
             continue
         flipped = not s.default
         cmd = argv(Profile(**{s.key: flipped}))
@@ -142,7 +142,7 @@ def test_preset_items_keys_come_from_the_registry() -> None:
     every = Profile(**{s.key: (not s.default if s.kind == schema.Kind.BOOL else
                                (s.choices[-1] if s.choices else
                                 ("x" if s.kind in (schema.Kind.STR, schema.Kind.PATH) else 7)))
-                       for s in schema.SETTINGS if s.key != "extra_args"})
+                       for s in schema.SETTINGS if s.key not in ("extra_args", "cpu_only")})
     keys = [k for k, _ in preset_items(every)]
     want = [s.preset_key for s in schema.SETTINGS if s.preset_key and not s.router_owned]
     assert keys == want and len(set(keys)) == len(keys)

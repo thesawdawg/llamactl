@@ -155,7 +155,7 @@ stem. Commands that print data accept `--json`. Exit codes: 0 success, 1 runtime
 | `llamactl hw` | devices, RAM, CPU, calibration and the llama.cpp build |
 | `llamactl ls` | models with the plan per intent and their presets |
 | `llamactl plan MODEL [--for INTENT] [--all] [--save [--force]]` | show the plan and reasons; changes nothing unless `--save` |
-| `llamactl tune MODEL [--for INTENT] [--trials N] [--force] [--min-effective-tps TPS] [--min-prompt-tps TPS] [--min-gen-tps TPS] [--max-context TOKENS] [--benchmark {quick,normal,full}] [--set KEY=VALUE] [--keep-cache] [--keep-placement] [--keep-threads] [--run] [--yes]` | measure and compare a candidate; save it after acceptance |
+| `llamactl tune MODEL [--for INTENT] [--trials N] [--cpu-only] [--force] [--min-effective-tps TPS] [--min-prompt-tps TPS] [--min-gen-tps TPS] [--max-context TOKENS] [--benchmark {quick,normal,full}] [--set KEY=VALUE] [--keep-cache] [--keep-placement] [--keep-threads] [--run] [--yes]` | measure and compare a candidate; save it after acceptance |
 | `llamactl serve MODEL [--for INTENT] [--standalone [--port P]] [--lan \| --host ADDR] [--no-wait] [--no-activate]` | create a preset if missing, then serve it |
 | `llamactl up [--lan \| --host ADDR]` / `llamactl down` | start / stop the gateway |
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change the gateway and planning settings |
@@ -211,6 +211,45 @@ Conflicting extra-argument overrides must move into the corresponding typed sett
 Manual tensor overrides are supported with automatic placement disabled. Benchmark sampling
 uses seed 42 and temperature 0; temporary servers use loopback, a temporary port, no API key
 and no idle sleep. Reviewed sampling/network defaults are retained in the candidate.
+
+### CPU-only tuning
+
+Choose **CPU-only tuning (ignore available GPUs)** in Tune setup to test edge and decision
+models on the CPU. It starts unchecked when GPUs are available, honors an existing CPU-only
+preset, and is selected automatically on hosts without a GPU. The same setting is available
+as **CPU-only execution** in the model parameter editor.
+
+CPU-only runs use RAM for planning and preflight, exclude GPUs from placement searches, and
+disable weight, KV, compute-operation, draft and projector offload. GPU placement controls are
+disabled in Tune setup; CPU threads, batching, cache types, context and speed goals remain
+editable. GPU memory is neither sampled nor used to accept a trial. Review the baseline,
+then accept a result to retain CPU-only execution for serving that preset. These controls
+use llama.cpp's [device and offload options](https://github.com/ggml-org/llama.cpp/blob/master/common/arg.cpp).
+
+```bash
+llamactl tune edge-model --cpu-only --run --min-effective-tps 0 --min-gen-tps 18 \
+  --set threads=8 --keep-threads --benchmark quick
+```
+
+### Deleting model files
+
+In **Models**, use **Delete selected model files…** or **Ctrl+Delete**. The model workspace
+also has a **Delete model files…** button. This is separate from the existing Delete key,
+which only removes a preset.
+
+The review lists every file to be permanently deleted: the selected GGUF and its exact
+matching split shards. Confirm **Delete model files permanently** to remove those files and
+their saved model presets; Cancel leaves everything intact. Other quantizations, projectors,
+draft models, directories and benchmark history remain. Symlink deletion removes only the
+link, retaining the target. The displayed total is logical file size; reclaimed disk space
+can differ for sparse or hard-linked files.
+
+Unload known gateway instances and stop known standalone sessions using the model before
+deleting it. Presets or application defaults that reference it as a draft/projector must be
+edited first. Deletion stages the reviewed files and refreshes gateway definitions before
+unlinking, restoring filenames if this preparation fails. The library and metadata cache
+refresh after successful deletion. If an unlink fails partway through, the error reports
+partial progress and any files needing recovery.
 
 ## Connecting a client
 
@@ -293,7 +332,7 @@ Five views in a sidebar. `1` to `5` switch views, `r` rescans models, `q` quits.
 | View | Shows | Keys |
 |------|-------|------|
 | 1 Home | devices, gateway state and endpoint URLs, what is loaded, next steps | `u` start gateway, `d` stop it, `y` copy base URL, `c` copy `curl` |
-| 2 Models | models with size, quant, best intent, active preset, measurements; per-intent detail | Enter opens model workspace, `v` serve, `s` standalone, `t` tune, `p` plan, `e` edit preset, `a` set active, Delete remove preset, `D` default profile |
+| 2 Models | models with size, quant, best intent, active preset, measurements; per-intent detail | Enter opens model workspace, `v` serve, `s` standalone, `t` tune, `p` plan, `e` edit preset, `a` set active, Delete remove preset, Ctrl+Delete delete model files, `D` default profile |
 | 3 Serving | gateway models and standalone or attached servers, with a log tail | `l` load, `x` unload, `s` stop standalone, `u`/`d` gateway up/down, `a` attach a URL, `o` full log, `y` copy URL, `c` copy `curl` |
 | 4 Discover | Hugging Face search and download; GGUF files marked by whether the weights fit | `/` search, Enter search / list files / download, `k` set token, `x` cancel download |
 | 5 Settings | llama.cpp folder, model folders, default intent, gateway, headroom, Hugging Face token | Ctrl+S save |

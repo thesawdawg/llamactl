@@ -21,6 +21,7 @@ from ..gateway import LOADED, LOADING, SLEEPING, GatewayError
 from ..gguf import ModelInfo
 from ..goals import TuningGoals, TuningPolicy
 from ..guidance import BENCHMARK_HELP, SPEED_HELP, context_guidance, launch_guidance, measurement_guidance
+from ..command import effective_profile
 from ..config import Preset, Profile
 from .model_workspace import goal_changes, profile_changes
 from .preset_editor import PresetEditor
@@ -32,7 +33,7 @@ from ..widgets import layout
 from ..widgets.buttonbar import ButtonBar
 
 COLUMNS = (("#", "n"), ("change", "how"), ("ctx", "ctx"), ("CPU MoE", "moe"),
-           ("load s", "load"), ("VRAM", "vram"),
+           ("load s", "load"), ("VRAM / RAM", "vram"),
            ("input TPS", "pp"), ("generation TPS", "tg"),
            ("effective TPS", "effective"), ("outcome", "out"))
 SUMMARY_RE = re.compile(r"^(?P<how>[^:]+): (?P<ctx>\d+) ctx, (?P<kv>\S+) KV, (?P<verdict>[^,]+)"
@@ -64,7 +65,7 @@ def split_summary(summary: str) -> tuple[str, str]:
 
 
 def trial_cells(index: int, summary: str, m: Measurement | None,
-                note: str = "", n_cpu_moe: int = 0) -> tuple:
+                note: str = "", n_cpu_moe: int = 0, *, cpu_only: bool = False) -> tuple:
     """Cells of one trial row; a running trial (no measurement) shows dots.
 
     Args:
@@ -74,6 +75,7 @@ def trial_cells(index: int, summary: str, m: Measurement | None,
         note: Why a loaded trial did not count as fitting (`TrialEvent.note`); it replaces
             the green "ok" in the outcome column.
         n_cpu_moe: The trial's ``--n-cpu-moe`` (shown in the CPU MoE column, "-" when 0).
+        cpu_only: Show measured RAM instead of VRAM for CPU-only trials.
 
     Returns:
         The ten cells, including effective TPS and the trial outcome.
@@ -89,7 +91,8 @@ def trial_cells(index: int, summary: str, m: Measurement | None,
         return (str(index), change, ctx, moe, f"{m.load_s:.0f}" if m.load_s else "-",
                 "-", "-", "-", "-", Text(m.error.split(" (log:")[0][:OUTCOME_WIDTH], style="red"))
     out = Text(note[:OUTCOME_WIDTH], style="yellow") if note else Text("ok", style="green")
-    return (str(index), change, ctx, moe, f"{m.load_s:.0f}", f"{m.vram_used / GB:.1f} GB",
+    memory = f"{m.ram_used / GB:.1f} GB RAM" if cpu_only else f"{m.vram_used / GB:.1f} GB"
+    return (str(index), change, ctx, moe, f"{m.load_s:.0f}", memory,
             f"{m.prompt_tps:.0f}", f"{m.gen_tps:.1f}" if m.gen_tps else "-",
             f"{m.effective_tps:.1f}" if m.effective_tps else "-", out)
 
@@ -114,8 +117,10 @@ def summary_text(plan: Plan, outcome: TuneOutcome, active: bool) -> Text:
             ctx = r.baseline_profile.ctx_size // slots
             t.append(f"{ctx:,} tokens/request, {slots} slot(s); ")
         if r.baseline.ok:
+            cpu = bool(r.baseline_profile and r.baseline_profile.cpu_only)
+            size = r.baseline.ram_used if cpu else r.baseline.vram_used
             t.append(measurement_guidance(r.baseline, detailed=False) +
-                     f" {r.baseline.vram_used / GB:.1f} GB VRAM.\n")
+                     f" {size / GB:.1f} GB {'RAM' if cpu else 'VRAM'}.\n")
         else:
             t.append(f"Failed: {r.baseline.error}\n", style="yellow")
     if not r.ok or r.best is None or r.measurement is None:
@@ -127,10 +132,12 @@ def summary_text(plan: Plan, outcome: TuneOutcome, active: bool) -> Text:
         t.append(f"Candidate change: {best.ctx_per_slot - ctx:+,} tokens/request; "
                  f"{m.effective_tps - r.baseline.effective_tps:+.1f} effective TPS; "
                  f"{m.gen_tps - r.baseline.gen_tps:+.1f} generation TPS.\n")
+    size = m.ram_used if best.profile.cpu_only else m.vram_used
+    memory_kind = "RAM" if best.profile.cpu_only else "VRAM"
     t.append("Candidate  ", style="bold")
     t.append(f"{best.ctx_per_slot} ctx per slot, {best.profile.cache_type_k} KV, {best.verdict}, "
              + (f"{m.gen_tps:.1f} tok/s generation" if m.gen_tps else f"{m.prompt_tps:.0f} input tok/s")
-             + f", {m.vram_used / GB:.1f} GB VRAM, loads in {m.load_s:.0f} s\n")
+             + f", {size / GB:.1f} GB {memory_kind}, loads in {m.load_s:.0f} s\n")
     if r.why:
         t.append("Why  ", style="bold")
         t.append(r.why + "\n")
@@ -197,6 +204,7 @@ class TuneScreen(ModalScreen[str | None]):
         self.state = SETUP
         self.base: Profile | None = None
         self.policy = TuningPolicy()
+        self._gpu_placement_choice = True
         self.source = ""
         self.plan: Plan | None = None
         self.host: Host | None = None
@@ -217,6 +225,11 @@ class TuneScreen(ModalScreen[str | None]):
                 yield Static("", id="t_pre", markup=False)
                 with Vertical(id="t_setup"):
                     yield Static("", id="t_source", markup=False)
+                    yield Checkbox("CPU-only tuning (ignore available GPUs)", False, id="t_cpu_only")
+                    yield Static("Useful for edge and decision models. CPU-only mode uses RAM, "
+                                 "disables all GPU offload and keeps every trial on the CPU. "
+                                 "Adjust speed floors for the latency you need; saving retains "
+                                 "CPU-only execution for this preset.", markup=False)
                     yield Static("", id="t_starting", markup=False)
                     with Collapsible(title="All starting model settings", collapsed=True):
                         yield Static("", id="t_parameters", markup=False)
@@ -305,13 +318,41 @@ class TuneScreen(ModalScreen[str | None]):
         self._hard_refusal = ""
         self.loaded = []
         self.query_one("#t_source", Static).update(self.source)
-        self.query_one("#t_starting", Static).update(launch_guidance(self.base, self.info))
+        self.query_one("#t_cpu_only", Checkbox).value = self.base.cpu_only
+        placement = self.query_one("#t_placement", Checkbox)
+        if self.base.cpu_only:
+            if not placement.disabled:
+                self._gpu_placement_choice = placement.value
+            placement.value = False
+        elif placement.disabled:
+            placement.value = self._gpu_placement_choice
+        placement.disabled = self.base.cpu_only
+        try:
+            preview = effective_profile(self.base)
+        except ValueError:
+            preview = self.base
+        self.query_one("#t_starting", Static).update(launch_guidance(preview, self.info))
         self.query_one("#t_parameters", Static).update("\n".join(
-            f"{s.label}: " + ("Set" if self.base.api_key else "Empty") if s.key == "api_key"
-            else f"{s.label}: {getattr(self.base, s.key)}" for s in schema.SETTINGS))
+            f"{s.label}: " + ("Set" if preview.api_key else "Empty") if s.key == "api_key"
+            else f"{s.label}: {getattr(preview, s.key)}" for s in schema.SETTINGS))
         self._say_pre("Review settings, edit any model parameters, then confirm to launch benchmarks. "
                       "Changes here are drafts until you accept a result.")
         self._buttons()
+
+    @on(Checkbox.Changed, "#t_cpu_only")
+    def _cpu_mode_changed(self, event: Checkbox.Changed) -> None:
+        """Change draft execution mode and refresh the settings that will be measured.
+
+        Args:
+            event: Explicit CPU-only selection.
+
+        Returns:
+            None.
+        """
+        if self.base is None or self.state != SETUP:
+            return
+        self.base = self.base.merged(cpu_only=event.value)
+        self._show_setup()
 
     def _read_goals(self) -> TuningGoals:
         """Validate the setup goals before launching or editing parameters.
@@ -386,12 +427,15 @@ class TuneScreen(ModalScreen[str | None]):
             return
         try:
             self.goals = self._read_goals()
+            self.base = effective_profile(self.base)
             if self.base.ctx_size <= 0 or self.base.parallel <= 0:
                 raise ValueError("Set explicit positive context and slots in Edit model settings first.")
         except (ValueError, OverflowError) as error:
             return self._say_pre(str(error))
-        self.policy = TuningPolicy(*(self.query_one(f"#t_{key}", Checkbox).value
-                                     for key in ("cache", "placement", "threads")))
+        self.policy = TuningPolicy(
+            cache=self.query_one("#t_cache", Checkbox).value,
+            placement=self.query_one("#t_placement", Checkbox).value and not self.base.cpu_only,
+            threads=self.query_one("#t_threads", Checkbox).value)
         self.preflight()
 
     @on(Button.Pressed, "#setup")
@@ -576,7 +620,8 @@ class TuneScreen(ModalScreen[str | None]):
     def _event(self, e: tuner.TrialEvent) -> None:
         """A trial started or finished: update its row and the progress line."""
         t = self.query_one("#t_trials", DataTable)
-        cells = trial_cells(e.index, e.summary, e.measurement, e.note, e.n_cpu_moe)
+        cells = trial_cells(e.index, e.summary, e.measurement, e.note, e.n_cpu_moe,
+                            cpu_only=bool(self.base and self.base.cpu_only))
         key = str(e.index)
         if key in t.rows:
             for col, v in zip([c for _, c in COLUMNS], cells):

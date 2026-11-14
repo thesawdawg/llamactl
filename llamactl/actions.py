@@ -16,7 +16,7 @@ from typing import Callable
 
 from . import intents, network, planner, tuner
 from .calibration import Calibration
-from .command import extra_args_items, extra_setting_overrides
+from .command import effective_profile, extra_args_items, extra_setting_overrides
 from .config import ESTIMATED, PRESET_SEP, Config, Preset, Profile
 from .gateway import (LOADED, LOADING, SLEEPING, Gateway, GatewayError, GatewayModel,
                       GatewayState, log_reason)
@@ -551,7 +551,8 @@ def tuning_profile(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
     context = profile.ctx_size or info.ctx_train or planner.ctx_ceiling(resolved, info) * slots
     if not profile.parallel or not profile.ctx_size:
         source += "; automatic slots/context resolved explicitly for repeatable measurements"
-    return profile.merged(parallel=slots, ctx_size=context), source
+    return profile.merged(parallel=slots, ctx_size=context,
+                          cpu_only=profile.cpu_only or not host.gpus), source
 
 
 def tune_refusal(cfg: Config, model: str, intent_key: str, *, base: Profile | None = None,
@@ -570,9 +571,10 @@ def tune_refusal(cfg: Config, model: str, intent_key: str, *, base: Profile | No
     """
     preset = cfg.preset(model, intent_key)
     profile = base if base is not None else preset.profile if preset else cfg.default_profile
-    if profile.override_tensor and (policy or TuningPolicy()).placement:
+    if not profile.cpu_only and profile.override_tensor and (policy or TuningPolicy()).placement:
         return "disable automatic placement to keep tensor overrides, or remove the tensor overrides to tune placement"
     try:
+        effective_profile(profile)
         overrides = extra_setting_overrides(profile)
         reserved = {"m", "model", "model-url", "hf", "hf-repo", "hf-file", "api-key-file"}
         if any(key in reserved for key, _ in extra_args_items(profile.extra_args)):
@@ -622,6 +624,8 @@ def search_tune(cfg: Config, info: ModelInfo, host: Host, intent: Intent, runner
         base, _ = tuning_profile(cfg, info, host, intent, calibration, goals=resolved)
     if refusal := tune_refusal(cfg, str(info.path), intent.key, base=base, policy=policy):
         raise ActionError(refusal)
+    if base.cpu_only or not host.gpus:
+        base, host = effective_profile(base.merged(cpu_only=True)), host.for_cpu()
     plan = tuner.profile_plan(intent, info, host, base, calibration)
     if not force and (refusal := tuner.preflight(plan, host)):
         raise ActionError(refusal)

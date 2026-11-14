@@ -7,13 +7,13 @@ import signal
 import socket
 import subprocess
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import httpx
 
 from . import network
-from .command import build_command
+from .command import build_command, model_arguments
 from .config import CONFIG_DIR, LOG_DIR, PRESET_SEP, Config, Profile
 
 STATE_FILE = CONFIG_DIR / "sessions.json"
@@ -59,6 +59,7 @@ class Session:
         started: Unix time of the start.
         host: The listen address a managed server was started with; "" for an attached one or
             a session saved before this was recorded.
+        model_files: Captured primary, draft and projector paths; empty for legacy sessions.
     """
 
     id: str
@@ -69,6 +70,7 @@ class Session:
     external: bool = False
     started: float = 0.0
     host: str = ""
+    model_files: list[str] = field(default_factory=list)
 
     @property
     def urls(self) -> list[str]:
@@ -182,14 +184,15 @@ class SessionStore:
         name = Path(model).stem + (PRESET_SEP + preset_name if explicit else "")
         sid = f"{name}-{port}"
         log = LOG_DIR / f"{sid}.log"
+        argv = build_command(cfg, model, prof, port)
         with log.open("ab") as fh:
             proc = subprocess.Popen(
-                build_command(cfg, model, prof, port),
+                argv,
                 stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 start_new_session=True,
             )
         s = Session(sid, name, f"http://{network.probe_host(prof.host)}:{port}", proc.pid, str(log),
-                    started=time.time(), host=prof.host)
+                    started=time.time(), host=prof.host, model_files=model_arguments(argv))
         self.sessions.append(s)
         self.save()
         return s

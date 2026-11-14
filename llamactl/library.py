@@ -24,8 +24,11 @@ def discover_models(dirs: list[str]) -> list[Path]:
         if not root.is_dir():
             continue
         for p in root.rglob("*.gguf"):
-            if p.stat().st_size < MIN_MODEL_BYTES or "mmproj" in p.name:
-                continue
+            try:
+                if p.stat().st_size < MIN_MODEL_BYTES or "mmproj" in p.name:
+                    continue
+            except OSError:
+                continue  # a concurrent deletion or dangling link is not a scan failure
             if "-of-" in p.stem and "-00001-of-" not in p.stem:
                 continue
             found[p] = None

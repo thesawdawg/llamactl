@@ -1449,3 +1449,22 @@ def test_tune_cli_parameter_overrides_and_fixed_groups(world, capsys) -> None:
     assert data["best"]["profile"]["batch_size"] == 256
     assert all(p.threads == 3 for p in world.runner.profiles)
     assert not data["saved"] and world.cfg.preset(str(world.qwen), "chat") is None
+
+
+def test_cpu_only_tune_overrides_gpu_profile_and_reports_cpu(world, capsys) -> None:
+    """The CPU switch changes baseline and every candidate while keeping drafts unsaved.
+
+    Args:
+        world: Isolated CLI services.
+        capsys: Captured command output.
+
+    Returns:
+        None.
+    """
+    result = world.run(capsys, "tune", "qwen3", "--cpu-only", "--json", "--max-context", "4096")
+    assert result.code == 0, result.err
+    data = json.loads(result.out)
+    assert data["baseline"]["profile"]["cpu_only"]
+    assert data["best"]["verdict"] == "CPU" and data["best"]["profile"]["device"] == "none"
+    assert all(profile.gpu_layers == "0" for profile in world.runner.profiles)
+    assert not data["saved"]

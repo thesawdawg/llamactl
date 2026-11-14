@@ -236,6 +236,11 @@ class ModelWorkspace(Screen[None]):
             with ButtonBar():
                 yield Button("Serve saved preset", id="workspace_serve", variant="success")
                 yield Button("Set as client default", id="workspace_default")
+            yield Label("Model files", classes="step")
+            yield Static("Delete the selected GGUF and its split shards from disk. "
+                         "You will review the exact files before confirming.", markup=False)
+            with ButtonBar():
+                yield Button("Delete model files…", id="workspace_delete", variant="error")
             yield Static("", id="workspace_status", markup=False)
         with ButtonBar(classes="-docked"):
             yield Button("Back to models", id="workspace_back")
@@ -461,6 +466,15 @@ class ModelWorkspace(Screen[None]):
                                           f"{self.app.alias_of(self.model)} / {self.key}",
                                           intent=by_key[self.key], apply_plan=old is None,
                                           calibration=self.app.calibration, goals=goals), edited)
+
+    @on(Button.Pressed, "#workspace_delete")
+    def delete_model(self) -> None:
+        """Open the shared model-file deletion review without saving draft goals.
+
+        Returns:
+            None.
+        """
+        self.app.delete_model(self.model)
 
     @on(Button.Pressed, "#workspace_serve")
     def serve(self) -> None:

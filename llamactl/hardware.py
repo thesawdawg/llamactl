@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, replace, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -88,6 +88,14 @@ class Host:
     cpu_threads: int = 0
     cpu_cores: int = 0
     unified: bool = False
+
+    def for_cpu(self) -> Host:
+        """Return a CPU-only resource view without changing hardware detection.
+
+        Returns:
+            Snapshot sharing CPU/RAM facts and excluding GPU and unified-memory capacity.
+        """
+        return replace(self, gpus=[], unified=False)
 
     @property
     def vram_total(self) -> int:

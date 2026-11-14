@@ -73,6 +73,7 @@ def test_launch_defaults_to_the_active_preset(two_presets) -> None:
     cfg, model = two_presets
     s = SessionStore().launch_server(cfg, model)
     assert _ctx(_FakePopen.calls[-1]) == "16384" and "-m" in _FakePopen.calls[-1]
+    assert s.model_files == [model]
     assert (s.id, s.name, s.url, s.pid) == ("Qwen3-8123", "Qwen3", "http://127.0.0.1:8123", 4242)
 
 

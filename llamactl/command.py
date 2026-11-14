@@ -48,15 +48,38 @@ def fit_conflict(prof: Profile) -> bool:
     return places_tensors(prof) and prof.fit != "off"
 
 
+CPU_ONLY_OPTIONS: tuple[tuple[str, str], ...] = (("no-kv-offload", "true"), ("no-op-offload", "true"),
+                    ("no-mmproj-offload", "true"), ("device-draft", "none"),
+                    ("gpu-layers-draft", "0"))
+CPU_PLACEMENT: dict[str, str | int] = {"gpu_layers": "0", "device": "none", "fit": "off", "fit_target": 0,
+                 "n_cpu_moe": 0, "override_tensor": "", "tensor_split": ""}
+CPU_EXTRA_CONFLICTS: frozenset[str] = frozenset({
+    "dev", "device", "ngl", "gpu-layers", "n-gpu-layers", "fit", "fitt", "fit-target",
+    "ts", "tensor-split", "ot", "override-tensor", "ncmoe", "n-cpu-moe", "cmoe", "cpu-moe",
+    "op-offload", "kvo", "kv-offload", "mmproj-offload", "mmdev", "mmproj-device",
+    "devd", "spec-draft-device", "device-draft", "ngld", "spec-draft-ngl",
+    "gpu-layers-draft", "n-gpu-layers-draft"})
+
+
 def effective_profile(prof: Profile) -> Profile:
-    """The profile as it is launched: fit forced off under a manual tensor placement.
+    """Resolve execution constraints, including CPU-only isolation and manual-placement fit.
 
     Args:
-        prof: The stored or edited profile.
+        prof: Stored or edited profile.
 
     Returns:
-        ``prof.merged(fit="off")`` when `fit_conflict` applies, else `prof` unchanged.
+        Copy with explicit CPU placement, or auto-fit disabled for manual tensor placement.
+
+    Raises:
+        ValueError: CPU-only mode conflicts with GPU/placement options in extra arguments.
     """
+    if prof.cpu_only:
+        conflicts = [key for key, _ in extra_args_items(prof.extra_args)
+                     if key in CPU_EXTRA_CONFLICTS]
+        if conflicts:
+            raise ValueError("CPU-only mode: remove placement/offload overrides from extra args: "
+                             + ", ".join(conflicts))
+        return prof.merged(**CPU_PLACEMENT)
     return prof.merged(fit="off") if fit_conflict(prof) else prof
 
 
@@ -94,7 +117,11 @@ def build_command(cfg: Config, model: str, prof: Profile, port: int) -> list[str
             argv += [s.flag, str(port)]
         else:
             argv += [s.flag, str(v)]
-    return argv + shlex.split(prof.extra_args)
+    argv += shlex.split(prof.extra_args)
+    if prof.cpu_only:
+        for key, value in CPU_ONLY_OPTIONS:
+            argv += ["--" + key] if value == "true" else ["--" + key, value]
+    return argv
 
 
 # What llama.cpp's preset INI parser accepts as a key, and the characters that end a value.
@@ -211,6 +238,10 @@ def preset_items(prof: Profile) -> list[tuple[str, str]]:
         key = own.get(key, key)
         items = [kv for kv in items if kv[0] != key]
         items.append((key, value))
+    if prof.cpu_only:
+        forced = dict(CPU_ONLY_OPTIONS)
+        items = [(key, value) for key, value in items if key not in forced]
+        items.extend(CPU_ONLY_OPTIONS)
     return items
 
 
@@ -244,3 +275,26 @@ def extra_setting_overrides(prof: Profile) -> dict[str, str]:
             if names[key].key == "api_key" else value
             for key, value in extra_args_items(prof.extra_args)
             if key in names}
+
+
+MODEL_FILE_FLAGS: frozenset[str] = frozenset({"-m", "--model", "-md", "--model-draft",
+                              "--spec-draft-model", "--mmproj"})
+
+
+def model_arguments(argv: list[str] | tuple[str, ...]) -> list[str]:
+    """Read model filenames from captured server arguments without evaluating them.
+
+    Args:
+        argv: Exact launcher argv, including any free-form options.
+
+    Returns:
+        Primary, draft and projector filenames in argument order.
+    """
+    paths: list[str] = []
+    for index, token in enumerate(argv):
+        key, separator, value = token.partition("=")
+        if key in MODEL_FILE_FLAGS:
+            value = value if separator else (argv[index + 1] if index + 1 < len(argv) else "")
+            if value:
+                paths.append(value)
+    return paths
