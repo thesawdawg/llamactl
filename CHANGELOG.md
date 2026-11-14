@@ -6,6 +6,11 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+- Require a tuning setup review before launch, with editable goals, all model parameters and
+  controls to keep cache, placement or threads fixed. Benchmark the reviewed profile first,
+  preserve slot count and unrelated edits, and compare fresh baseline/candidate results.
+  CLI adds draft `--set` overrides and requires `--run` or `--yes` for headless benchmarks.
+
 - Explain speed metrics, resolved per-request context goals, benchmark coverage and setting
   scope across the TUI and CLI. Advanced planning honors unsaved workspace goals. Discovery
   qualifies its largest weights-only fit. Running and saved allocations remain distinct.

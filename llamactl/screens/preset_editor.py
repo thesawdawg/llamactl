@@ -50,6 +50,7 @@ class PresetEditor(Screen[Profile | None]):
             exist yet starts this way).
         calibration: Measured data correcting the estimates, or None.
         goals: Unsaved workspace goals used by Apply plan.
+        save_label: Optional label for returning a draft to the tuning setup.
 
     Returns (via dismiss): the edited Profile on save, None on cancel. The caller stores it as
     a preset with ``source="edited"``; without a model (the default profile) there is no plan.
@@ -81,7 +82,7 @@ class PresetEditor(Screen[Profile | None]):
     def __init__(self, cfg: Config, prof: Profile, host: Host,
                  info: ModelInfo | None, title: str, *, intent: Intent | None = None,
                  apply_plan: bool = False, calibration: Calibration | None = None,
-                 goals: TuningGoals | None = None) -> None:
+                 goals: TuningGoals | None = None, save_label: str | None = None) -> None:
         super().__init__()
         self.cfg = cfg
         self.host = host
@@ -91,6 +92,7 @@ class PresetEditor(Screen[Profile | None]):
         self._apply_plan_on_open = apply_plan
         self.calibration = calibration
         self.goals = goals
+        self.save_label = save_label
         self._original = prof
         self._draft = prof
         self.fields: dict[str, SettingField] = {}
@@ -139,7 +141,7 @@ class PresetEditor(Screen[Profile | None]):
                              markup=False)
                 yield Static("", id="preview")
         with ButtonBar(id="buttons", classes="-docked"):
-            yield Button("Review changes" if self.info is not None else "Save",
+            yield Button(self.save_label or ("Review changes" if self.info is not None else "Save"),
                          id="save", variant="primary")
             yield Button("Apply plan", id="plan")
             yield Button("Cancel", id="cancel")
@@ -287,7 +289,8 @@ class PresetEditor(Screen[Profile | None]):
 
     def action_save(self) -> None:
         """Close with the edited profile when every field is valid."""
-        if self.all_valid:
+        self._recompute()
+        if self.all_valid and not self.query_one("#save", Button).disabled:
             self.dismiss(self._draft)
 
     def action_cancel(self) -> None:

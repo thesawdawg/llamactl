@@ -245,6 +245,8 @@ async def test_tune_now_opens_the_tune_screen_after_closing(ui_env: SimpleNamesp
         assert cfg.preset(str(m)).source == "estimated"
         await press(pilot, app, "ob_close")
         assert await wait_for(pilot, lambda: isinstance(app.screen, TuneScreen))
+        assert app.screen.state == "setup"
+        app.screen.query_one("#start", Button).press()
         assert await wait_for(pilot, lambda: app.screen.state == "done")
         assert cfg.preset(str(m)).source == "estimated"
         app.screen.query_one("#use", Button).press()

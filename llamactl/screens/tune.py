@@ -12,16 +12,18 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Collapsible, DataTable, Label, Static
+from textual.widgets import Button, Checkbox, Collapsible, DataTable, Input, Label, Select, Static
+from textual.validation import Integer, Number
 
-from .. import actions, hardware, tuner
+from .. import actions, hardware, schema, tuner
 from ..actions import ActionError, TuneOutcome
 from ..gateway import LOADED, LOADING, SLEEPING, GatewayError
 from ..gguf import ModelInfo
-from ..goals import TuningGoals
-from ..guidance import BENCHMARK_HELP, SPEED_HELP, measurement_guidance
-from ..config import Preset
+from ..goals import TuningGoals, TuningPolicy
+from ..guidance import BENCHMARK_HELP, SPEED_HELP, context_guidance, launch_guidance, measurement_guidance
+from ..config import Preset, Profile
 from .model_workspace import goal_changes, profile_changes
+from .preset_editor import PresetEditor
 from ..hardware import Host
 from ..intents import Intent
 from ..measure import Measurement
@@ -40,6 +42,7 @@ ERRORS = (GatewayError, ActionError, LookupError, ValueError, OSError)
 ELAPSED_EVERY = 1.0          # seconds between progress line refreshes while running
 OUTCOME_WIDTH = 60           # characters of an error shown in the outcome column
 
+SETUP = "setup"
 CHECKING, REFUSED, RUNNING, SAVING, DONE = "checking", "refused", "running", "saving", "done"
 
 
@@ -104,10 +107,26 @@ def summary_text(plan: Plan, outcome: TuneOutcome, active: bool) -> Text:
     """
     r = outcome.result
     t = Text()
+    if r.baseline is not None:
+        t.append("Reviewed baseline (same suite)  ", style="bold")
+        if r.baseline_profile is not None:
+            slots = max(1, r.baseline_profile.parallel)
+            ctx = r.baseline_profile.ctx_size // slots
+            t.append(f"{ctx:,} tokens/request, {slots} slot(s); ")
+        if r.baseline.ok:
+            t.append(measurement_guidance(r.baseline, detailed=False) +
+                     f" {r.baseline.vram_used / GB:.1f} GB VRAM.\n")
+        else:
+            t.append(f"Failed: {r.baseline.error}\n", style="yellow")
     if not r.ok or r.best is None or r.measurement is None:
         t.append(r.message or "nothing loaded", style="red")
         return t
     best, m = r.best, r.measurement
+    if r.baseline is not None and r.baseline.ok and r.baseline_profile is not None:
+        ctx = r.baseline_profile.ctx_size // max(1, r.baseline_profile.parallel)
+        t.append(f"Candidate change: {best.ctx_per_slot - ctx:+,} tokens/request; "
+                 f"{m.effective_tps - r.baseline.effective_tps:+.1f} effective TPS; "
+                 f"{m.gen_tps - r.baseline.gen_tps:+.1f} generation TPS.\n")
     t.append("Candidate  ", style="bold")
     t.append(f"{best.ctx_per_slot} ctx per slot, {best.profile.cache_type_k} KV, {best.verdict}, "
              + (f"{m.gen_tps:.1f} tok/s generation" if m.gen_tps else f"{m.prompt_tps:.0f} input tok/s")
@@ -116,8 +135,8 @@ def summary_text(plan: Plan, outcome: TuneOutcome, active: bool) -> Text:
         t.append("Why  ", style="bold")
         t.append(r.why + "\n")
     est = plan.budget.total()
-    ratio = f" (measured is x{m.vram_used / est:.2f} of the estimate)" if est and m.vram_used else ""
-    t.append("Estimate  ", style="bold")
+    ratio = f" (measured is x{m.vram_used / est:.2f} of the estimate)" if est and m.vram_used and plan.profile == best.profile else ""
+    t.append("Estimate (reviewed starting profile)  ", style="bold")
     t.append(f"{plan.ctx_per_slot} ctx per slot, {plan.profile.cache_type_k} KV, {plan.verdict}, "
              f"needs {est / GB:.1f} GB{ratio}\n")
     t.append(r.message + "\n", style="dim")
@@ -160,6 +179,9 @@ class TuneScreen(ModalScreen[str | None]):
     TuneScreen #t_comparison, TuneScreen #t_workloads { height: auto; max-height: 12; }
     TuneScreen #t_progress { height: auto; color: $text-muted; }
     TuneScreen #t_buttons { margin-top: 1; }
+    TuneScreen.-setup .t_scroll { height: 1fr; max-height: 100%; }
+    TuneScreen #t_setup { height: auto; }
+    TuneScreen #t_setup Input, TuneScreen #t_setup Select { margin-bottom: 1; }
     TuneScreen.-short #t_title { margin-top: 0; }
     TuneScreen.-short .t_scroll { max-height: 20%; margin: 0; }
     TuneScreen.-short #t_trials { min-height: 3; }
@@ -172,7 +194,10 @@ class TuneScreen(ModalScreen[str | None]):
         self.model, self.info, self.intent, self.trials = model, info, intent, trials
         self.goals = goals
         self._saved: Preset | None = None
-        self.state = CHECKING
+        self.state = SETUP
+        self.base: Profile | None = None
+        self.policy = TuningPolicy()
+        self.source = ""
         self.plan: Plan | None = None
         self.host: Host | None = None
         self.loaded: list[str] = []
@@ -188,17 +213,51 @@ class TuneScreen(ModalScreen[str | None]):
         """Title, pre-flight text, trial table, progress, summary and buttons."""
         with Vertical(id="tbox"):
             yield Label("", id="t_title")
-            with VerticalScroll(classes="t_scroll"):
-                yield Static("Checking free memory...", id="t_pre")
+            with VerticalScroll(id="t_intro", classes="t_scroll"):
+                yield Static("", id="t_pre", markup=False)
+                with Vertical(id="t_setup"):
+                    yield Static("", id="t_source", markup=False)
+                    yield Static("", id="t_starting", markup=False)
+                    with Collapsible(title="All starting model settings", collapsed=True):
+                        yield Static("", id="t_parameters", markup=False)
+                    yield Label("Maximum context/request (0 = purpose ceiling)")
+                    yield Input("0", id="t_context", validators=[Integer(minimum=0)])
+                    yield Static("", id="t_context_hint", markup=False)
+                    yield Label("Minimum effective output TPS (0 = off)")
+                    yield Input("20", id="t_effective", validators=[Number(minimum=0)],
+                                disabled=self.info.is_embedding)
+                    yield Label("Minimum generation TPS (0 = off; 18 for streaming)")
+                    yield Input("0", id="t_generation", validators=[Number(minimum=0)],
+                                disabled=self.info.is_embedding)
+                    yield Label("Minimum input TPS (0 = off)")
+                    yield Input("0", id="t_prompt", validators=[Number(minimum=0)])
+                    yield Label("Benchmark suite")
+                    yield Select([("Quick", "quick"), ("Normal", "normal"), ("Full", "full")],
+                                 value="normal", allow_blank=False, id="t_benchmark",
+                                 disabled=self.info.is_embedding)
+                    yield Checkbox("Allow cache precision / flash-attention changes", True, id="t_cache")
+                    yield Checkbox("Allow GPU / expert placement changes", True, id="t_placement")
+                    yield Checkbox("Allow planner to choose generation threads", True, id="t_threads")
+                    yield Static("Context is searched up to your ceiling. Unchecked groups and all "
+                                 "other parameters, including slots and batch sizes, stay fixed. "
+                                 "Edit any starting parameter with Edit model settings.\n"
+                                 "The first launch benchmarks this reviewed profile. The baseline "
+                                 "counts toward the trial budget, even outside the search ceiling. "
+                                 "Benchmarks use fixed seed 42 / temperature 0; test servers use "
+                                 "loopback, a temporary port, no API key and no idle sleep. "
+                                 "Sampling defaults remain in the saved candidate.", markup=False)
                 with Collapsible(title="Speed metrics and benchmark coverage", collapsed=True):
                     yield Static(SPEED_HELP + "\n" + BENCHMARK_HELP, markup=False)
             yield DataTable(id="t_trials", cursor_type="row")
             yield Label("", id="t_progress")
-            with VerticalScroll(classes="t_scroll"):
+            with VerticalScroll(id="t_results", classes="t_scroll"):
                 yield Static("", id="t_summary")
                 yield DataTable(id="t_comparison")
                 yield DataTable(id="t_workloads")
             with ButtonBar(id="t_buttons", classes="-docked"):
+                yield Button("Confirm settings and start tune", id="start", variant="primary")
+                yield Button("Edit model settings", id="edit")
+                yield Button("Back to tune setup", id="setup")
                 yield Button("Cancel tune", id="cancel", variant="warning")
                 yield Button("Unload gateway models and retry", id="unload", variant="primary")
                 yield Button("Tune anyway", id="anyway", variant="error")
@@ -212,7 +271,7 @@ class TuneScreen(ModalScreen[str | None]):
         self._saved = a.cfg.preset(self.model, self.intent.key)
         self.goals = self.goals or (self._saved.goals if self._saved else TuningGoals())
         comparison = self.query_one("#t_comparison", DataTable)
-        comparison.add_columns("Setting", "Saved", "Candidate")
+        comparison.add_columns("Setting", "Saved / reviewed baseline", "Candidate")
         comparison.display = False
         workloads = self.query_one("#t_workloads", DataTable)
         workloads.add_columns("Workload", "New input", "Cached", "Output", "Turn s",
@@ -227,13 +286,135 @@ class TuneScreen(ModalScreen[str | None]):
             t.add_column(label, key=key)
         self.set_interval(ELAPSED_EVERY, self._tick)
         self._buttons()
+        self.base, self.source = actions.tuning_profile(a.cfg, self.info, a.host, self.intent,
+                                                       a.calibration, goals=self.goals)
+        for key, value in (("context", self.goals.max_context), ("effective", self.goals.min_effective_tps),
+                           ("generation", self.goals.min_gen_tps), ("prompt", self.goals.min_prompt_tps)):
+            self.query_one(f"#t_{key}", Input).value = str(value)
+        self.query_one("#t_benchmark", Select).value = self.goals.benchmark
+        self._show_setup()
+
+    def _show_setup(self) -> None:
+        """Show the reviewed launch source and all parameters without starting work.
+
+        Returns:
+            None.
+        """
+        assert self.base is not None
+        self.state = SETUP
+        self._hard_refusal = ""
+        self.loaded = []
+        self.query_one("#t_source", Static).update(self.source)
+        self.query_one("#t_starting", Static).update(launch_guidance(self.base, self.info))
+        self.query_one("#t_parameters", Static).update("\n".join(
+            f"{s.label}: " + ("Set" if self.base.api_key else "Empty") if s.key == "api_key"
+            else f"{s.label}: {getattr(self.base, s.key)}" for s in schema.SETTINGS))
+        self._say_pre("Review settings, edit any model parameters, then confirm to launch benchmarks. "
+                      "Changes here are drafts until you accept a result.")
+        self._buttons()
+
+    def _read_goals(self) -> TuningGoals:
+        """Validate the setup goals before launching or editing parameters.
+
+        Returns:
+            Validated draft goals.
+
+        Raises:
+            ValueError: If any field is invalid.
+        """
+        return TuningGoals(
+            max_context=int(self.query_one("#t_context", Input).value),
+            min_effective_tps=float(self.query_one("#t_effective", Input).value),
+            min_gen_tps=float(self.query_one("#t_generation", Input).value),
+            min_prompt_tps=float(self.query_one("#t_prompt", Input).value),
+            benchmark=str(self.query_one("#t_benchmark", Select).value))
+
+    @on(Input.Changed, "#t_context")
+    def _context_changed(self) -> None:
+        """Refresh the effective ceiling as the setup form changes.
+
+        Returns:
+            None.
+        """
+        try:
+            goals = self._read_goals()
+        except (ValueError, OverflowError):
+            return
+        self.query_one("#t_context_hint", Static).update(context_guidance(self.info, self.intent, goals))
+
+    @on(Button.Pressed, "#edit")
+    def _edit_settings(self) -> None:
+        """Open every model parameter in the existing editor, keeping changes draft-only.
+
+        Returns:
+            None.
+        """
+        if self.state != SETUP or self.base is None:
+            return
+        try:
+            self.goals = self._read_goals()
+        except (ValueError, OverflowError) as error:
+            return self._say_pre(str(error))
+
+        def edited(profile: Profile | None) -> None:
+            """Return parameter edits to setup without writing a preset.
+
+            Args:
+                profile: Reviewed draft, or None when cancelled.
+
+            Returns:
+                None.
+            """
+            if profile is not None:
+                self.base = profile
+                self.source += " — edited draft" if "edited draft" not in self.source else ""
+            self._show_setup()
+
+        self.app.push_screen(PresetEditor(self.app.cfg, self.base, self.app.host, self.info,
+                                          f"Tune setup / {self.intent.label}", intent=self.intent,
+                                          calibration=self.app.calibration, goals=self.goals,
+                                          save_label="Use settings for this tune"), edited)
+
+    @on(Button.Pressed, "#start")
+    def _confirm_start(self) -> None:
+        """Snapshot validated goals and permissions after explicit confirmation.
+
+        Returns:
+            None.
+        """
+        if self.state != SETUP or self.base is None:
+            return
+        try:
+            self.goals = self._read_goals()
+            if self.base.ctx_size <= 0 or self.base.parallel <= 0:
+                raise ValueError("Set explicit positive context and slots in Edit model settings first.")
+        except (ValueError, OverflowError) as error:
+            return self._say_pre(str(error))
+        self.policy = TuningPolicy(*(self.query_one(f"#t_{key}", Checkbox).value
+                                     for key in ("cache", "placement", "threads")))
         self.preflight()
+
+    @on(Button.Pressed, "#setup")
+    def _back_to_setup(self) -> None:
+        """Return from a refusal so settings can be corrected and confirmed again.
+
+        Returns:
+            None.
+        """
+        self._show_setup()
 
     # -- state -------------------------------------------------------------------------
 
     def _buttons(self) -> None:
         """Show only the buttons that make sense in the current state."""
+        self.set_class(self.state == SETUP, "-setup")
+        self.query_one("#t_results").display = self.state == DONE
+        self.query_one("#t_setup").display = self.state == SETUP
+        self.query_one("#t_trials").display = self.state not in (SETUP, CHECKING, REFUSED)
         show = {
+            "start": self.state == SETUP,
+            "edit": self.state == SETUP,
+            "setup": self.state == REFUSED,
             "cancel": self.state == RUNNING and not self._cancel.is_set(),
             "unload": self.state == REFUSED and bool(self.loaded),
             "anyway": self.state == REFUSED and not self._hard_refusal,
@@ -244,7 +425,7 @@ class TuneScreen(ModalScreen[str | None]):
         for bid, visible in show.items():
             self.query_one(f"#{bid}", Button).display = visible
         self.query_one("#t_buttons", ButtonBar).reflow()
-        focus = next((b for b in ("keep", "unload", "close") if show[b]), None)
+        focus = next((b for b in ("keep", "start", "setup", "unload", "close") if show[b]), None)
         if focus:
             self.query_one(f"#{focus}", Button).focus()
 
@@ -270,7 +451,8 @@ class TuneScreen(ModalScreen[str | None]):
         self.state = CHECKING
         self._buttons()
         self._say_pre("Checking free memory...")
-        if refusal := actions.tune_refusal(a.cfg, self.model, self.intent.key):
+        if refusal := actions.tune_refusal(a.cfg, self.model, self.intent.key,
+                                            base=self.base, policy=self.policy):
             self.state, self._hard_refusal = REFUSED, refusal
             self._say_pre(Text(f"Pre-flight refused: {refusal}", style="red"))
             return self._buttons()
@@ -278,8 +460,8 @@ class TuneScreen(ModalScreen[str | None]):
         def work() -> tuple[Host, Plan, str | None, list[str]]:
             host = (hardware.refresh(a.host, a.cfg.bin_dir) if a.host.ram_total
                     else hardware.detect(a.cfg.bin_dir))
-            plan = actions.plan_for(a.cfg, self.info, host, self.intent, a.calibration,
-                                    support=a.support.check(self.info.architecture, a.build), goals=self.goals)
+            assert self.base is not None
+            plan = tuner.profile_plan(self.intent, self.info, host, self.base, a.calibration)
             refusal = tuner.preflight(plan, host)
             loaded: list[str] = []
             if refusal and a.gateway.running:
@@ -294,11 +476,13 @@ class TuneScreen(ModalScreen[str | None]):
 
     def _preflight_done(self, result: tuple[Host, Plan, str | None, list[str]]) -> None:
         """Pre-flight finished: start the tune, or show the refusal and the options."""
+        if not self.is_attached or self.state != CHECKING:
+            return
         self.host, self.plan, refusal, self.loaded = result
         self.app.host = self.host
         h, plan = self.host, self.plan
         facts = (f"free VRAM {h.vram_free / GB:.1f} GB, free RAM {h.ram_free / GB:.1f} GB; the "
-                 f"plan ({plan.verdict}, {plan.ctx_per_slot} ctx) needs {plan.budget.total() / GB:.1f} GB")
+                 f"reviewed baseline ({plan.verdict}, {plan.ctx_per_slot} ctx) needs {plan.budget.total() / GB:.1f} GB")
         if refusal is None:
             self._say_pre(Text(f"Pre-flight ok: {facts}.", style="green"))
             return self.start()
@@ -348,7 +532,8 @@ class TuneScreen(ModalScreen[str | None]):
                 outcome = actions.run_tune(
                     a.cfg, self.info, host, self.intent, a.runner_factory(), a.calibration,
                     a.gateway, trials=self.trials, force=force,
-                    progress=lambda e: a.ui(self._event, e), cancel=cancel.is_set, save=False, goals=self.goals)
+                    progress=lambda e: a.ui(self._event, e), cancel=cancel.is_set, save=False, goals=self.goals,
+                    base=self.base, policy=self.policy)
             except ERRORS as e:
                 return None, str(e)
             if not a.alive():          # quitting: nobody is editing the config any more, so keep
@@ -441,8 +626,8 @@ class TuneScreen(ModalScreen[str | None]):
                 if self.goals is not None:
                     for row in goal_changes(self._saved.goals if self._saved else None, self.goals):
                         comparison.add_row(*row)
-                old_measurement = self._saved.measured if self._saved else None
-                comparison.add_row("Effective output TPS (measured turns)",
+                old_measurement = result.baseline
+                comparison.add_row("Effective TPS: reviewed baseline → candidate",
                                    f"{old_measurement.effective_tps:.1f}" if old_measurement and old_measurement.effective_tps else "Not measured",
                                    f"{result.measurement.effective_tps:.1f}")
                 if comparison.row_count == 0:

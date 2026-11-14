@@ -281,6 +281,9 @@ def tune_data(alias: str, result: TuneResult, reloaded: bool, factor: float) -> 
     return {
         "model": alias, "intent": result.intent, "ok": result.ok, "cancelled": result.cancelled,
         "message": result.message, "why": result.why,
+        "baseline": None if result.baseline is None else {
+            "profile": result.baseline_profile.to_dict() if result.baseline_profile else None,
+            "measurement": measurement_data(result.baseline)},
         "best": None if best is None else {
             "how": best.how, "ctx_per_slot": best.ctx_per_slot, "verdict": best.verdict,
             "cache_type": best.profile.cache_type_k, "profile": best.profile.to_dict(),

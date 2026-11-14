@@ -995,3 +995,29 @@ replanning, without promising an exhaustive fastest configuration.
 Phase 22 implements these incremental explanations. Additional cold-document, concurrency,
 vision/reranking workloads, placement sweeps, and automatic publisher-approved context
 extensions remain optional follow-up features, not claims made by existing measurements.
+
+
+## 16. Review tuning settings and measure the baseline
+
+Phase 23 adds a mandatory setup state to every TUI tune entry point. Show the matching
+purpose preset as the source, regardless of the client default. When it is missing, start
+with a plan based on application defaults. Resolve automatic context and slots explicitly,
+show all parameter values, and offer the full existing model editor without saving drafts.
+Allow editing all goals and choosing whether cache/flash attention, GPU/expert placement
+and generation threads may change. Context remains the search dimension; slot count and
+all unrelated fields stay as reviewed. Manual tensor overrides require fixed placement.
+Free-form arguments that override typed fields must move into those fields before tuning.
+
+Launch only after confirming the reviewed settings. Preflight and search use that exact
+starting profile. The first trial measures the reviewed baseline under the selected suite,
+counts toward the trial budget, and is not repeated when an identical candidate is proposed.
+A passing baseline within the context ceiling remains eligible to win; an oversized baseline
+is comparison data only. Compare fresh baseline/candidate context and speed, independently of
+the saved-setting diff, and retain explicit result acceptance. Benchmarks still force seed 42,
+temperature 0, loopback, temporary port, empty API key and no idle sleep for reproducibility.
+
+CLI prints the setup, accepts repeatable typed `--set KEY=VALUE` draft overrides and matching
+`--keep-cache`, `--keep-placement`, `--keep-threads` permissions. Interactive use confirms launch;
+headless/JSON use requires `--run` (measure only) or `--yes` (launch and accept success).
+Optimizer permissions are per run; accepted profiles/goals keep their normal persistence.
+These controls do not add an exhaustive parameter sweep or guarantee the highest possible speed.

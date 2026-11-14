@@ -24,7 +24,10 @@ async def open_tune(pilot, app) -> TuneScreen:
     app.views["models"].model_table.focus()
     await pilot.press("t")
     assert await wait_for(pilot, lambda: isinstance(app.screen, TuneScreen))
-    return app.screen
+    screen = app.screen
+    assert screen.state == "setup"
+    screen.query_one("#start", Button).press()
+    return screen
 
 
 def test_split_summary_and_cells() -> None:
@@ -242,7 +245,7 @@ async def test_preflight_refusal_offers_unload_and_retry(ui_env: SimpleNamespace
         scr.query_one("#unload", Button).press()
         assert await wait_for(pilot, lambda: ("unload", "alpha") in gw.calls)
         assert await wait_for(pilot, lambda: scr.state == "done")
-        assert len(runner.calls) == 1
+        assert runner.calls[0][1] == scr.base
 
 
 async def test_tune_anyway_skips_the_check(ui_env: SimpleNamespace) -> None:
@@ -289,8 +292,10 @@ async def test_tune_from_the_home_suggestion(ui_env: SimpleNamespace) -> None:
         home.query_one("#steps", OptionList).focus()
         await pilot.press("enter")
         assert await wait_for(pilot, lambda: isinstance(app.screen, TuneScreen))
+        assert runner.calls == [] and app.screen.state == "setup"
+        app.screen.query_one("#start", Button).press()
         assert await wait_for(pilot, lambda: app.screen.state == "done")
-        assert len(runner.calls) == 1
+        assert runner.calls[0][1] == app.screen.base
 
 
 async def test_a_runner_bug_is_a_message_not_a_crash(ui_env: SimpleNamespace) -> None:
@@ -372,3 +377,47 @@ async def test_record_failure_prevents_acceptance(ui_env: SimpleNamespace, monke
         assert not shown(app, "use")
         assert "disk full" in plain(screen.query_one("#t_summary", Static))
         assert ui_env.cfg.preset(str(model), "chat").source == "edited"
+
+
+async def test_tune_setup_edits_and_confirms_before_launch(ui_env: SimpleNamespace) -> None:
+    """Opening and editing tune setup must never launch or persist a configuration.
+
+    Args:
+        ui_env: Isolated application environment.
+
+    Returns:
+        None.
+    """
+    from textual.widgets import Checkbox, Input
+    from llamactl.screens.preset_editor import PresetEditor
+
+    model = ui_env.add_model()
+    add_preset(ui_env, model, "edited", "chat")
+    runner = FakeRunner(ok())
+    app = make_app(ui_env, runner=runner)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot, app)
+        before = ui_env.cfg.preset(str(model), "chat").to_dict()
+        app.open_tune(str(model), "chat")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, TuneScreen))
+        screen = app.screen
+        await pilot.pause()
+        assert screen.state == "setup" and runner.calls == []
+        assert "Saved chat" in plain(screen.query_one("#t_source", Static))
+        screen.query_one("#t_context", Input).value = "8192"
+        screen.query_one("#edit", Button).press()
+        assert await wait_for(pilot, lambda: isinstance(app.screen, PresetEditor))
+        editor = app.screen
+        editor.fields["batch_size"].set_value(256)
+        editor.fields["threads"].set_value(3)
+        editor.query_one("#save", Button).press()
+        assert await wait_for(pilot, lambda: app.screen is screen)
+        assert screen.state == "setup" and runner.calls == []
+        assert screen.base.batch_size == 256 and screen.base.threads == 3
+        assert ui_env.cfg.preset(str(model), "chat").to_dict() == before
+        screen.query_one("#t_threads", Checkbox).value = False
+        screen.query_one("#start", Button).press()
+        assert await wait_for(pilot, lambda: screen.state == "done")
+        assert runner.calls and all(p.threads == 3 and p.batch_size == 256 for _, p in runner.calls)
+        assert screen.outcome.result.baseline is not None
+        assert ui_env.cfg.preset(str(model), "chat").to_dict() == before

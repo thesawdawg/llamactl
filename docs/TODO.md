@@ -188,3 +188,13 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] `update` subcommand (`--check`, `--yes`, `--only`), [y/N] asks, non-TTY reports only, llama.cpp refused while serving, EXIT_FAILURE on a failed step
 - [x] Docs: AGENTS.md exception and command list, SPEC section 8, README table
 - [ ] Manual: `llamactl update --check` reports llama.cpp "pulled but not rebuilt"; update rebuilds it and clef/Ripple plan normally
+
+
+## Phase 23 - Reviewed tuning setup and baseline (SPEC 16)
+
+- [x] Show the matching source preset and full editable model parameters before confirming launch
+- [x] Edit goals and select fixed cache/placement/thread groups; preserve slots and unrelated settings
+- [x] Use reviewed settings for preflight and a first baseline trial; compare fresh measurements
+- [x] Expose CLI draft overrides and launch confirmation; reject conflicting free-form overrides
+- [x] Add focused core/CLI and one UI-flow regression check; update user documentation
+- [ ] Owner validation: review/edit/confirm, fixed groups, baseline comparisons and explicit acceptance on real models

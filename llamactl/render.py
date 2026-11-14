@@ -313,9 +313,20 @@ def render_tune(d: dict, style: Style) -> str:
     said = d["message"].startswith(head)          # "cancelled; ..." already says it
     lines = [f"{'' if said else style.paint(head, colour) + ': '}{d['model']} for "
              f"{d['intent']}: {d['message']}"]
+    baseline = d.get("baseline")
+    if baseline:
+        lines.append("  reviewed baseline (same suite): " + measurement_guidance(
+            Measurement.from_dict(baseline["measurement"]), detailed=False))
     best = d["best"]
     if best:
         m = best["measurement"]
+        if baseline and baseline["measurement"]["ok"] and baseline.get("profile"):
+            before = baseline["measurement"]
+            profile = baseline["profile"]
+            ctx = profile["ctx_size"] // max(1, profile["parallel"])
+            lines.append(f"  baseline → candidate: {best['ctx_per_slot'] - ctx:+,} tokens/request, "
+                         f"{m.get('effective_tps', 0) - before.get('effective_tps', 0):+.1f} effective TPS, "
+                         f"{m['gen_tps'] - before['gen_tps']:+.1f} generation TPS")
         lines.append("  " + measurement_guidance(Measurement.from_dict(m)))
         lines.append(kv([
             ("context", f"{best['ctx_per_slot']} per slot, {best['cache_type']} KV, {best['verdict']}"),

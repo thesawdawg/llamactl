@@ -232,7 +232,14 @@ def extra_setting_overrides(prof: Profile) -> dict[str, str]:
         ValueError: If the extra arguments cannot be parsed as gateway options.
     """
     names = {name: setting for setting in SETTINGS for name in
-             (setting.flag.lstrip("-"), setting.preset_key) if name}
+             (setting.flag.lstrip("-"), setting.preset_key, setting.negate_flag.lstrip("-")) if name}
+    names.update({"no-" + setting.preset_key: setting for setting in SETTINGS
+                  if setting.kind == Kind.BOOL and setting.preset_key})
+    by_key = {setting.key: setting for setting in SETTINGS}
+    names.update({alias: by_key[key] for alias, key in {
+        "gpu-layers": "gpu_layers", "np": "parallel", "ncmoe": "n_cpu_moe",
+        "cpu-moe": "n_cpu_moe", "cmoe": "n_cpu_moe", "flash-attention": "flash_attn",
+        "n-gpu-layers": "gpu_layers"}.items()})
     return {names[key].label: ("Set" if value else "Empty")
             if names[key].key == "api_key" else value
             for key, value in extra_args_items(prof.extra_args)

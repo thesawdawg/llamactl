@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence, TextIO
 
 from . import (actions, cfgedit, gateway as gateway_mod, hardware, intents, library, network,
-               render, report, support as support_mod, tuner, update as update_mod,
+               render, report, schema, support as support_mod, tuner, update as update_mod,
                usage as usage_mod)
 from .usage import UsageProbe
 from .actions import ActionError
@@ -30,7 +30,7 @@ from .calibration import Calibration
 from .config import CONFIG_FILE, PRESET_SEP, Config
 from .gateway import Gateway, GatewayError
 from .gguf import GGUFError, ModelInfo, ModelInfoCache, read_model_info
-from .goals import TuningGoals
+from .goals import TuningGoals, TuningPolicy
 from .hardware import Host
 from .render import Style
 from .serving import http_health
@@ -588,8 +588,6 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
     if s.blocks:
         raise CliError(f"cannot tune {alias}: {s.reason()}")
     intent = _intent(args, sv, info)
-    if refusal := actions.tune_refusal(sv.cfg, str(path), intent.key):
-        raise CliError(f"cannot tune {alias}: {refusal}")
     sv.require_binary()
     host = sv.fresh_host()
     overrides = {key: getattr(args, key) for key in (
@@ -599,6 +597,39 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
         goals = replace(actions.tuning_goals(sv.cfg, str(path), intent.key), **overrides)
     except ValueError as e:
         raise UsageError(str(e)) from None
+    base, source = actions.tuning_profile(sv.cfg, info, host, intent, sv.calibration, goals=goals)
+    updates: dict[str, Any] = {}
+    for item in args.settings:
+        key, sep, value = item.partition("=")
+        if not sep or key not in schema.by_key:
+            raise UsageError("--set expects a model setting as KEY=VALUE; keys: "
+                             + ", ".join(schema.by_key))
+        try:
+            updates[key] = schema.validate(schema.by_key[key], value)
+        except ValueError as error:
+            raise UsageError(f"--set {key}: {error}") from None
+    base = base.merged(**updates)
+    if base.ctx_size <= 0 or base.parallel <= 0:
+        raise UsageError("tuning requires explicit positive ctx_size and parallel; set them with --set")
+    policy = TuningPolicy(not args.keep_cache, not args.keep_placement, not args.keep_threads)
+    if refusal := actions.tune_refusal(sv.cfg, str(path), intent.key, base=base, policy=policy):
+        raise CliError(f"cannot tune {alias}: {refusal}")
+    sv.note(source + ("; command-line draft overrides applied" if updates else ""))
+    for setting in schema.SETTINGS:
+        value = getattr(base, setting.key)
+        if setting.key == "api_key":
+            value = "Set" if value else "Empty"
+        sv.note(f"  {setting.key} = {value}")
+    sv.note(f"Goals: {goals.to_dict()}; optimizer may change: {', '.join(sorted(policy.adjustable))}")
+    sv.note("First trial benchmarks the reviewed profile. Slots and other settings stay fixed. "
+            "Benchmarks use seed 42 / temperature 0 and a temporary loopback endpoint.")
+    if not (args.run or args.yes):
+        if args.json or not sv.tty():
+            raise UsageError("review settings above, then use --run to benchmark without saving, "
+                             "or --yes to run and accept a successful candidate")
+        if not sv.confirm("Confirm these settings and start tuning?"):
+            sv.note("Tuning cancelled; no benchmarks launched or settings saved.")
+            return EXIT_OK
     old = sv.cfg.preset(str(path), intent.key)
     sv.note(f"tuning {alias} for {intent.key}: up to {args.trials} trials, each launches "
             "llama-server (Ctrl-C cancels)")
@@ -606,7 +637,7 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
         outcome = actions.run_tune(sv.cfg, info, host, intent, sv.runner(), sv.calibration,
                                    sv.gateway, trials=args.trials, force=args.force,
                                    progress=lambda e: sv.note(report.event_line(e)),
-                                   goals=goals, save=False)
+                                   goals=goals, save=False, base=base, policy=policy)
     except ActionError as e:
         raise CliError(f"cannot tune {alias}: {e}; --force tries anyway") from None
     backend = host.gpus[0].backend if host.gpus else "cpu"
@@ -623,7 +654,8 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
                     value = "Set" if value else "Empty"
                 changes.append({"setting": key, "saved": previous, "candidate": value})
     data = report.tune_data(alias, result, False, sv.calibration.factor(backend))
-    data.update(saved=False, changes=changes, goals=goals.to_dict())
+    data.update(saved=False, changes=changes, goals=goals.to_dict(), source=source,
+                adjustable=sorted(policy.adjustable))
     if result.ok and not result.cancelled:
         if not args.json:
             sv.say(render.render_tune(data, sv.style))
@@ -1096,8 +1128,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("tune", cmd_tune, "measure and compare a candidate; save after acceptance",
              json_out=True, model=True, intent=True)
     sp.add_argument("--trials", type=_positive, default=32, metavar="N", help="most launches (default 32)")
+    sp.add_argument("--run", action="store_true", help="confirm benchmark launch without accepting a candidate")
+    sp.add_argument("--set", dest="settings", action="append", default=[], metavar="KEY=VALUE",
+                    help="override any model setting in this draft (repeatable; use schema keys)")
+    sp.add_argument("--keep-cache", action="store_true", help="keep reviewed cache types and flash attention")
+    sp.add_argument("--keep-placement", action="store_true", help="keep reviewed GPU/expert placement")
+    sp.add_argument("--keep-threads", action="store_true", help="keep reviewed generation threads")
     sp.add_argument("--force", action="store_true", help="skip the free-memory check")
-    sp.add_argument("-y", "--yes", action="store_true", help="accept the candidate for the next load")
+    sp.add_argument("-y", "--yes", action="store_true", help="confirm launch and accept a successful candidate for the next load")
     sp.add_argument("--min-effective-tps", type=float, help="minimum effective output tokens/s (default 20)")
     sp.add_argument("--min-prompt-tps", type=float, help="optional input-processing floor")
     sp.add_argument("--min-gen-tps", type=float, help="optional output-generation floor")

@@ -221,8 +221,10 @@ class ModelWorkspace(Screen[None]):
             with Collapsible(title="What planning and tuning may change", collapsed=True):
                 yield Static(SEARCH_HELP, markup=False)
                 yield Static("Plans start from application defaults; tuning starts from the "
-                             "saved preset. Both may replace context, slots, cache types, "
-                             "placement, flash attention and CPU threads for the purpose.",
+                             "matching saved preset, or a new plan when none exists. Tune opens "
+                             "a setup review with all model parameters and optimizer controls. "
+                             "The reviewed profile is measured first; slots stay fixed, and "
+                             "you choose whether cache, placement and threads may change.",
                              markup=False)
             with ButtonBar():
                 yield Button("Review plan", id="workspace_plan")

@@ -155,7 +155,7 @@ stem. Commands that print data accept `--json`. Exit codes: 0 success, 1 runtime
 | `llamactl hw` | devices, RAM, CPU, calibration and the llama.cpp build |
 | `llamactl ls` | models with the plan per intent and their presets |
 | `llamactl plan MODEL [--for INTENT] [--all] [--save [--force]]` | show the plan and reasons; changes nothing unless `--save` |
-| `llamactl tune MODEL [--for INTENT] [--trials N] [--force] [--min-effective-tps TPS] [--min-prompt-tps TPS] [--min-gen-tps TPS] [--max-context TOKENS] [--benchmark {quick,normal,full}] [--yes]` | measure and compare a candidate; save it after acceptance |
+| `llamactl tune MODEL [--for INTENT] [--trials N] [--force] [--min-effective-tps TPS] [--min-prompt-tps TPS] [--min-gen-tps TPS] [--max-context TOKENS] [--benchmark {quick,normal,full}] [--set KEY=VALUE] [--keep-cache] [--keep-placement] [--keep-threads] [--run] [--yes]` | measure and compare a candidate; save it after acceptance |
 | `llamactl serve MODEL [--for INTENT] [--standalone [--port P]] [--lan \| --host ADDR] [--no-wait] [--no-activate]` | create a preset if missing, then serve it |
 | `llamactl up [--lan \| --host ADDR]` / `llamactl down` | start / stop the gateway |
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change the gateway and planning settings |
@@ -189,8 +189,28 @@ llamactl down
 state. `ps` samples CPU over half a second and shows each server's RAM and VRAM; a `~` marks
 memory the GPU driver does not report per process (a tuned measurement or an estimate instead).
 `tune` runs up to 32 trials by default, prints one line per trial to stderr, and compares the
-candidate with the saved preset before saving. In a noninteractive run it does not save unless
-`--yes` is supplied. Ctrl-C stops the running trial and keeps the trials so far.
+candidate with a fresh measurement of the reviewed starting profile. The first launch counts
+as a baseline within the trial budget; identical profiles are not launched twice. Interactive
+runs print all starting settings and ask for launch confirmation. Headless/JSON runs require
+`--run` to benchmark without saving, or `--yes` to launch and accept a successful candidate.
+Ctrl-C stops the running trial and keeps the trials so far.
+
+`--set KEY=VALUE` can override any model setting for this draft, using the schema keys shown
+in the setup output. Repeat it for additional parameters. `--keep-cache`, `--keep-placement`
+and `--keep-threads` hold those groups at the reviewed values. Context is searched up to the
+goal; slots, batch sizes and other unrelated parameters remain fixed. For example:
+
+```bash
+llamactl tune qwen3-8b --for agent --run --set batch_size=512 --set threads=8 --keep-threads
+```
+
+Tuning uses the preset matching `--for`, even when another preset is the client default.
+When that preset does not exist it starts with a plan from application defaults. Automatic
+slots/context are resolved to explicit settings for review and repeatable measurement.
+Conflicting extra-argument overrides must move into the corresponding typed setting fields.
+Manual tensor overrides are supported with automatic placement disabled. Benchmark sampling
+uses seed 42 and temperature 0; temporary servers use loopback, a temporary port, no API key
+and no idle sleep. Reviewed sampling/network defaults are retained in the candidate.
 
 ## Connecting a client
 
@@ -289,8 +309,13 @@ estimated memory changes and a standalone command preview. Reviews show setting 
 and Serving distinguishes captured running definitions from saved changes for the next load.
 
 Selecting a model opens its workspace and does not load it into the gateway. Choose a purpose
-there to review or edit its preset, set tuning goals, tune, or serve. Tuning shows the saved
-preset and candidate side by side; accepting saves for the next load, while keeping the current
+there to review or edit its preset, set tuning goals, tune, or serve. Tune first opens a setup
+review showing its source preset, all launch settings and editable goals. Edit model settings
+opens the full parameter editor without saving anything. Choose whether the optimizer may
+change cache/flash attention, GPU/expert placement and generation threads, then select
+**Confirm settings and start tune**. The preflight checks the reviewed starting allocation.
+Results show fresh baseline and candidate speeds, context differences and saved-setting changes;
+accepting saves for the next load, while keeping the current
 choice leaves the preset unchanged. A running instance retains its launch settings. Its running
 snapshot and any saved changes pending the next load are shown separately. New gateways use
 a detached request supervisor to apply saved definitions before an external on-demand load,

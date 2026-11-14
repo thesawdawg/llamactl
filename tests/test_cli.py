@@ -282,6 +282,8 @@ def world(isolated: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyP
         return cli.Services(w.cfg, **opts)
 
     def run(capsys: pytest.CaptureFixture[str], *argv: str, **kw: Any) -> SimpleNamespace:
+        if argv and argv[0] == "tune":
+            argv = (*argv, "--run")
         try:
             read_only = cli.is_read_only(cli.build_parser().parse_args(list(argv)))
         except SystemExit:
@@ -1411,3 +1413,39 @@ def test_ls_blocked_cell_and_no_fetch_when_all_ok(world, capsys) -> None:
     sup = FakeSupport()
     r = world.run(capsys, "ls", support=sup)
     assert r.code == 0 and sup.refreshed == []                  # every model OK: stays offline
+
+
+def test_tune_requires_launch_confirmation_before_measuring(world, capsys) -> None:
+    """Headless invocations need explicit launch authorization, independent of saving.
+
+    Args:
+        world: Isolated CLI services.
+        capsys: Captured command output.
+
+    Returns:
+        None.
+    """
+    code = cli.main(["tune", "qwen3", "--json"], world.services())
+    captured = capsys.readouterr()
+    assert code == 2 and "--run" in captured.err
+    assert world.runner.profiles == []
+
+
+def test_tune_cli_parameter_overrides_and_fixed_groups(world, capsys) -> None:
+    """CLI draft settings reach baseline and candidate without replacing saved values.
+
+    Args:
+        world: Isolated CLI services.
+        capsys: Captured command output.
+
+    Returns:
+        None.
+    """
+    result = world.run(capsys, "tune", "qwen3", "--json", "--max-context", "8192",
+                       "--set", "threads=3", "--set", "batch_size=256", "--keep-threads")
+    assert result.code == 0, result.err
+    data = json.loads(result.out)
+    assert data["baseline"]["profile"]["threads"] == 3
+    assert data["best"]["profile"]["batch_size"] == 256
+    assert all(p.threads == 3 for p in world.runner.profiles)
+    assert not data["saved"] and world.cfg.preset(str(world.qwen), "chat") is None

@@ -34,7 +34,7 @@ from .command import build_command
 from .config import LOG_DIR, Config, Preset, Profile
 from .gateway import terminate_group
 from .gguf import ModelInfo
-from .goals import TuningGoals
+from .goals import TuningGoals, TuningPolicy
 from .hardware import Device, Host
 from .intents import KV_NEVER, Intent
 from .measure import (ERR_ARGS, ERR_BENCH, ERR_CANCELLED, ERR_LOAD, ERR_OOM, ERR_TIMEOUT,
@@ -184,6 +184,8 @@ class TuneResult:
         notes: The final `SearchSpace.reject_reason` of every trial, in order, computed
             against the full history (a later faster trial can turn an earlier one into a
             spill); "" for trials that did not load.
+        baseline: Fresh measurement of the reviewed starting settings, when requested.
+        baseline_profile: Concrete profile used for that baseline.
         why: For a winner with experts in RAM, why its ``n_cpu_moe`` won over the lower
             counts that were tried; "" otherwise.
     """
@@ -197,6 +199,8 @@ class TuneResult:
     cancelled: bool = False
     notes: tuple[str, ...] = ()
     why: str = ""
+    baseline: Measurement | None = None
+    baseline_profile: Profile | None = None
 
 
 class Runner(Protocol):
@@ -263,6 +267,7 @@ class SearchSpace:
         intent: Intent being tuned.
         info: Model metadata.
         host: Host snapshot taken before the tune.
+        fixed: Reviewed fields restored on every candidate, including fallback candidates.
         pct: Headroom percentage.
     """
 
@@ -270,9 +275,11 @@ class SearchSpace:
     info: ModelInfo
     host: Host
     pct: float = 10
+    fixed: dict[str, Any] = field(default_factory=dict)
 
     def candidate(self, profile: Profile, how: str) -> Candidate:
         """Wrap a profile with its context per slot and verdict."""
+        profile = profile.merged(**self.fixed)
         slots = max(1, profile.parallel)
         ctx = (profile.ctx_size or planner.ctx_bounds(self.intent, self.info)[1]) // slots
         return Candidate(profile, ctx, trial_verdict(profile, self.host), how)
@@ -711,7 +718,8 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
          headroom_pct: float = 10, calibration: Calibration | None = None, max_trials: int = 6,
          progress: Callable[[TrialEvent], None] | None = None,
          cancel: Callable[[], bool] | None = None,
-         goals: TuningGoals | None = None) -> TuneResult:
+         goals: TuningGoals | None = None,
+         baseline: bool = False, policy: TuningPolicy | None = None) -> TuneResult:
     """Find the best measured profile for an intent by launching real candidates.
 
     Starts from `planner.plan` and follows `next_candidate` until it has nothing left to try,
@@ -733,14 +741,16 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
         max_trials: Most launches to make.
         progress: Called with a `TrialEvent` before and after every trial.
         cancel: Polled between trials and by the runner during one; True stops the search.
+        baseline: Measure the reviewed base first and keep it as a possible winner.
+        policy: Groups the search may recalculate; other parameters stay fixed.
 
     Returns:
         The result; ``trials`` holds every launch, ``best`` the winner (None if nothing loaded).
     """
-    if goals is not None:
-        return tune_goals(intent, info, host, base, runner, goals, headroom_pct=headroom_pct,
+    if goals is not None or baseline or policy is not None:
+        return tune_goals(intent, info, host, base, runner, goals or TuningGoals(), headroom_pct=headroom_pct,
                           calibration=calibration, max_trials=max_trials, progress=progress,
-                          cancel=cancel)
+                          cancel=cancel, baseline=baseline, policy=policy)
     space = SearchSpace(intent, info, host, headroom_pct)
     plan = planner.plan(intent, info, host, base, headroom_pct, calibration)
     if plan.verdict == VERDICT_NO:
@@ -838,11 +848,32 @@ def _bisect_next(lo: int, hi: int) -> int | None:
     return aligned if lo < aligned < hi else mid
 
 
+def profile_plan(intent: Intent, info: ModelInfo, host: Host, profile: Profile,
+                 calibration: Calibration | None = None) -> Plan:
+    """Estimate a concrete reviewed profile without replanning its settings.
+
+    Args:
+        intent: Selected purpose.
+        info: Model metadata.
+        host: Fresh hardware snapshot.
+        profile: Concrete launch settings.
+        calibration: Optional measured memory correction.
+
+    Returns:
+        A plan describing exactly the supplied allocation for preflight.
+    """
+    budget = planner.estimate_budget(info, profile, host, calibration)
+    slots = max(1, profile.parallel)
+    return Plan(intent.key, profile, {}, budget, trial_verdict(profile, host),
+                profile.ctx_size // slots)
+
+
 def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Runner,
                goals: TuningGoals, *, headroom_pct: float = 10,
                calibration: Calibration | None = None, max_trials: int = 6,
                progress: Callable[[TrialEvent], None] | None = None,
-               cancel: Callable[[], bool] | None = None) -> TuneResult:
+               cancel: Callable[[], bool] | None = None,
+               baseline: bool = False, policy: TuningPolicy | None = None) -> TuneResult:
     """Search for the largest tested context whose measured turns satisfy every floor.
 
     Candidates grow toward the ceiling while they pass. A failure bounds the search:
@@ -866,6 +897,8 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         max_trials: Maximum candidate launches before reporting incomplete search.
         progress: Optional trial event callback.
         cancel: Optional cancellation predicate.
+        baseline: Measure the reviewed base first and keep it as a possible winner.
+        policy: Groups the search may recalculate; other parameters stay fixed.
 
     Returns:
         Best passing candidate, or an unmet-goal outcome; no configuration is saved.
@@ -873,9 +906,17 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     intent = goals.resolve_intent(intent)
     if info.is_embedding:
         goals = replace(goals, min_effective_tps=0, min_gen_tps=0)
-    space = SearchSpace(intent, info, host, headroom_pct)
+    policy = policy or TuningPolicy()
+    if baseline:
+        slots = base.parallel or intent.slots
+        base = base.merged(parallel=slots, ctx_size=base.ctx_size or info.ctx_train
+                           or planner.ctx_ceiling(intent, info) * slots)
+        intent = replace(intent, slots=slots, extra={})
+    fixed = ({key: value for key, value in base.to_dict().items()
+              if key not in policy.adjustable} if baseline or policy != TuningPolicy() else {})
+    space = SearchSpace(intent, info, host, headroom_pct, fixed)
     plan = planner.plan(intent, info, host, base, headroom_pct, calibration)
-    if plan.verdict == VERDICT_NO:
+    if plan.verdict == VERDICT_NO and not baseline:
         return TuneResult(intent.key, None, None, message="goals unmet: model does not fit available memory")
     if isinstance(runner, ServerRunner):
         runner.goals = goals
@@ -972,7 +1013,10 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
                 cand = degrade(cand, need, how)
         return cand
 
-    candidate = at_context(min(plan.ctx_per_slot, 32768, ceiling), HOW_PLAN)
+    initial_context = min(plan.ctx_per_slot, 32768, ceiling)
+    candidate = (space.candidate(base, "baseline") if baseline
+                 else at_context(initial_context, HOW_PLAN))
+    baseline_measurement: Measurement | None = None
     while len(trials) < budget:
         if cancel and cancel():
             cancelled = True
@@ -1009,9 +1053,21 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         if progress:
             progress(TrialEvent(index, budget, "done", candidate.summary, measurement,
                                 failure, candidate.profile.n_cpu_moe))
-        if not failure:
-            passing.append((candidate, measurement))
-            lo = candidate.ctx_per_slot
+        if candidate.how == "baseline":
+            baseline_measurement = measurement
+            if not failure and candidate.ctx_per_slot <= ceiling:
+                passing.append((candidate, measurement))
+                lo = candidate.ctx_per_slot
+            proposed = at_context(max(initial_context, min(lo, ceiling)), HOW_PLAN)
+            if profile_key(proposed.profile) not in seen:
+                candidate = proposed
+                continue
+            # Identical starting settings were already measured; reuse the baseline
+            # to drive the normal bounds instead of launching the same profile twice.
+        if not failure and candidate.ctx_per_slot <= ceiling:
+            if not passing or passing[-1][0] is not candidate:
+                passing.append((candidate, measurement))
+            lo = max(lo, candidate.ctx_per_slot)
             if lo >= ceiling:
                 complete = True
                 break
@@ -1047,8 +1103,10 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     if not passing:
         return TuneResult(intent.key, None, None, trials=trials, ok=False,
                           message=f"{status}goals unmet: {last_failure or 'no passing trial'}",
-                          cancelled=cancelled, notes=tuple(notes))
-    best, measurement = max(passing, key=lambda cm: cm[0].ctx_per_slot)
+                          cancelled=cancelled, notes=tuple(notes),
+                          baseline=baseline_measurement, baseline_profile=base if baseline else None)
+    best, measurement = max(passing, key=lambda cm: (cm[0].ctx_per_slot,
+                                                    cm[1].effective_tps))
     why = (f"Largest tested context meeting every enabled speed floor: {best.ctx_per_slot} "
            f"tokens/request; {measurement.effective_tps:.1f} effective output TPS per turn "
            f"(cached prefix + new input). {goals.benchmark.capitalize()} workload suite.")
@@ -1057,7 +1115,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         why += " Reduced workload coverage: " + "; ".join(reduced) + "."
     message = f"{status}{why}"
     return TuneResult(intent.key, best, measurement, trials, True, message, cancelled,
-                      tuple(notes), why)
+                      tuple(notes), why, baseline_measurement, base if baseline else None)
 
 
 def save_result(cfg: Config, model: str | Path, result: TuneResult, calibration: Calibration,

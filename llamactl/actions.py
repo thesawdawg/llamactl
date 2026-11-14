@@ -16,11 +16,12 @@ from typing import Callable
 
 from . import intents, network, planner, tuner
 from .calibration import Calibration
-from .config import ESTIMATED, PRESET_SEP, Config, Preset
+from .command import extra_args_items, extra_setting_overrides
+from .config import ESTIMATED, PRESET_SEP, Config, Preset, Profile
 from .gateway import (LOADED, LOADING, SLEEPING, Gateway, GatewayError, GatewayModel,
                       GatewayState, log_reason)
 from .gguf import ModelInfo
-from .goals import TuningGoals
+from .goals import TuningGoals, TuningPolicy
 from .hardware import Host
 from .intents import Intent
 from .planner import Plan
@@ -523,25 +524,64 @@ class TuneOutcome:
     reload_error: str = ""
 
 
-def tune_refusal(cfg: Config, model: str, intent_key: str) -> str | None:
-    """Why a tune must not run for this preset: it places tensors by hand.
-
-    The search places experts itself, so it refuses when the default profile or the
-    model's existing preset for this intent sets ``override_tensor``. Unlike the
-    free-memory preflight this cannot be forced past.
+def tuning_profile(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
+                   calibration: Calibration | None = None, *,
+                   goals: TuningGoals | None = None) -> tuple[Profile, str]:
+    """Resolve the starting profile and name its source without changing configuration.
 
     Args:
-        cfg: Config holding the default profile and presets.
-        model: Model path.
-        intent_key: Preset/intent to tune.
+        cfg: Saved presets and application defaults.
+        info: Model metadata.
+        host: Hardware used to plan a missing preset.
+        intent: Target purpose/preset name.
+        calibration: Optional measured memory correction.
+        goals: Optional draft constraints.
 
     Returns:
-        The refusal text, or None.
+        A copied profile with explicit slots/context, and its source description.
     """
-    ent = cfg.models.get(model)
-    preset = ent.presets.get(intent_key) if ent else None
-    if cfg.default_profile.override_tensor or (preset and preset.profile.override_tensor):
-        return "remove the tensor overrides to tune; the search places experts itself"
+    preset = cfg.preset(str(info.path), intent.key)
+    resolved = tuning_goals(cfg, str(info.path), intent.key, goals).resolve_intent(intent)
+    profile = (preset.profile if preset else
+               planner.plan(resolved, info, host, cfg.default_profile,
+                            cfg.headroom_pct, calibration).profile)
+    source = (f"Saved {intent.key} preset ({preset.source})" if preset else
+              f"No {intent.key} preset; estimated plan from application defaults")
+    slots = profile.parallel or intent.slots
+    context = profile.ctx_size or info.ctx_train or planner.ctx_ceiling(resolved, info) * slots
+    if not profile.parallel or not profile.ctx_size:
+        source += "; automatic slots/context resolved explicitly for repeatable measurements"
+    return profile.merged(parallel=slots, ctx_size=context), source
+
+
+def tune_refusal(cfg: Config, model: str, intent_key: str, *, base: Profile | None = None,
+                 policy: TuningPolicy | None = None) -> str | None:
+    """Validate reviewed settings before allowing the search to launch.
+
+    Args:
+        cfg: Saved presets and defaults.
+        model: Model path.
+        intent_key: Target preset name.
+        base: Reviewed draft, otherwise the matching preset or defaults.
+        policy: Settings the user allows the optimizer to change.
+
+    Returns:
+        Actionable refusal, or None. Conflicting extra flags must move to typed fields.
+    """
+    preset = cfg.preset(model, intent_key)
+    profile = base if base is not None else preset.profile if preset else cfg.default_profile
+    if profile.override_tensor and (policy or TuningPolicy()).placement:
+        return "disable automatic placement to keep tensor overrides, or remove the tensor overrides to tune placement"
+    try:
+        overrides = extra_setting_overrides(profile)
+        reserved = {"m", "model", "model-url", "hf", "hf-repo", "hf-file", "api-key-file"}
+        if any(key in reserved for key, _ in extra_args_items(profile.extra_args)):
+            return "remove model-source or API-key-file flags from extra arguments before tuning"
+    except ValueError as error:
+        return str(error)
+    if overrides:
+        return ("move these extra-argument overrides into their model setting fields before tuning: "
+                + ", ".join(overrides))
     return None
 
 
@@ -549,7 +589,8 @@ def search_tune(cfg: Config, info: ModelInfo, host: Host, intent: Intent, runner
                 calibration: Calibration, *, trials: int = 6, force: bool = False,
                 progress: Callable[[tuner.TrialEvent], None] | None = None,
                 cancel: Callable[[], bool] | None = None,
-                goals: TuningGoals | None = None) -> tuner.TuneResult:
+                goals: TuningGoals | None = None, base: Profile | None = None,
+                policy: TuningPolicy | None = None) -> tuner.TuneResult:
     """Preflight and search: the part of a tune that needs no write access to the config.
 
     The saved preset supplies the base settings when present. The search returns
@@ -567,6 +608,8 @@ def search_tune(cfg: Config, info: ModelInfo, host: Host, intent: Intent, runner
         progress: Called with every trial event.
         cancel: Polled between trials and by the runner during one; True stops the search.
         goals: Draft goals or None to use the saved preset's constraints.
+        base: Reviewed model parameters; None resolves the matching preset or new plan.
+        policy: Groups the search may change; slots and other settings stay fixed.
 
     Returns:
         The tuner's result (nothing is saved).
@@ -575,15 +618,17 @@ def search_tune(cfg: Config, info: ModelInfo, host: Host, intent: Intent, runner
         ActionError: When the preflight refuses (and `force` is off).
     """
     resolved = tuning_goals(cfg, str(info.path), intent.key, goals)
-    preset = cfg.preset(str(info.path), intent.key)
-    base = preset.profile if preset else cfg.default_profile
-    plan = planner.plan(resolved.resolve_intent(intent), info, host, base,
-                        cfg.headroom_pct, calibration)
+    if base is None:
+        base, _ = tuning_profile(cfg, info, host, intent, calibration, goals=resolved)
+    if refusal := tune_refusal(cfg, str(info.path), intent.key, base=base, policy=policy):
+        raise ActionError(refusal)
+    plan = tuner.profile_plan(intent, info, host, base, calibration)
     if not force and (refusal := tuner.preflight(plan, host)):
         raise ActionError(refusal)
     return tuner.tune(intent, info, host, base, runner,
                       headroom_pct=cfg.headroom_pct, calibration=calibration,
-                      max_trials=trials, progress=progress, cancel=cancel, goals=resolved)
+                      max_trials=trials, progress=progress, cancel=cancel, goals=resolved,
+                      baseline=True, policy=policy)
 
 
 def apply_tune(cfg: Config, info: ModelInfo, result: tuner.TuneResult,
@@ -652,7 +697,8 @@ def run_tune(cfg: Config, info: ModelInfo, host: Host, intent: Intent, runner: t
              calibration: Calibration, gw: Gateway, *, trials: int = 6, force: bool = False,
              progress: Callable[[tuner.TrialEvent], None] | None = None,
              cancel: Callable[[], bool] | None = None, save: bool = True,
-             goals: TuningGoals | None = None) -> TuneOutcome:
+             goals: TuningGoals | None = None, base: Profile | None = None,
+             policy: TuningPolicy | None = None) -> TuneOutcome:
     """Tune a model for an intent end to end: preflight, search, save, reload the gateway.
 
     Trials are recorded in ``tuning.json`` even when the tune failed or was cancelled; a
@@ -674,6 +720,8 @@ def run_tune(cfg: Config, info: ModelInfo, host: Host, intent: Intent, runner: t
         cancel: Polled between trials and by the runner during one; True stops the search.
         save: Save the result and reload the gateway (the CLI); off for the TUI worker.
         goals: Draft constraints or None for the stored preset's goals.
+        base: Reviewed starting model parameters; None resolves the matching preset.
+        policy: Settings the user permits the search to recalculate.
 
     Returns:
         The outcome.
@@ -683,7 +731,8 @@ def run_tune(cfg: Config, info: ModelInfo, host: Host, intent: Intent, runner: t
         OSError: When tuning.json or the config cannot be written (only with `save`).
     """
     result = search_tune(cfg, info, host, intent, runner, calibration, trials=trials,
-                         force=force, progress=progress, cancel=cancel, goals=goals)
+                         force=force, progress=progress, cancel=cancel, goals=goals,
+                         base=base, policy=policy)
     if not save:
         return TuneOutcome(result)
     apply_tune(cfg, info, result, calibration, goals=goals)

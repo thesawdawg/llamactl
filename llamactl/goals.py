@@ -86,3 +86,34 @@ class TuningGoals:
             All goal values.
         """
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class TuningPolicy:
+    """Settings the user permits the context search to recalculate.
+
+    Attributes:
+        cache: Allow cache precision and flash-attention changes.
+        placement: Allow GPU layers, expert placement, fit and tensor split changes.
+        threads: Allow the planner to choose generation threads.
+    """
+
+    cache: bool = True
+    placement: bool = True
+    threads: bool = True
+
+    @property
+    def adjustable(self) -> frozenset[str]:
+        """Return launch fields the search may change, including context.
+
+        Returns:
+            Schema field names; slots and unrelated settings always stay fixed.
+        """
+        keys = {"ctx_size"}
+        if self.cache:
+            keys.update(("cache_type_k", "cache_type_v", "flash_attn"))
+        if self.placement:
+            keys.update(("gpu_layers", "n_cpu_moe", "fit", "fit_target", "tensor_split"))
+        if self.threads:
+            keys.add("threads")
+        return frozenset(keys)
