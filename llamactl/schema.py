@@ -84,6 +84,19 @@ class Setting:
     router_owned: bool = False
     negate_flag: str = ""
 
+    @property
+    def scope(self) -> str:
+        """Explain where and when a launch setting takes effect.
+
+        Returns:
+            Shared editor, review and help text.
+        """
+        if self.router_owned:
+            return "Standalone only; gateway connections use Settings. Applies on next start."
+        if self.group == Group.SAMPLING:
+            return "Server default on next load; clients can override sampling per request."
+        return "This preset, on next load. Running models keep their current setting."
+
 
 def _gb(n: float) -> str:
     """Format bytes as GB for impact lines."""
@@ -191,9 +204,10 @@ def validate(setting: Setting, raw: str) -> Any:
 SETTINGS: tuple[Setting, ...] = (
     Setting(
         key="ctx_size", flag="-c", preset_key="ctx-size", kind=Kind.INT, label="Context size", group=Group.MEMORY,
-        hint="Max tokens the model remembers (prompt + reply). 0 = model's trained max.",
+        hint="Total context pool (input + output), divided among slots. 0 = server/model default.",
         help=("Size of the prompt context. Larger context lets the model see more text but the\n"
-              "KV cache grows linearly with it, using VRAM (or RAM if layers are not offloaded).\n\n"
+              "cache usually grows with it; hybrid and windowed models have different costs.\n"
+              "This is a total pool; parallel slots divide the per-request allowance.\n\n"
               "0 loads the model's trained maximum, which can be very large on modern models.\n"
               "Typical values: 4096 for short chats, 8192-32768 for long documents.\n\n"
               "Flag: -c, --ctx-size N"),
@@ -227,8 +241,8 @@ SETTINGS: tuple[Setting, ...] = (
         key="n_cpu_moe", flag="--n-cpu-moe", preset_key="n-cpu-moe", kind=Kind.INT, label="CPU MoE layers", group=Group.MEMORY,
         hint="Keep expert weights of the first N layers in RAM. MoE models only. 0 = off.",
         help=("Keeps the Mixture-of-Experts weights of the first N layers on the CPU while the\n"
-              "rest runs on the GPU. Only the few experts actually used per token are read, so\n"
-              "a big MoE model can run almost at GPU speed with little VRAM.\n\n"
+              "rest runs on the GPU. This saves VRAM but adds CPU/RAM work; the speed cost\n"
+              "depends on the model and workload. Tune checks your speed floor.\n\n"
               "Only meaningful for MoE models (expert_count > 0). 0 disables.\n\n"
               "Flag: --n-cpu-moe N"),
         default=0, unset=0, minimum=0, impact=_budget_impact),
@@ -256,9 +270,9 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         key="cache_type_k", flag="-ctk", preset_key="cache-type-k", kind=Kind.CHOICE, label="K cache type", group=Group.MEMORY,
         hint="KV cache data type for K. f16 default; q8_0 halves memory.",
-        help=("Data type of the K (key) cache. f16 is the default and lossless.\n"
-              "q8_0 roughly halves KV memory with a small quality loss; q4_0 is more\n"
-              "aggressive. Quantised K works even without flash attention.\n\n"
+        help=("Data type of the K (key) cache. f16 uses 16-bit floating-point storage.\n"
+              "q8_0 roughly halves cache memory; quality effects depend on the model and\n"
+              "workload. q4_0 is more aggressive. Weight quantization is unchanged.\n\n"
               f"Allowed: {', '.join(CACHE_TYPES)}.\n\n"
               "Flag: -ctk, --cache-type-k TYPE"),
         default="f16", unset="f16", choices=CACHE_TYPES, impact=_budget_impact),
@@ -273,8 +287,9 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         key="flash_attn", flag="-fa", preset_key="flash-attn", kind=Kind.CHOICE, label="Flash attention", group=Group.MEMORY,
         hint="on / off / auto. Faster attention and lower memory on supported GPUs.",
-        help=("Enables the flash attention kernel. 'on' is faster and uses less KV memory on\n"
-              "supported GPUs and is required for quantised V cache. 'auto' lets llama.cpp\n"
+        help=("Enables the flash attention kernel. It can improve speed and reduce attention\n"
+              "workspace; KV storage precision is controlled separately. Support depends on\n"
+              "the model and backend. Quantised V needs it. 'auto' lets llama.cpp\n"
               "enable it when safe. 'off' forces the old code path.\n\n"
               "Flag: -fa, --flash-attn [on|off|auto]"),
         default="auto", choices=FLASH_ATTN_MODES),

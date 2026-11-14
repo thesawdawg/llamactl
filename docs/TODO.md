@@ -167,10 +167,20 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 17 - Memory by architecture family (SPEC 13.3)
 
-- [ ] `kv_per_token` by family: hybrid recurrent, sliding window, MLA (confirm first), shared KV, generic fallback
-- [ ] Tune records the logged KV size per architecture; PlanScreen warns when the estimate was >20% off
-- [ ] UI: PlanScreen and Models detail explain the KV figure
+- [x] `kv_per_token` by family: hybrid recurrent, sliding window, explicit MLA metadata (formula checked upstream), shared KV, labelled fallback for unknown layouts
+- [x] Tune records logged KV size and estimated bytes per architecture; PlanScreen warns when the estimate was >20% off
+- [x] UI: PlanScreen and Models detail explain the KV figure; focused hybrid/window/MLA regression checks
 - [ ] Manual: `llamactl plan ornith-1.5-9b-q8_0` fits much larger contexts on the GPU; a tune's logged KV size matches the estimate
+
+## Phase 22 - Performance and configuration commentary (SPEC 15)
+
+- [x] Label generation/effective/input TPS, retain measurement coverage, and show effective TPS in live trials
+- [x] Resolve inherited context ceilings; show GGUF provenance, capped goals and a Use GGUF limit action
+- [x] Preserve draft goals through Advanced and explain review effects, config scope and application timing
+- [x] Explain benchmark coverage and correct stale search/MoE guidance across model, plan, tune, Home, Serving, Discover, setup, Settings and CLI surfaces
+- [x] Show cache-layout assumptions, memory deltas and extra-argument overrides in the editor
+- [x] Update documentation and run focused calculation/guidance checks only, per owner request
+- [ ] Owner: full test suite and manual UI/hardware validation
 
 ## Update command
 

@@ -7,7 +7,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, DataTable, Footer, Header, Label
+from textual.widgets import Button, DataTable, Footer, Header, Label, Static
 
 from .. import actions, schema
 from ..actions import ActionError
@@ -15,6 +15,7 @@ from ..calibration import Calibration
 from ..config import Config
 from ..fmt import FITS_STYLE, human
 from ..gguf import ModelInfo
+from ..guidance import context_guidance
 from ..hardware import Host
 from ..intents import Intent
 from ..planner import verdict_label
@@ -79,6 +80,11 @@ class PlanScreen(Screen[str | None]):
                 (v, FITS_STYLE.get(v, ""))))
             yield Label(f"{self.plan.ctx_per_slot} ctx per slot x {self.intent.slots} slot"
                         f"{'s' * (self.intent.slots != 1)}, {self.plan.profile.cache_type_k} KV")
+            yield Static(context_guidance(
+                self.info, self.intent,
+                actions.tuning_goals(self.cfg, self.model, self.intent.key)), markup=False)
+            yield Static("Capacity estimate; throughput is unmeasured. Tune to check your "
+                         "speed floor. Saving applies on next load.", markup=False)
             for warning in self.plan.warnings:
                 yield Label(Text(f"! {warning}", style="yellow"))
             yield BudgetPanel()

@@ -23,8 +23,10 @@ def preset_note(row: IntentRow) -> str:
     bits = [row.source + (" (stale)" if row.stale else "")]
     if row.active:
         bits.append("active")
-    if row.tps:
-        bits.append(f"{row.tps:.0f} tok/s")
+    if row.measured_label and row.measured_label != "-":
+        bits.append(row.measured_label)
+    elif row.tps:
+        bits.append(f"{row.tps:.0f} tok/s (legacy metric)")
     return ", ".join(bits)
 
 

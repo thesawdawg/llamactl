@@ -6,6 +6,11 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+- Explain speed metrics, resolved per-request context goals, benchmark coverage and setting
+  scope across the TUI and CLI. Advanced planning honors unsaved workspace goals. Discovery
+  qualifies its largest weights-only fit. Running and saved allocations remain distinct.
+- Retain GGUF cache-layout metadata; estimate hybrid/recurrent, windowed, shared and explicit
+  MLA caches. Record logged KV bytes and warn about architecture estimate discrepancies.
 - Guided model workspace: selecting a model opens its controls without loading it. Per-preset
   tuning goals and Quick, Normal and Full benchmarks compare a candidate with the saved preset
   before acceptance; saving applies on the next load and leaves running settings intact. CLI

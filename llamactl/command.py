@@ -217,3 +217,23 @@ def preset_items(prof: Profile) -> list[tuple[str, str]]:
 def command_string(argv: list[str]) -> str:
     """Render an argv as a shell-quoted string for the preview pane."""
     return shlex.join(argv)
+
+
+def extra_setting_overrides(prof: Profile) -> dict[str, str]:
+    """Identify extra arguments that replace values visible in the preset editor.
+
+    Args:
+        prof: Profile containing free-form arguments.
+
+    Returns:
+        Setting labels mapped to the overriding argument value.
+
+    Raises:
+        ValueError: If the extra arguments cannot be parsed as gateway options.
+    """
+    names = {name: setting for setting in SETTINGS for name in
+             (setting.flag.lstrip("-"), setting.preset_key) if name}
+    return {names[key].label: ("Set" if value else "Empty")
+            if names[key].key == "api_key" else value
+            for key, value in extra_args_items(prof.extra_args)
+            if key in names}

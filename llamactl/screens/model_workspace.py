@@ -14,6 +14,8 @@ from textual.widgets import Button, Collapsible, DataTable, Footer, Header, Inpu
 from .. import actions, schema
 from ..config import Preset, Profile
 from ..goals import TuningGoals
+from ..guidance import (BENCHMARK_HELP, SEARCH_HELP, SPEED_HELP, context_guidance,
+                        launch_guidance, measurement_guidance)
 from ..gguf import ModelInfo
 from ..intents import applicable, by_key
 from ..widgets import layout
@@ -108,14 +110,17 @@ class ProfileReview(Screen[bool]):
             None.
         """
         table = self.query_one("#review_diff", DataTable)
-        table.add_columns("Setting", "Saved", "Candidate")
+        table.add_columns("Setting", "Saved", "Candidate", "Effect / scope")
         rows = profile_changes(self.saved, self.candidate)
         if self.goals is not None:
             rows.extend(goal_changes(self.saved_goals, self.goals))
-        for row in rows:
-            table.add_row(*row)
+        for label, before, after in rows:
+            setting = next((s for s in schema.SETTINGS if s.label == label), None)
+            effect = (f"{setting.hint} {setting.scope}" if setting else
+                      "Tuning constraint; does not directly change the running server.")
+            table.add_row(label, before, after, effect)
         if not rows:
-            table.add_row("Launch settings", "Current", "Unchanged; goals may change")
+            table.add_row("Launch settings", "Current", "Unchanged; goals may change", "")
         self.query_one("#review_keep", Button).focus()
 
     @on(Button.Pressed, "#review_save")
@@ -173,20 +178,37 @@ class ModelWorkspace(Screen[None]):
             yield Label("1. Choose the task and tuning goals", classes="step")
             yield Select([(i.label, i.key) for i in applicable(self.info)], value=self.key,
                          allow_blank=False, id="workspace_purpose")
-            yield Label("Maximum context per request (0 = purpose/model default)")
-            yield Static(f"Model-reported limit: {self.info.ctx_train:,} tokens/request"
-                         if self.info.ctx_train else "Model-reported context limit: unknown",
-                         markup=False)
+            yield Label("Maximum context per request (0 = inherit purpose ceiling)")
+            yield Static("", id="goal_context_hint", markup=False)
             yield Input("0", id="goal_context", validators=[Integer(minimum=0)])
+            with ButtonBar():
+                yield Button("Use GGUF limit", id="goal_model_limit",
+                             disabled=not self.info.ctx_train)
             yield Label("Minimum effective output tokens/s (per turn: new input + generation)"
                         if not self.info.is_embedding else "Effective output TPS: N/A for embeddings")
             yield Input("20", id="goal_effective", validators=[Number(minimum=0)],
                         disabled=self.info.is_embedding)
+            yield Static("Includes the wait for new-input processing. Generation TPS describes "
+                         "streaming speed; it has a separate optional floor."
+                         if not self.info.is_embedding else
+                         "No output-generation target; optional input TPS applies to embeddings.",
+                         markup=False)
             yield Label("Benchmark level")
             yield Select([("Quick — 2k turn", "quick"),
                           ("Normal — 2k turn + turn at 25k occupancy", "normal"),
                           ("Full — 5%, 25%, 50%, 75%, 95% occupancy", "full")],
-                         value="normal", allow_blank=False, id="goal_benchmark")
+                         value="normal", allow_blank=False, id="goal_benchmark",
+                         disabled=self.info.is_embedding)
+            yield Static("One active request. Use Full to check high-occupancy speed."
+                         if not self.info.is_embedding else
+                         "Embedding tuning measures a fixed input; occupancy suites do not apply.",
+                         markup=False)
+            with Collapsible(title="How speed goals and benchmarks work", collapsed=True):
+                yield Static(SPEED_HELP if not self.info.is_embedding else
+                             "Embeddings use input TPS and fixed-input latency. "
+                             "Reranking and vision need task-specific workloads.", markup=False)
+                if not self.info.is_embedding:
+                    yield Static(BENCHMARK_HELP, markup=False)
             with Collapsible(title="Advanced speed limits", collapsed=True):
                 yield Label("Minimum input-processing tokens/s (0 = off)")
                 yield Input("0", id="goal_prompt", validators=[Number(minimum=0)])
@@ -194,8 +216,14 @@ class ModelWorkspace(Screen[None]):
                 yield Input("0", id="goal_generation", validators=[Number(minimum=0)],
                             disabled=self.info.is_embedding)
             yield Label("2. Review a plan or measure candidates", classes="step")
-            yield Static("Tuning changes no saved settings until you accept a candidate. "
-                         "Failed speed targets reduce context by 5% and test again.", markup=False)
+            yield Static("Finds the largest tested context meeting every speed floor. "
+                         "Review a candidate before saving it.", markup=False)
+            with Collapsible(title="What planning and tuning may change", collapsed=True):
+                yield Static(SEARCH_HELP, markup=False)
+                yield Static("Plans start from application defaults; tuning starts from the "
+                             "saved preset. Both may replace context, slots, cache types, "
+                             "placement, flash attention and CPU threads for the purpose.",
+                             markup=False)
             with ButtonBar():
                 yield Button("Review plan", id="workspace_plan")
                 yield Button("Tune and compare", id="workspace_tune", variant="primary")
@@ -248,8 +276,7 @@ class ModelWorkspace(Screen[None]):
             self.query_one("#goal_benchmark", Select).value = goals.benchmark
         ent = self.app.cfg.models.get(self.model)
         default = bool(ent and ent.active == self.key)
-        desc = (f"Saved: {self.key} ({preset.source}), "
-                f"{preset.profile.ctx_size // max(1, preset.profile.parallel)} context/request"
+        desc = (f"Saved: {self.key} ({preset.source})"
                 if preset else f"{self.key}: no saved preset yet")
         pending = getattr(self.app.gateway, "pending_names", ())
         name = actions.served_name(self.app.cfg, self.model, self.key) if preset else ""
@@ -264,10 +291,38 @@ class ModelWorkspace(Screen[None]):
                 desc += f" | {len(sessions)} standalone/attached instance(s)"
         if name in pending:
             desc += " | Saved changes pending next load"
+        if preset:
+            desc += "\n" + launch_guidance(preset.profile, self.info)
+            desc += "\n" + measurement_guidance(preset.measured, detailed=False)
         self.query_one("#workspace_summary", Static).update(
             desc + (" | Client default" if default else " | Not the client default"))
+        self.refresh_context_hint()
         self.query_one("#workspace_serve", Button).disabled = preset is None
         self.query_one("#workspace_default", Button).disabled = preset is None or default
+
+    @on(Input.Changed, "#goal_context")
+    def refresh_context_hint(self) -> None:
+        """Resolve the draft ceiling without saving or validating unrelated fields.
+
+        Returns:
+            None.
+        """
+        if not self.is_mounted:
+            return
+        raw = self.query_one("#goal_context", Input).value
+        if raw.isdigit():
+            goals = TuningGoals(max_context=int(raw))
+            self.query_one("#goal_context_hint", Static).update(
+                context_guidance(self.info, by_key[self.key], goals))
+
+    @on(Button.Pressed, "#goal_model_limit")
+    def use_model_limit(self) -> None:
+        """Set the draft ceiling to the GGUF value without changing saved settings.
+
+        Returns:
+            None.
+        """
+        self.query_one("#goal_context", Input).value = str(self.info.ctx_train)
 
     @on(Select.Changed, "#workspace_purpose")
     def purpose_changed(self, event: Select.Changed) -> None:
@@ -403,7 +458,7 @@ class ModelWorkspace(Screen[None]):
         self.app.push_screen(PresetEditor(self.app.cfg, profile, self.app.host, self.info,
                                           f"{self.app.alias_of(self.model)} / {self.key}",
                                           intent=by_key[self.key], apply_plan=old is None,
-                                          calibration=self.app.calibration), edited)
+                                          calibration=self.app.calibration, goals=goals), edited)
 
     @on(Button.Pressed, "#workspace_serve")
     def serve(self) -> None:

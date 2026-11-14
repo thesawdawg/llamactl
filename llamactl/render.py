@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 from typing import Sequence, TextIO
 
+from .guidance import measurement_guidance
+from .measure import Measurement
 from .usage import SRC_ESTIMATE, SRC_PROCESS, SRC_TUNED, format_cpu, format_mem
 
 GB = 1e9
@@ -252,6 +254,8 @@ def render_plan(d: dict, style: Style) -> str:
         f"  verdict  {style.verdict(d['verdict_label'])}",
         f"  context  {d['ctx_per_slot']} tokens per slot x {d['slots']} slot"
         f"{'s' * (d['slots'] != 1)} = {d['ctx_total']} total (-c)",
+        "  " + d.get("context_guidance", ""),
+        "  Capacity estimate; tune to verify your speed goal. Saved changes apply on next load.",
         "",
         heading("Memory", style),
     ]
@@ -260,6 +264,8 @@ def render_plan(d: dict, style: Style) -> str:
         ("weights", gb(b["weights"])), ("KV cache", gb(b["kv"])),
         ("compute", gb(b["compute"])), ("overhead", gb(b["overhead"])),
         ("needs", gb(b["total"]) + scale)], "  "))
+    if b.get("cache_description"):
+        lines.append("  " + b["cache_description"])
     if mem["devices"]:
         pool = "unified memory" if mem["unified"] else "VRAM"
         lines.append(f"  against usable {pool} {gb(mem['vram_usable'])} "
@@ -310,6 +316,7 @@ def render_tune(d: dict, style: Style) -> str:
     best = d["best"]
     if best:
         m = best["measurement"]
+        lines.append("  " + measurement_guidance(Measurement.from_dict(m)))
         lines.append(kv([
             ("context", f"{best['ctx_per_slot']} per slot, {best['cache_type']} KV, {best['verdict']}"),
             ("speed", f"{m['gen_tps']:.1f} tok/s generation, {m['prompt_tps']:.1f} tok/s prompt"),

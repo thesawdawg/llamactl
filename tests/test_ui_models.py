@@ -48,7 +48,7 @@ async def test_table_shows_best_for_and_new(ui_env: SimpleNamespace) -> None:
         assert row[3].startswith("chat agent") and row[4] == "New" and row[5] == "-"
         t = app.views["models"].model_table
         assert [str(c.label) for c in t.columns.values()] == [
-            "Model (alias)", "Size", "Quant", "Best for", "Preset", "Measured"]
+            "Model (alias)", "Size", "Quant", "Fits purposes", "Preset", "Measured speed"]
 
 
 async def test_preset_states_estimated_tuned_stale_and_measured(ui_env: SimpleNamespace) -> None:
@@ -63,8 +63,8 @@ async def test_preset_states_estimated_tuned_stale_and_measured(ui_env: SimpleNa
     async with app.run_test(size=SIZE) as pilot:
         await ready(pilot, app, 3)
         assert cells(app, a)[4:] == ["chat estimated", "-"]
-        assert cells(app, b)[4:] == ["agent tuned", "42.5 t/s"]
-        assert cells(app, c)[4:] == ["speed tuned stale (+1)", "30.0 t/s"]
+        assert cells(app, b)[4:] == ["agent tuned", "42.5 generation TPS"]
+        assert cells(app, c)[4:] == ["speed tuned stale (+1)", "30.0 generation TPS"]
 
 
 async def test_detail_has_one_row_per_intent_with_measured_speed(ui_env: SimpleNamespace) -> None:
@@ -79,7 +79,7 @@ async def test_detail_has_one_row_per_intent_with_measured_speed(ui_env: SimpleN
         assert await wait_for(pilot, lambda: it.row_count == 5)
         rows = {str(k.value): [str(c) for c in it.get_row(k)] for k in it.rows}
         assert list(rows) == ["chat", "agent", "context", "speed", "api"]
-        assert rows["agent"][1] == "GPU" and rows["agent"][5] == "42.5" and rows["agent"][6] == "tuned *"
+        assert rows["agent"][1] == "GPU" and rows["agent"][5] == "42.5 generation TPS" and rows["agent"][6] == "tuned *"
         assert rows["chat"][5] == "-" and rows["chat"][6] == "estimated"
         assert rows["speed"][6] == "-"
         assert rows["api"][2].endswith("x4")

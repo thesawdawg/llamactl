@@ -11,10 +11,12 @@ from textual.widgets import Button, Collapsible, Footer, Header, Label, Static
 
 from .. import actions, schema
 from ..calibration import Calibration
-from ..command import build_command, command_string, fit_conflict
+from ..command import build_command, command_string, extra_setting_overrides, fit_conflict
 from ..config import Config, Profile
 from ..fmt import human
 from ..gguf import ModelInfo, tensor_table
+from ..goals import TuningGoals
+from ..guidance import context_guidance, launch_guidance
 from ..hardware import Host
 from ..intents import Intent
 from ..placement import cpu_bytes, parse_overrides
@@ -47,6 +49,7 @@ class PresetEditor(Screen[Profile | None]):
         apply_plan: Fill the fields from the plan once the editor opens (a preset that does not
             exist yet starts this way).
         calibration: Measured data correcting the estimates, or None.
+        goals: Unsaved workspace goals used by Apply plan.
 
     Returns (via dismiss): the edited Profile on save, None on cancel. The caller stores it as
     a preset with ``source="edited"``; without a model (the default profile) there is no plan.
@@ -77,7 +80,8 @@ class PresetEditor(Screen[Profile | None]):
 
     def __init__(self, cfg: Config, prof: Profile, host: Host,
                  info: ModelInfo | None, title: str, *, intent: Intent | None = None,
-                 apply_plan: bool = False, calibration: Calibration | None = None) -> None:
+                 apply_plan: bool = False, calibration: Calibration | None = None,
+                 goals: TuningGoals | None = None) -> None:
         super().__init__()
         self.cfg = cfg
         self.host = host
@@ -86,6 +90,8 @@ class PresetEditor(Screen[Profile | None]):
         self.intent = intent
         self._apply_plan_on_open = apply_plan
         self.calibration = calibration
+        self.goals = goals
+        self._original = prof
         self._draft = prof
         self.fields: dict[str, SettingField] = {}
         self.tensors: list[tuple[str, int]] | None = None   # tensor table, read in a worker
@@ -127,7 +133,10 @@ class PresetEditor(Screen[Profile | None]):
                                     yield Button("MoE guide", id="moe_guide", compact=True)
                                 yield Static("", id="ot_preview", classes="hint")
             with VerticalScroll(id="side"):
+                yield Static("", id="editor_scope", markup=False)
                 yield BudgetPanel()
+                yield Static("Standalone command preview. Gateway connections use Settings.",
+                             markup=False)
                 yield Static("", id="preview")
         with ButtonBar(id="buttons", classes="-docked"):
             yield Button("Review changes" if self.info is not None else "Save",
@@ -178,6 +187,18 @@ class PresetEditor(Screen[Profile | None]):
     def _recompute(self) -> None:
         """Refresh draft, impacts, budget panel and command preview."""
         self._rebuild_draft()
+        text = launch_guidance(self._draft, self.info)
+        if self.info is not None:
+            intent = self.intent or actions.choose_intent(
+                None, self.cfg.default_intent, self.info)
+            goals = actions.tuning_goals(self.cfg, str(self.info.path), intent.key, self.goals)
+            text += "\n" + context_guidance(self.info, intent, goals)
+            old = estimate_budget(self.info, self._original, self.host, self.calibration)
+            new = estimate_budget(self.info, self._draft, self.host, self.calibration)
+            text += f"\nEstimated memory change: {(new.total() - old.total()) / 1e9:+.2f} GB."
+        else:
+            text += "\nApplication defaults seed future plans; saved model presets are unchanged."
+        self.query_one("#editor_scope", Static).update(text)
         for key, f in self.fields.items():
             s = schema.by_key[key]
             if s.impact and f.valid and not f.input.disabled:
@@ -185,6 +206,18 @@ class PresetEditor(Screen[Profile | None]):
         self.fields["fit"].show_warning(
             "Auto-fit is ignored while experts are placed by hand; llamactl turns it off."
             if fit_conflict(self._draft) else "")
+        try:
+            overrides = extra_setting_overrides(self._draft)
+            extra_warning = ("Overrides visible settings: " + ", ".join(
+                f"{label}={value}" for label, value in overrides.items()) +
+                ". Memory estimates use visible fields; overrides can change allocation."
+                if overrides else "")
+        except ValueError as error:
+            self.fields["extra_args"].show_warning(str(error))
+            self.query_one("#save", Button).disabled = True
+            self.query_one("#preview", Static).update("Fix invalid extra arguments first.")
+            return
+        self.fields["extra_args"].show_warning(extra_warning)
         info = self.info or placeholder_info(0)
         budget = estimate_budget(info, self._draft, self.host, self.calibration)
         v = verdict(budget, self.host, self.cfg.headroom_pct)
@@ -266,7 +299,8 @@ class PresetEditor(Screen[Profile | None]):
         if self.info is None:
             return self._say("No model - plans need parsed model metadata.")
         intent = self.intent or actions.choose_intent(None, self.cfg.default_intent, self.info)
-        rec = actions.plan_for(self.cfg, self.info, self.host, intent, self.calibration)
+        rec = actions.plan_for(self.cfg, self.info, self.host, intent, self.calibration,
+                               goals=self.goals)
         for key, reason in rec.reasons.items():
             f = self.fields[key]
             f.set_value(getattr(rec.profile, key))

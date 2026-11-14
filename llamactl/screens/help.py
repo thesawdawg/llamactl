@@ -45,6 +45,7 @@ class HelpPanel(ModalScreen[None]):
             yield Label(f"[b]{s.label}[/b]  {s.flag or '(no flag)'}")
             yield Label("  ".join(bits), classes="meta")
             yield Label(s.help)
+            yield Label(s.scope, classes="meta")
             yield Label("Esc to close", classes="meta")
 
     def action_close(self) -> None:

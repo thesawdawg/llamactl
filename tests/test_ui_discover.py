@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from textual.widgets import DataTable, Label
 
 from fakes import FakeGateway, FakeRunner, ok, plain, sparse_copy, wait_for
-from llamactl import hf
+from llamactl import discover, hf
 from llamactl.config import Config
 from llamactl.hardware import Host
 from llamactl.screens.after_download import AfterDownload
@@ -60,11 +60,11 @@ async def test_file_list_is_sorted_judged_weights_only_and_marks_the_best_fit(
         assert col(t, 0) == ["m-BF16.gguf", "m-Q8_0.gguf", "m-Q6_K.gguf", "m-Q4_K_M.gguf"]
         fits = col(t, 4)
         assert fits[0] == "GPU+CPU (weights only)"
-        assert fits[1] == "GPU (weights only)  ★ best fit"
-        assert fits[2] == "GPU (weights only)" and "best fit" not in fits[3]
+        assert fits[1] == f"GPU (weights only)  ★ {discover.BEST_MARK}"
+        assert fits[2] == "GPU (weights only)" and discover.BEST_MARK not in fits[3]
         assert t.cursor_row == 1                                  # the cursor starts on the best fit
         legend = plain(hv.query_one("#hf_legend", Label))
-        assert "best fit" in legend and "Chat" in legend and "KV cache" in legend
+        assert discover.BEST_MARK in legend and "Chat" in legend and "KV cache" in legend
 
 
 async def test_a_download_starts_for_the_row_you_see_after_sorting(
@@ -106,7 +106,7 @@ async def test_sharded_models_are_one_row_with_parts_and_total_size(
         assert await wait_for(pilot, lambda: app.host.ram_total > 0)
         hv, t = await open_files(pilot, app, 2)
         assert col(t, 3) == ["2", "1"] and col(t, 2) == ["15.00 GB", "6.00 GB"]
-        assert "best fit" in col(t, 4)[1] and "best fit" not in col(t, 4)[0]
+        assert discover.BEST_MARK in col(t, 4)[1] and discover.BEST_MARK not in col(t, 4)[0]
 
 
 async def test_files_are_rejudged_when_the_host_arrives_late(
@@ -123,7 +123,7 @@ async def test_files_are_rejudged_when_the_host_arrives_late(
         assert "Detecting" in plain(hv.query_one("#hf_legend", Label))
         app._host_update(real)
         await pilot.pause(0.1)
-        assert "best fit" in " ".join(col(t, 4))
+        assert discover.BEST_MARK in " ".join(col(t, 4))
 
 
 # ---------------------------------------------------------------------------- after a download

@@ -34,9 +34,9 @@ def test_split_summary_and_cells() -> None:
     assert split_summary("weird") == ("weird", "-")
     cells = trial_cells(2, "plan: 8192 ctx, f16 KV, GPU", ok(41.2, int(7.5e9)))
     assert [str(c) for c in cells] == ["2", "plan, f16 KV, GPU", "8192", "-", "3", "7.5 GB",
-                                       "900", "41.2", "ok"]
-    assert str(trial_cells(1, "plan: 8192 ctx, f16 KV, GPU", None)[8]) == "running"
-    assert str(trial_cells(1, "plan: 8192 ctx, f16 KV, GPU", oom())[8]).startswith("out of memory")
+                                       "900", "41.2", "39.5", "ok"]
+    assert str(trial_cells(1, "plan: 8192 ctx, f16 KV, GPU", None)[9]) == "running"
+    assert str(trial_cells(1, "plan: 8192 ctx, f16 KV, GPU", oom())[9]).startswith("out of memory")
 
 
 async def test_tune_compares_before_acceptance_and_keeps_client_default(

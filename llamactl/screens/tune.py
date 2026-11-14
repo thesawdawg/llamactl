@@ -12,13 +12,14 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Label, Static
+from textual.widgets import Button, Collapsible, DataTable, Label, Static
 
 from .. import actions, hardware, tuner
 from ..actions import ActionError, TuneOutcome
 from ..gateway import LOADED, LOADING, SLEEPING, GatewayError
 from ..gguf import ModelInfo
 from ..goals import TuningGoals
+from ..guidance import BENCHMARK_HELP, SPEED_HELP, measurement_guidance
 from ..config import Preset
 from .model_workspace import goal_changes, profile_changes
 from ..hardware import Host
@@ -30,7 +31,8 @@ from ..widgets.buttonbar import ButtonBar
 
 COLUMNS = (("#", "n"), ("change", "how"), ("ctx", "ctx"), ("CPU MoE", "moe"),
            ("load s", "load"), ("VRAM", "vram"),
-           ("prompt tok/s", "pp"), ("gen tok/s", "tg"), ("outcome", "out"))
+           ("input TPS", "pp"), ("generation TPS", "tg"),
+           ("effective TPS", "effective"), ("outcome", "out"))
 SUMMARY_RE = re.compile(r"^(?P<how>[^:]+): (?P<ctx>\d+) ctx, (?P<kv>\S+) KV, (?P<verdict>[^,]+)"
                         r"(?:, (?P<threads>\d+) threads)?$")
 DEFAULT_TRIALS = 32
@@ -71,21 +73,22 @@ def trial_cells(index: int, summary: str, m: Measurement | None,
         n_cpu_moe: The trial's ``--n-cpu-moe`` (shown in the CPU MoE column, "-" when 0).
 
     Returns:
-        The nine cells.
+        The ten cells, including effective TPS and the trial outcome.
     """
     change, ctx = split_summary(summary)
     moe = str(n_cpu_moe) if n_cpu_moe else "-"
     if m is None:
-        return (str(index), change, ctx, moe, "...", "", "", "", Text("running", style="yellow"))
+        return (str(index), change, ctx, moe, "...", "", "", "", "", Text("running", style="yellow"))
     if m.cancelled:
-        return (str(index), change, ctx, moe, "-", "-", "-", "-",
+        return (str(index), change, ctx, moe, "-", "-", "-", "-", "-",
                 Text("cancelled", style="yellow"))
     if not m.ok:
         return (str(index), change, ctx, moe, f"{m.load_s:.0f}" if m.load_s else "-",
-                "-", "-", "-", Text(m.error.split(" (log:")[0][:OUTCOME_WIDTH], style="red"))
+                "-", "-", "-", "-", Text(m.error.split(" (log:")[0][:OUTCOME_WIDTH], style="red"))
     out = Text(note[:OUTCOME_WIDTH], style="yellow") if note else Text("ok", style="green")
     return (str(index), change, ctx, moe, f"{m.load_s:.0f}", f"{m.vram_used / GB:.1f} GB",
-            f"{m.prompt_tps:.0f}", f"{m.gen_tps:.1f}" if m.gen_tps else "-", out)
+            f"{m.prompt_tps:.0f}", f"{m.gen_tps:.1f}" if m.gen_tps else "-",
+            f"{m.effective_tps:.1f}" if m.effective_tps else "-", out)
 
 
 def summary_text(plan: Plan, outcome: TuneOutcome, active: bool) -> Text:
@@ -107,7 +110,7 @@ def summary_text(plan: Plan, outcome: TuneOutcome, active: bool) -> Text:
     best, m = r.best, r.measurement
     t.append("Candidate  ", style="bold")
     t.append(f"{best.ctx_per_slot} ctx per slot, {best.profile.cache_type_k} KV, {best.verdict}, "
-             + (f"{m.gen_tps:.1f} tok/s" if m.gen_tps else f"{m.prompt_tps:.0f} prompt tok/s")
+             + (f"{m.gen_tps:.1f} tok/s generation" if m.gen_tps else f"{m.prompt_tps:.0f} input tok/s")
              + f", {m.vram_used / GB:.1f} GB VRAM, loads in {m.load_s:.0f} s\n")
     if r.why:
         t.append("Why  ", style="bold")
@@ -122,6 +125,7 @@ def summary_text(plan: Plan, outcome: TuneOutcome, active: bool) -> Text:
     if effective:
         t.append(f"Effective output: {effective:.1f} tok/s per turn "
                  "(new input + generation over a reused prefix).\n")
+    t.append(measurement_guidance(m) + "\n")
     t.append("Candidate only — no saved settings have changed.\n", style="bold yellow")
     t.append("Save candidate replaces this preset for its next load. Running models and "
              "the client default are unchanged. Keep current settings discards the candidate.")
@@ -186,6 +190,8 @@ class TuneScreen(ModalScreen[str | None]):
             yield Label("", id="t_title")
             with VerticalScroll(classes="t_scroll"):
                 yield Static("Checking free memory...", id="t_pre")
+                with Collapsible(title="Speed metrics and benchmark coverage", collapsed=True):
+                    yield Static(SPEED_HELP + "\n" + BENCHMARK_HELP, markup=False)
             yield DataTable(id="t_trials", cursor_type="row")
             yield Label("", id="t_progress")
             with VerticalScroll(classes="t_scroll"):

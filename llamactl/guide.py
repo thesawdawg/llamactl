@@ -6,28 +6,27 @@ MOE_GUIDE = """\
 
 A mixture-of-experts (MoE) model has many small "experts" per layer but uses only a few of
 them for each token. The experts are most of the file, so they can live in RAM while
-attention, the shared parts and the context cache stay on the GPU. Generation stays fast
-because only the few active experts are read per token; prompt processing slows down more,
-because a long prompt touches almost every expert.
+attention, the shared parts and the context cache stay on the GPU. CPU/RAM work costs
+speed; prompt processing can slow down substantially as a long prompt touches more experts.
 
 [b]What llamactl does[/b]
 - The plan keeps the experts of the first N layers in RAM ("CPU MoE layers", --n-cpu-moe N)
   and everything else on the GPU. The Models view shows this as GPU+experts and the plan
   shows how many layers' experts sit in RAM and what one more layer on the GPU would cost.
 - The estimate is an estimate. Tune measures it: it moves more experts to RAM when a trial
-  runs out of memory, then brings layers back to the GPU while the VRAM headroom allows,
-  and keeps the fastest split that fits.
+  runs out of memory and replans placement at each context. It keeps the largest tested
+  context meeting your speed floors; it does not exhaustively test every expert split.
 - Auto-fit is turned off while experts are placed by hand, because llama.cpp's fit cannot
   work around a manual placement.
 
 [b]When to tune[/b]
-- Tune every MoE model you use. The estimated split is safe, not fast.
+- Tune MoE models you use. The estimated split has not been speed-tested.
 - Tune again after changing the context, the KV cache type or the llama.cpp build.
 - Open a model to set the preset's context ceiling and speed targets. Effective output
   TPS is measured per turn — new input plus generation over a prefix already in the KV
   cache, like a real client; the default minimum is 20. Optional input and output
   speed floors are available under advanced tuning goals.
-- Quick tests a 2k turn, Normal adds a turn over a cached 25k harness prefix, and Full
+- Quick tests a 2k turn, Normal adds a cached-prefix turn at 25k occupancy, and Full
   tests context occupancy up to 95%, preserving compaction space. Every workload must
   pass; a result near a floor is retested and the median counts.
 - Compare saved settings with the candidate before accepting. Keep current settings

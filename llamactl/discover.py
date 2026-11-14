@@ -12,7 +12,7 @@ from .config import Profile
 from .hardware import Host
 from .planner import VERDICT_GPU, VERDICT_NO, estimate_budget, placeholder_info, verdict
 
-BEST_MARK = "best fit"
+BEST_MARK = "largest weights fitting GPU"
 WEIGHTS_ONLY = "weights only"
 
 
@@ -101,5 +101,5 @@ def legend(host: Host, intent_label: str) -> str:
     if not host.gpus:
         return ("No GPU found, so no file is marked: sizes are judged against RAM, weights only "
                 "(the context cache comes on top).")
-    return (f"★ {BEST_MARK}: the largest file whose weights fit fully in GPU memory for "
-            f"{intent_label}; context (KV cache) is not counted yet, so leave some room.")
+    return (f"★ {BEST_MARK}; context (KV cache) is not counted. A smaller quant can leave "
+            f"more context space; tune after download for {intent_label} and your speed goal.")

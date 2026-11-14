@@ -47,7 +47,7 @@ def test_card_carries_verdict_numbers_reason_and_preset_status() -> None:
     rows = {r.key: r for r in _rows(cfg)[0]}
     text = card(rows["agent"]).plain
     assert "Agent" in text and "GPU" in text and "ctx x 1 slot" in text and "KV" in text
-    assert "tuned, active, 33 tok/s" in text
+    assert "tuned, active, 33.0 generation TPS" in text
     assert "none yet" in card(rows["chat"]).plain
     assert "4 slots" in card(rows["api"]).plain
 

@@ -108,6 +108,36 @@ reported as the best tested candidate, not a proven maximum. Benchmark levels ar
   harness compaction. An occupancy above ~2k is measured as a cached prefix plus a ~2k
   turn delta.
 
+**Choosing a speed goal:** output-generation TPS is the speed while tokens are generated.
+Effective turn output TPS includes processing the turn's new input, so the same model can
+generate at 30 TPS but deliver only 15 effective TPS on a turn with substantial new input.
+For an 18 TPS streaming-speed goal, set the optional output-generation floor to 18; set the
+effective floor to 0 if you want only the streaming constraint. The existing default remains
+20 effective TPS. Server timing excludes model loading, separate prefix priming, and client
+overhead; it is not a measurement of time to first token.
+
+The model workspace shows the resolved ceiling and offers **Use GGUF limit**. A context goal
+of 0 inherits the purpose ceiling (for example, Chat stops at 32,768), which can be below the
+GGUF limit. Context includes input, history, tools and output. GGUF values and source URLs
+are metadata, not a verified model-card maximum: publisher extensions may require additional
+RoPE settings. Unknown metadata is labelled unknown; its 262,144-token search fallback does
+not establish model capability. Unsaved workspace goals carry into Advanced's Apply plan.
+
+Saved measurements retain their benchmark level, actual token counts, repetitions and number
+of active requests. Quick/Normal do not establish speed throughout a larger allocated window.
+Full checks high-occupancy turns; all current text benchmarks use one active request and
+normally 128 output tokens. They do not evaluate long-context accuracy, cold ingestion of a
+large document, or concurrent-client throughput. Embeddings use a fixed-input benchmark;
+vision and reranking need separate task-specific performance checks.
+
+Memory estimates now retain per-layer GGUF metadata. Hybrid models allocate KV only on
+attention layers plus recurrent state; known sliding-window patterns cap window buffers;
+shared-KV layers reuse storage. Explicit MLA metadata uses the stored K-only latent row.
+Unknown/incomplete layouts retain a labelled generic estimate. Tune records logged KV buffer
+sizes and later plans warn when a measured layout differed from its estimate by more than
+20%. These remain estimates: build-specific padding, checkpoints, projectors and other
+processes can affect actual usage.
+
 Results show the saved preset beside the candidate. Saving queues the candidate for the next
 load. A running model keeps its current launch settings and is not interrupted; the UI reports
 the current running snapshot separately from saved changes pending the next load. The gateway
@@ -250,6 +280,13 @@ Five views in a sidebar. `1` to `5` switch views, `r` rescans models, `q` quits.
 
 In the preset editor: Ctrl+S saves, Esc cancels, F1 explains the field, F2 applies the plan,
 Ctrl+R resets the field.
+
+Field commentary explains effects and application timing. Network identity fields in a
+preset apply to standalone servers; gateway connections use Settings. Sampling controls are
+server defaults that clients can override. Extra arguments that replace visible fields are
+identified beside the field; allocation estimates use visible values. The editor shows
+estimated memory changes and a standalone command preview. Reviews show setting scope,
+and Serving distinguishes captured running definitions from saved changes for the next load.
 
 Selecting a model opens its workspace and does not load it into the gateway. Choose a purpose
 there to review or edit its preset, set tuning goals, tune, or serve. Tuning shows the saved

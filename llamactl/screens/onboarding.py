@@ -142,6 +142,11 @@ class OnboardingScreen(Screen[Dismissal]):
                         yield OptionList(id="ob_models")
                 with VerticalScroll(id=ob.STEP_FINISH, classes="step"):
                     yield Static("", id="ob_summary")
+                    yield Static("Tuning defaults to 20 effective output TPS, including new-input "
+                                 "processing. Open the model afterward to choose a streaming-speed "
+                                 "floor or the GGUF context limit. Input plus output must fit the "
+                                 "per-request window; this setup does not benchmark it.",
+                                 classes="hint", markup=False)
                     yield Checkbox("Tune now: measure the best settings (opens the tune screen "
                                    "after this)", id="ob_tune")
                     yield Checkbox("Start the gateway now (nothing else is made permanent)",

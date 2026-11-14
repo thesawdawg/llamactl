@@ -46,6 +46,7 @@ class BudgetPanel(Vertical):
         yield Label("RAM")
         yield ProgressBar(id="ram_bar", total=100, show_eta=False)
         yield Label("", classes="verdict")
+        yield Label("", classes="nums cache_layout")
 
     def update_budget(self, budget: Budget, host: Host, headroom_pct: float = 10,
                       expert_ram: int = 0, verdict_text: str = "") -> None:
@@ -86,3 +87,4 @@ class BudgetPanel(Vertical):
             total=host.ram_total or 1, progress=min(ram_part, host.ram_total or 1))
         self.query_one(".verdict", Label).update(
             f"Verdict: {verdict_text or verdict(budget, host, headroom_pct)}")
+        self.query_one(".cache_layout", Label).update(budget.cache_description)

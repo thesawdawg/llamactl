@@ -39,6 +39,8 @@ class Trial:
         verdict: Plan verdict at launch ("GPU", "GPU+CPU", "CPU", "NO").
         backend: Backend of the first device ("cuda", "vulkan", "metal", ...).
         measurement: What the launch showed.
+        architecture: GGUF architecture, empty for legacy trials.
+        estimated_kv: Uncalibrated attention-cache estimate for comparison with logs.
     """
 
     model: str
@@ -49,6 +51,8 @@ class Trial:
     verdict: str
     backend: str
     measurement: Measurement = field(default_factory=Measurement)
+    architecture: str = ""
+    estimated_kv: int = 0
 
     @classmethod
     def from_dict(cls, data: dict) -> "Trial":
@@ -74,7 +78,9 @@ class Trial:
                        estimated_total=int(data.get("estimated_total", 0)),
                        verdict=str(data.get("verdict", "")),
                        backend=str(data.get("backend", "")),
-                       measurement=Measurement.from_dict(measurement))
+                       measurement=Measurement.from_dict(measurement),
+                       architecture=str(data.get("architecture", "")),
+                       estimated_kv=int(data.get("estimated_kv", 0)))
         except (KeyError, TypeError) as e:
             raise ValueError(f"bad trial record: {e}") from e
 
@@ -83,7 +89,8 @@ class Trial:
         return {"model": self.model, "mtime": self.mtime, "intent": self.intent,
                 "profile": dict(self.profile), "estimated_total": self.estimated_total,
                 "verdict": self.verdict, "backend": self.backend,
-                "measurement": self.measurement.to_dict()}
+                "measurement": self.measurement.to_dict(),
+                "architecture": self.architecture, "estimated_kv": self.estimated_kv}
 
     def ratio(self) -> float | None:
         """Measured VRAM over estimated total, for a successful all-GPU trial.
@@ -151,6 +158,27 @@ class Calibration:
         if not ratios:
             return 1.0
         return min(FACTOR_MAX, max(FACTOR_MIN, statistics.median(ratios)))
+
+    def kv_warning(self, architecture: str) -> str:
+        """Explain a large cache-estimate discrepancy on the latest matching trial.
+
+        Args:
+            architecture: GGUF architecture for this plan.
+
+        Returns:
+            Warning including estimate/logged ratio, or an empty string.
+        """
+        trial = next((t for t in reversed(self.trials) if t.architecture == architecture
+                      and t.estimated_kv > 0 and t.measurement.ok
+                      and t.measurement.kv_bytes > 0), None)
+        if trial is None:
+            return ""
+        ratio = trial.measurement.kv_bytes / trial.estimated_kv
+        if abs(ratio - 1) <= .2:
+            return ""
+        return (f"{architecture}: logged KV was {ratio:.2f}× the estimate on the latest "
+                f"measured layout ({trial.measurement.build or 'unknown build'}). "
+                "Cache estimates differ by more than 20%; retune this preset.")
 
     # -- write path ------------------------------------------------------------------
 

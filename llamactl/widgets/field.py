@@ -131,6 +131,8 @@ class SettingField(Widget):
         yield self.input
         hint = f"disabled: {self._disabled_reason}" if self._disabled_reason else s.hint
         yield Label(hint, classes="hint")
+        if s.router_owned or s.group == schema.Group.SAMPLING:
+            yield Label(s.scope, classes="hint")
         yield Label("", classes="impact")
         yield Label("", classes="warning")
 

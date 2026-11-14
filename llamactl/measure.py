@@ -112,6 +112,9 @@ class Measurement:
         generated_tokens: Total actual generated tokens across workloads.
         cached_tokens: Total prefix tokens served from the KV cache across workloads.
         workloads: Individual benchmark results; empty for legacy measurements.
+        benchmark_level: Suite used at measurement time; empty for legacy data.
+        active_requests: Simultaneously active requests in this benchmark.
+        kv_bytes: Cache bytes reported in the llama.cpp load log, zero if unknown.
     """
 
     ok: bool = False
@@ -129,6 +132,9 @@ class Measurement:
     generated_tokens: int = 0
     cached_tokens: int = 0
     workloads: tuple[WorkloadMeasurement, ...] = ()
+    benchmark_level: str = ""
+    active_requests: int = 1
+    kv_bytes: int = 0
 
     @classmethod
     def from_dict(cls, data: Any) -> "Measurement":

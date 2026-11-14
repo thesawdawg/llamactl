@@ -896,8 +896,12 @@ metadata keys present, with a small per-architecture table where llama.cpp hardc
   `attention.sliding_window_pattern` (array or period) or the table, costing at most
   window + ubatch tokens per slot unless `--swa-full`.
 - Compressed cache (MLA: `deepseek2`, `kimi-*`, `hy_v4`, ...): K-only cache of
-  `attention.key_length_mla` with one head. Ships as a hypothesis (not yet checked against
-  `src/llama-kv-cache.cpp`); the logged-KV check below and a manual test confirm it later.
+  the stored `attention.key_length` times `attention.head_count_kv`, enabled only when
+  explicit `attention.key_length_mla` and `attention.value_length_mla` metadata identify MLA.
+  The latter dimensions describe expanded attention heads, not the stored latent row.
+  This corrects the original hypothesis after checking upstream `llama-kv-cache.cpp` and
+  `llama-hparams.cpp`. Variants without explicit metadata keep the generic estimate;
+  manual load-log comparison is still required.
 - Shared KV (`gemma3n`, `attention.shared_kv_layers`): the last layers reuse earlier caches.
 - Anything else: today's formula, labelled "generic estimate".
 - Check against reality: tune reads the KV size llama.cpp logs at load and stores the
@@ -908,6 +912,19 @@ metadata keys present, with a small per-architecture table where llama.cpp hardc
   tokens").
 - Tests: a hybrid case with Ornith's real numbers (33 layers, interval 4, 4 KV heads,
   256/256 dims) and one sliding-window case.
+
+The implementation retains architecture-relative numeric metadata in `ModelInfo` and
+invalidates older disk cache entries. Known default patterns are Qwen hybrids (interval 4),
+Gemma 2/3/3n windows (periods 2/6/5), and Gemma 3n's first 20 owned KV layers.
+Unknown window patterns retain full caches. Missing SSM dimensions retain a generic cache
+instead of treating recurrent layers as free. Optional runtime snapshots, speculative
+rollback state and padding remain build-dependent estimate limitations.
+
+Reference implementations checked for this change:
+[KV allocation](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-kv-cache.cpp),
+[hybrid flags](https://github.com/ggml-org/llama.cpp/blob/master/src/models/qwen35.cpp),
+[recurrent dimensions](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-hparams.cpp),
+[window allocation](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-kv-cache-iswa.cpp).
 
 ## 14. Guided model configuration and constrained tuning
 
@@ -954,3 +971,27 @@ Implementation phases:
 19. Preserve running gateway configurations and apply saved changes on next load.
 20. Guided model workspace, explicit comparisons and candidate acceptance.
 21. Integrate CLI/core behavior, regression coverage and user documentation.
+
+## 15. Performance and configuration commentary
+
+Use shared explanations for generation TPS, effective turn-output TPS, and input TPS.
+Keep the 20 effective-TPS default; a streaming-only goal can instead enable the generation
+floor and disable the effective floor. Label legacy measurements explicitly. Persist the
+suite, active-request count, workload tokens and repetitions with each measurement.
+
+Show a zero context goal's resolved purpose ceiling, the GGUF limit/source, and whether a
+typed goal was capped. Offer a draft-only Use GGUF limit action. GGUF metadata is separate
+from publisher extended-context claims and their required scaling settings. Plans remain
+capacity estimates. Quick/Normal do not validate an entire larger window, and current API
+presets are tested with one active request. Embeddings retain their fixed-input benchmark.
+
+Advanced must receive the workspace's unsaved goals. Reviews explain changed settings and
+their scope; editor fields explain next-load timing, standalone-only networking, and client
+sampling overrides. Show estimated memory changes and name extra arguments that replace
+visible controls. Display saved benchmark coverage beside models and running definitions
+separately in Serving. Correct help text to describe interval bisection and placement
+replanning, without promising an exhaustive fastest configuration.
+
+Phase 22 implements these incremental explanations. Additional cold-document, concurrency,
+vision/reranking workloads, placement sweeps, and automatic publisher-approved context
+extensions remain optional follow-up features, not claims made by existing measurements.

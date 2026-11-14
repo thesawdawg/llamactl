@@ -68,8 +68,7 @@ class PresetState:
         source: "tuned", "estimated" or "edited"; "" when none.
         stale: A tuned preset whose model file or llama.cpp build changed.
         count: How many presets the model has.
-        measured: Generation tok/s (prompt tok/s for embedding models) of a tuned active
-            preset, None otherwise.
+        measured: Effective TPS, falling back to legacy generation/input TPS.
     """
 
     name: str = ""
@@ -92,11 +91,28 @@ class PresetState:
 
 
 def speed_of(preset: Preset | None) -> float | None:
-    """Measured speed of a tuned preset: generation tok/s, else prompt tok/s; None otherwise."""
+    """Effective TPS of a tuned preset, falling back to legacy generation/input TPS."""
     m = preset.measured if preset else None
     if preset is None or preset.source != TUNED or m is None or not m.ok:
         return None
-    return m.gen_tps or m.effective_tps or m.prompt_tps or None
+    return m.effective_tps or m.gen_tps or m.prompt_tps or None
+
+
+def speed_label(preset: Preset | None) -> str:
+    """Label a stored speed without changing the meaning of legacy measurements.
+
+    Args:
+        preset: Optional saved preset.
+
+    Returns:
+        Compact labelled measurement or a dash when unmeasured.
+    """
+    value = speed_of(preset)
+    if value is None or preset is None or preset.measured is None:
+        return "-"
+    m = preset.measured
+    metric = "effective" if m.effective_tps else "generation" if m.gen_tps else "input"
+    return f"{value:.1f} {metric} TPS"
 
 
 def preset_state(entry: ModelEntry | None, path: Path, calibration: Calibration,
@@ -143,6 +159,7 @@ class IntentRow:
         stale: That preset is tuned and stale.
         pp_tg: For a MoE model whose preset has a measurement, "prompt / generation" tok/s
             to show instead of `tps`; "" otherwise.
+        measured_label: Speed and explicit metric name, including legacy measurements.
     """
 
     key: str
@@ -161,6 +178,7 @@ class IntentRow:
     active: bool
     stale: bool
     pp_tg: str = ""
+    measured_label: str = ""
 
     @property
     def has_preset(self) -> bool:
@@ -217,7 +235,8 @@ def intent_rows(plans: dict[str, Plan], info: ModelInfo, entry: ModelEntry | Non
             speed_of(preset), "Saved preset; memory is estimated" if preset else top_reason(plan),
             () if preset else plan.warnings, preset.source if preset else "",
             bool(entry and preset and entry.active == intent.key),
-            bool(preset and calibration.is_stale(preset, path, build)), pp_tg))
+            bool(preset and calibration.is_stale(preset, path, build)), pp_tg,
+            speed_label(preset)))
     return rows
 
 

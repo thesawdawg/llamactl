@@ -9,12 +9,13 @@ from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.widgets import DataTable, RichLog, Static
 
 from .. import actions, network
 from ..cli import tail_lines
 from ..gateway import FAILED, LOADED, LOADING, SLEEPING, UNLOADED, GatewayModel
+from ..guidance import launch_guidance, measurement_guidance, named_preset, runtime_allocation
 from ..screens.confirm import ConfirmScreen
 from ..screens.log import LogScreen
 from ..screens.prompt import PromptScreen
@@ -70,6 +71,7 @@ class ServingView(BaseView):
         border-title-style: bold; }
     #sv_detail_box:focus-within { border: round $accent; }
     #sv_detail { height: 1fr; }
+    #sv_configuration_box { height: auto; max-height: 7; }
     """
 
     def __init__(self) -> None:
@@ -86,6 +88,8 @@ class ServingView(BaseView):
             yield DataTable(id="sv_table", cursor_type="row")
             yield Static("", id="sv_empty")
             with Vertical(id="sv_detail_box"):
+                with VerticalScroll(id="sv_configuration_box"):
+                    yield Static("", id="sv_configuration", markup=False)
                 yield RichLog(id="sv_detail", wrap=True, markup=False, highlight=False,
                               max_lines=2000)
 
@@ -292,6 +296,24 @@ class ServingView(BaseView):
     def refresh_detail(self, force: bool = False) -> None:
         """Redraw the log pane, but only when the text or the selected row changed."""
         key = self.selected_key()
+        text = "Live TPS is not sampled; displayed benchmark speeds are saved measurements."
+        if key.startswith("gw:"):
+            name = key[3:]
+            selected = named_preset(self.app.cfg, name)
+            state = self.app.gateway.state
+            section = state.effective.get(name, "") if state else ""
+            model = self.selected_model()
+            text = ((runtime_allocation(section) if model and model.state in
+                     (LOADED, LOADING, SLEEPING) else "Model is not loaded.") + "\n" + text)
+            if selected:
+                path, preset = selected
+                text += "\nSaved " + launch_guidance(preset.profile, self.app.infos.get(path))
+                text += "\n" + measurement_guidance(preset.measured)
+            if name in getattr(self.app.gateway, "pending_names", ()):
+                text += "\nSaved changes pending next load; running settings unchanged."
+        elif key.startswith("s:"):
+            text += " Standalone processes keep the settings captured at launch."
+        self.query_one("#sv_configuration", Static).update(text)
         text = self.detail_text()
         if not force and text == self._detail_text and key == self._detail_key:
             return

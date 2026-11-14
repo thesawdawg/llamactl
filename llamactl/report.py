@@ -17,6 +17,7 @@ from .config import Config, ModelEntry
 from .fmt import params_str
 from .gateway import GatewayModel, GatewayStatus
 from .gguf import ModelInfo
+from .guidance import context_guidance, measurement_guidance
 from .hardware import Host
 from .intents import Intent, applicable
 from .measure import Measurement
@@ -107,6 +108,7 @@ def preset_rows(entry: ModelEntry | None, path: Path, calibration: Calibration,
                     "stale": calibration.is_stale(p, path, build),
                     "gen_tps": m.gen_tps if m and m.ok else None,
                     "effective_tps": m.effective_tps if m and m.ok else None,
+                    "measurement_summary": measurement_guidance(m),
                     "goals": p.goals.to_dict()})
     return out
 
@@ -237,8 +239,11 @@ def plan_data(cfg: Config, path: Path, alias: str, info: ModelInfo, host: Host, 
         "ctx_per_slot": plan.ctx_per_slot,
         "slots": intent.slots,
         "ctx_total": plan.profile.ctx_size,
+        "context_guidance": context_guidance(
+            info, intent, actions.tuning_goals(cfg, str(path), plan.intent)),
         "budget": {"weights": b.weights, "kv": b.kv, "compute": b.compute,
-                   "overhead": b.overhead, "scale": b.scale, "total": b.total()},
+                   "overhead": b.overhead, "scale": b.scale, "total": b.total(),
+                   "cache_description": b.cache_description, "kv_attention": b.kv_attention},
         "memory": {"vram_total": host.vram_total, "vram_free": host.vram_free,
                    "vram_usable": planner.gpu_limit(host, pct),
                    "ram_total": host.ram_total, "ram_free": host.ram_free,

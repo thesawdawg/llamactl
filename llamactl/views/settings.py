@@ -77,11 +77,16 @@ class SettingsView(BaseView):
                         "highlighted one)", classes="section")
             yield FolderList(cfg.model_dirs)
             yield Label("Serving", classes="section")
+            yield Static("Defaults seed future plans. Existing model presets keep their saved "
+                         "settings; review a plan to update them.", classes="hint", markup=False)
             yield row("Default intent", Select(
                 [(i.label, i.key) for i in INTENTS], allow_blank=False, id="default_intent",
                 compact=True, value=cfg.default_intent if cfg.default_intent in intent_keys
                 else "chat"), "used when you do not pick one")
             yield Label("Gateway", classes="section")
+            yield Static("Connection, capacity and idle changes apply after stopping and "
+                         "starting the gateway. Model slots are configured per preset.",
+                         classes="hint", markup=False)
             mode = network.bind_mode(g.host)
             yield row("Listen on", Select(
                 LISTEN_OPTIONS, allow_blank=False, id="gw_listen", compact=True, value=mode),
@@ -101,16 +106,17 @@ class SettingsView(BaseView):
             yield row("Models loaded at once", Input(str(g.models_max), id="gw_models_max",
                                                      compact=True,
                                                      validators=[Integer(minimum=1)]),
-                      "models-max")
+                      "more resident models share VRAM/RAM; does not add request slots")
             yield row("Unload after idle seconds", Input(str(g.sleep_idle), id="gw_sleep_idle",
                                                          compact=True,
                                                          validators=[Integer(minimum=0)]),
-                      "0 = never")
+                      "0 = never; unloading frees memory, next use pays loading time")
             yield row("Start gateway on launch", Switch(g.autostart, id="gw_autostart"))
             yield Label("Planning and display", classes="section")
             yield row("VRAM headroom (%)", Input(str(cfg.headroom_pct), id="headroom_pct",
                                                  compact=True, validators=[
-                Integer(minimum=0, maximum=50)]), "kept free per device (min 0.5 GB)")
+                Integer(minimum=0, maximum=50)]),
+                      "future plans/tunes; lower = more space, less reserve (min 512 MiB)")
             yield row("Gauge interval (s)", Input(str(cfg.gauge_interval), id="gauge_interval",
                                                   compact=True, validators=[Number(minimum=1)]),
                       "applies on the next start")
@@ -120,7 +126,8 @@ class SettingsView(BaseView):
                       id="wsl_ram", compact=True, validators=[Function(
                           lambda v: v.strip() == "" or v.strip().isdigit(),
                           "a whole number of GiB")]),
-                Label("GiB Windows has; 0/empty = unknown", classes="hint"),
+                Label("GiB Windows has; advice only, does not resize WSL; 0/empty = unknown",
+                      classes="hint"),
                 classes="row", id="wsl_row")
             yield Label("Hugging Face", classes="section")
             yield row("Access token", Button("Set token", id="set_token", compact=True))

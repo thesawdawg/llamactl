@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .calibration import Calibration
+from .cache import BYTES_PER_ELEM, CacheLayout
 from .config import Profile
 from .gguf import ModelInfo
 from .hardware import Host
@@ -25,8 +26,6 @@ COMPUTE_MIN = 256 * MiB       # minimum compute/scratch buffer
 HEADROOM_MIN = 512 * MiB      # smallest memory margin kept free per device
 CTX_TIERS = tuple(1 << n for n in range(12, 19))     # 4096 .. 262144
 
-BYTES_PER_ELEM = {"f32": 4.0, "f16": 2.0, "bf16": 2.0, "q8_0": 34 / 32, "q5_1": 24 / 32,
-                  "q5_0": 22 / 32, "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32}
 F16, Q8 = "f16", "q8_0"
 
 VERDICT_GPU, VERDICT_SPILL, VERDICT_CPU, VERDICT_NO = "GPU", "GPU+CPU", "CPU", "NO"
@@ -46,6 +45,8 @@ class Budget:
         compute: Activation/scratch buffer heuristic.
         overhead: Fixed runtime overhead.
         scale: Calibration factor applied to the total (1.0 = uncalibrated).
+        cache_description: Layout assumptions displayed with the memory estimate.
+        kv_attention: Attention cache without recurrent state, for load-log comparison.
     """
 
     weights: int
@@ -53,6 +54,8 @@ class Budget:
     compute: int
     overhead: int
     scale: float = 1.0
+    cache_description: str = ""
+    kv_attention: int = 0
 
     def raw_total(self) -> int:
         """All components summed, before calibration."""
@@ -82,8 +85,11 @@ def kv_per_token(info: ModelInfo, ctk: str, ctv: str) -> int:
     Returns:
         Bytes per token.
     """
-    return int(info.n_layer * info.n_head_kv *
-               (info.head_dim_k * BYTES_PER_ELEM[ctk] + info.head_dim_v * BYTES_PER_ELEM[ctv]))
+    layout = CacheLayout(info)
+    ctx = max(info.ctx_train, 4096)
+    profile = Profile(ctx_size=ctx, parallel=1, cache_type_k=ctk, cache_type_v=ctv)
+    return max(0, (layout.estimate(profile.merged(ctx_size=ctx + 256)).attention -
+                   layout.estimate(profile).attention) // 256)
 
 
 def placeholder_info(size: int) -> ModelInfo:
@@ -178,11 +184,12 @@ def verdict_label(verdict: str, prof: Profile, info: ModelInfo,
 
 def _budget(info: ModelInfo, prof: Profile, factor: float) -> Budget:
     """Budget of a profile with an explicit calibration factor."""
-    ctx = prof.ctx_size or info.ctx_train
     # -c is the total KV pool: parallel slots each get ctx // np, not ctx each
-    kv = kv_per_token(info, prof.cache_type_k, prof.cache_type_v) * ctx
+    cache = CacheLayout(info).estimate(prof)
     compute = max(COMPUTE_MIN, info.n_embd * (prof.ubatch_size or 512) * 4 * 8)
-    return Budget(weights=info.size, kv=kv, compute=compute, overhead=OVERHEAD, scale=factor)
+    return Budget(weights=info.size, kv=cache.total, compute=compute, overhead=OVERHEAD,
+                  scale=factor, cache_description=cache.description,
+                  kv_attention=cache.attention)
 
 
 def estimate_budget(info: ModelInfo, prof: Profile, host: Host,
@@ -729,8 +736,11 @@ def plan(intent: Intent, info: ModelInfo, host: Host, base: Profile, headroom_pc
     n_moe = d.profile.n_cpu_moe if lay.mode == _MOE else 0
     expert_ram = sum(info.expert_bytes[:n_moe])
     layer_gain = info.expert_bytes[n_moe - 1] if n_moe and n_moe <= len(info.expert_bytes) else 0
+    warnings = _warnings(env, lay, v, expert_ram)
+    if calibration and (warning := calibration.kv_warning(info.architecture)):
+        warnings += (warning,)
     return Plan(intent.key, d.profile, d.reasons, budget, v, lay.ctx,
-                _warnings(env, lay, v, expert_ram),
+                warnings,
                 expert_ram=expert_ram, layer_gain=layer_gain)
 
 

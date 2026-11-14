@@ -16,6 +16,8 @@ from .. import actions, hardware, network
 from ..calibration import Calibration
 from ..config import Config
 from ..hardware import Host
+from ..guidance import context_guidance, measurement_guidance, named_preset
+from ..intents import by_key
 from ..screens.confirm import ConfirmScreen
 from ..serving import (GW_RUNNING, GW_STARTING, GW_STOPPED, GW_STOPPING, GW_UNHEALTHY,
                        ServingSnapshot, gateway_state)
@@ -204,6 +206,7 @@ class HomeView(BaseView):
                 with VerticalScroll(id="gw_card"):
                     yield Static("", id="gw_info")
                     yield Static("", id="gw_snippet")
+                    yield Static("", id="home_goal", markup=False)
             with Vertical(id="home_right"):
                 with Vertical(id="loaded_box"):
                     yield DataTable(id="loaded", cursor_type="row")
@@ -350,6 +353,27 @@ class HomeView(BaseView):
                 t.add_row(*cells, key=key)
         t.display = bool(rows)
         self.query_one("#loaded_empty").display = not rows
+        self.render_goal()
+
+    def render_goal(self) -> None:
+        """Show goals and measured coverage for the selected client name.
+
+        Returns:
+            None.
+        """
+        name = self.snippet_name()
+        selected = named_preset(self.app.cfg, name)
+        text = "Open a model to set its speed floor and maximize tested context."
+        if selected:
+            path, preset = selected
+            info = self.app.infos.get(path)
+            metric = "input" if preset.profile.embedding else "effective output"
+            floor = preset.goals.min_prompt_tps if preset.profile.embedding else preset.goals.min_effective_tps
+            text = f"{name}: goal ≥{floor:g} {metric} TPS (0 = no floor)."
+            if info and preset.intent in by_key:
+                text += "\n" + context_guidance(info, by_key[preset.intent], preset.goals)
+            text += "\n" + measurement_guidance(preset.measured, detailed=False)
+        self.query_one("#home_goal", Static).update(text)
 
     def render_steps(self) -> None:
         """"Next steps", recomputed from the current state (kept as is when unchanged)."""
@@ -390,6 +414,7 @@ class HomeView(BaseView):
     def _loaded_highlighted(self) -> None:
         """The highlighted loaded model changed: rebuild the snippet."""
         self.render_gateway()
+        self.render_goal()
 
     def action_start_gateway(self) -> None:
         """Start the gateway."""

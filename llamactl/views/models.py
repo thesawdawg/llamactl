@@ -18,10 +18,11 @@ from ..config import Preset, Profile
 from ..fmt import FITS_STYLE, human, params_str
 from ..gguf import ModelInfo
 from ..goals import TuningGoals
+from ..guidance import launch_guidance, measurement_guidance
 from ..hardware import Host
 from ..intents import applicable, by_key
 from ..modelrows import (IntentRow, PresetState, best_for, default_intent_key, intent_rows,
-                         preset_state)
+                         preset_state, speed_label)
 from ..planner import Plan
 from ..screens.confirm import ConfirmScreen
 from ..screens.help import GuideScreen
@@ -32,9 +33,9 @@ from ..widgets.budget import BudgetPanel
 from .base import BaseView
 
 COLUMNS = (("Model (alias)", "model"), ("Size", "size"), ("Quant", "quant"),
-           ("Best for", "best"), ("Preset", "preset"), ("Measured", "measured"))
+           ("Fits purposes", "best"), ("Preset", "preset"), ("Measured speed", "measured"))
 INTENT_COLUMNS = (("Intent", "intent"), ("Verdict", "verdict"), ("Ctx", "ctx"), ("KV", "kv"),
-                  ("Needs / usable", "mem"), ("tok/s", "tps"), ("Preset", "preset"))
+                  ("Needs / usable", "mem"), ("Measured TPS", "tps"), ("Preset", "preset"))
 SOURCE_STYLE = {"tuned": "green", "estimated": "dim", "edited": "cyan"}
 DEBOUNCE = 0.1          # seconds: detail pane waits for the cursor to settle; plans for the scan
 GB = 1e9
@@ -80,7 +81,7 @@ def intent_cells(r: IntentRow) -> tuple:
     return (Text(r.label, style="bold" if r.active else ""),
             Text(r.verdict, style=FITS_STYLE.get(r.verdict, "")),
             f"{r.ctx_per_slot} x{r.slots}", r.kv, f"{r.needs / GB:.1f} / {r.usable / GB:.1f} GB",
-            r.pp_tg or (f"{r.tps:.1f}" if r.tps else "-"), source)
+            r.measured_label or "-", source)
 
 
 class ModelTable(DataTable):
@@ -224,7 +225,7 @@ class ModelsView(BaseView):
         return (a.alias_of(path), human(size) if size else "-", hf.quant_of(Path(path).name),
                 best_text(self.plans.get(path),
                           path not in self._unreadable or info is not None, info),
-                preset_text(st), f"{st.measured:.1f} t/s" if st.measured else "-")
+                preset_text(st), speed_label(self.app.cfg.preset(path, st.name)))
 
     def _row(self, p: Path) -> None:
         """Insert or update one row, in place by key."""
@@ -419,7 +420,7 @@ class ModelsView(BaseView):
             if s.status == support.Support.UPDATE:
                 t.append(f"\n{support.rebuild_commands(a.cfg.bin_dir)}  (c copies)", style="dim")
         elif ent is None or not ent.presets:
-            t.append("\nNo preset yet: Enter picks what it is for and serves it; t tunes it.",
+            t.append("\nNo preset yet: Enter opens setup; serving is a separate action; t tunes it.",
                      style="yellow")
         return t
 
@@ -451,6 +452,11 @@ class ModelsView(BaseView):
                  "Saved preset settings; memory is estimated. Enter opens model setup." +
                  ("\n" + "\n".join(plan.warnings) if plan.support and plan.support.blocks else ""),
                  style="yellow" if not existing else "dim"))
+        if info is not None:
+            guidance = launch_guidance(prof, info) + "\n" + measurement_guidance(
+                existing.measured if existing else None, detailed=False)
+            self.query_one("#m_warnings", Static).update(
+                guidance + "\n" + "\n".join(plan.warnings))
         argv = build_command(a.cfg, model, prof, prof.port or 0)
         cmd = command_string(argv).replace("--port 0", "--port <auto>")
         self.query_one("#m_command", Static).update(

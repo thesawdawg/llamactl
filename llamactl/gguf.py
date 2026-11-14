@@ -5,8 +5,9 @@ import json
 import re
 import struct
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .config import CONFIG_DIR
 
@@ -52,6 +53,8 @@ class ModelInfo:
             be read.
         dense_bytes: Bytes of every other tensor (0 without the tensor table).
         expert_used: {arch}.expert_used_count (routed experts used per token), 0 when absent.
+        memory_metadata: Architecture metadata retained for cache layout estimates.
+        source_url: Publisher/source URL declared by the GGUF, if available.
     """
 
     path: Path
@@ -73,6 +76,8 @@ class ModelInfo:
     expert_bytes: tuple[int, ...] = ()
     dense_bytes: int = 0
     expert_used: int = 0
+    memory_metadata: dict[str, Any] = field(default_factory=dict)
+    source_url: str = ""
 
     @property
     def is_embedding(self) -> bool:
@@ -267,7 +272,8 @@ def read_model_info(path: Path) -> ModelInfo:
     try:
         n_layer = int(kv[a + "block_count"])
         n_embd = int(kv[a + "embedding_length"])
-        n_head = int(kv[a + "attention.head_count"])
+        n_head = _mean(kv.get(a + "attention.head_count", 0)
+                       if arch in ("mamba", "mamba2") else kv[a + "attention.head_count"])
     except KeyError as e:
         raise GGUFError(f"{path.name}: missing metadata key {e}") from e
     expert_count = int(kv.get(a + "expert_count", 0))
@@ -284,8 +290,8 @@ def read_model_info(path: Path) -> ModelInfo:
         n_embd=n_embd,
         n_head=n_head,
         n_head_kv=_mean(kv.get(a + "attention.head_count_kv", n_head)),
-        head_dim_k=int(kv.get(a + "attention.key_length", n_embd // n_head)),
-        head_dim_v=int(kv.get(a + "attention.value_length", n_embd // n_head)),
+        head_dim_k=_mean(kv.get(a + "attention.key_length", n_embd // max(1, n_head))),
+        head_dim_v=_mean(kv.get(a + "attention.value_length", n_embd // max(1, n_head))),
         ctx_train=int(kv.get(a + "context_length", 0)),
         expert_count=expert_count,
         file_type=int(kv.get("general.file_type", 0)),
@@ -295,6 +301,12 @@ def read_model_info(path: Path) -> ModelInfo:
         expert_bytes=expert_bytes,
         dense_bytes=dense_bytes,
         expert_used=int(kv.get(a + "expert_used_count", 0)),
+        memory_metadata={key[len(a):]: value for key, value in kv.items()
+                         if key.startswith(a) and key[len(a):].startswith(
+                             ("attention.", "ssm.", "full_attention_interval", "shortconv."))},
+        source_url=str(kv.get("general.source.url") or
+                       kv.get("general.source.huggingface.repository") or
+                       kv.get("general.base_model.0.repo_url") or ""),
     )
 
 
@@ -319,13 +331,14 @@ class ModelInfoCache:
 
     def get(self, path: Path) -> ModelInfo | None:
         """Cached info for `path`, or None when missing, stale or written before
-        pooling_type/expert_bytes.
+        pooling_type/expert_bytes/memory_metadata.
 
         Args:
             path: Model file path.
         """
         ent = self._data.get(str(path))
-        if not ent or "pooling_type" not in ent or "expert_bytes" not in ent:
+        if not ent or any(key not in ent for key in
+                          ("pooling_type", "expert_bytes", "memory_metadata")):
             return None                                    # entries from older versions are re-read
         try:
             if ent["mtime"] != path.stat().st_mtime:

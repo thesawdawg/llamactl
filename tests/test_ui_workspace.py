@@ -11,6 +11,7 @@ from fakes import FakeGateway, plain, wait_for
 from llamactl.config import Config, Preset, Profile
 from llamactl.goals import TuningGoals
 from llamactl.screens.model_workspace import ModelWorkspace, ProfileReview
+from llamactl.screens.preset_editor import PresetEditor
 from test_ui_models import ready
 from test_ui_shell import SIZE, add_preset, make_app
 
@@ -94,6 +95,33 @@ async def test_workspace_accept_saves_goals_without_loading(ui_env: SimpleNamesp
         assert preset.goals.min_effective_tps == 31 and preset.goals.benchmark == "full"
         assert not gateway.called("load")
         assert "next load" in plain(app.screen.query_one("#workspace_status", Static))
+
+
+async def test_advanced_apply_plan_uses_unsaved_workspace_goals(ui_env: SimpleNamespace) -> None:
+    """Applying a plan in Advanced honors the draft without saving it.
+
+    Args:
+        ui_env: Isolated model and application configuration.
+
+    Returns:
+        None.
+    """
+    model = ui_env.add_model()
+    saved = Preset("chat", Profile(ctx_size=8192), goals=TuningGoals(max_context=8192))
+    ui_env.cfg.set_preset(str(model), saved)
+    app = make_app(ui_env)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot, app)
+        app.views["models"].action_open_workspace()
+        assert await wait_for(pilot, lambda: isinstance(app.screen, ModelWorkspace))
+        app.screen.query_one("#goal_context", Input).value = "4096"
+        app.screen.query_one("#workspace_advanced", Button).press()
+        assert await wait_for(pilot, lambda: isinstance(app.screen, PresetEditor))
+        editor = app.screen
+        assert editor.goals.max_context == 4096
+        editor.action_apply_plan()
+        assert editor._draft.ctx_size == 4096
+        assert ui_env.cfg.preset(str(model), "chat") == saved
 
 
 @pytest.mark.parametrize("size", [(60, 20), (80, 24), (100, 32)])

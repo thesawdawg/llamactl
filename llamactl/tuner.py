@@ -775,7 +775,9 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
         trials.append(Trial(
             model=str(info.path), mtime=mtime, intent=intent.key, profile=cand.profile.to_dict(),
             estimated_total=planner.estimate_budget(info, cand.profile, host).raw_total(),
-            verdict=cand.verdict, backend=_backend(host), measurement=m))
+            verdict=cand.verdict, backend=_backend(host), measurement=m,
+            architecture=info.architecture,
+            estimated_kv=planner.estimate_budget(info, cand.profile, host).kv_attention))
         if progress:
             note = space.reject_reason(cand, m, history) if m.ok else ""
             progress(TrialEvent(index, budget, "done", cand.summary, m, note,
@@ -1001,7 +1003,9 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
                             estimated_total=planner.estimate_budget(info, candidate.profile,
                                                                     host).raw_total(),
                             verdict=candidate.verdict, backend=_backend(host),
-                            measurement=measurement))
+                            measurement=measurement, architecture=info.architecture,
+                            estimated_kv=planner.estimate_budget(
+                                info, candidate.profile, host).kv_attention))
         if progress:
             progress(TrialEvent(index, budget, "done", candidate.summary, measurement,
                                 failure, candidate.profile.n_cpu_moe))
@@ -1183,6 +1187,25 @@ def classify_failure(log_tail: str) -> str:
     cause = [ln for ln in errors if _ROOT_CAUSE_RE.search(_PREFIX_RE.sub("", ln))]
     pick = (cause or errors or lines[-1:] or ["no log output"])[0]
     return f"{ERR_LOAD}: {show(pick)}"
+
+
+def logged_kv_bytes(log: Path) -> int:
+    """Read per-buffer KV allocation lines without double-counting summary totals.
+
+    Args:
+        log: Isolated trial log produced by llama.cpp.
+
+    Returns:
+        Sum of logged KV buffers in bytes, zero when absent or unreadable.
+    """
+    try:
+        with log.open("r", errors="replace") as handle:
+            text = handle.read(2 * 1024 * 1024)
+    except OSError:
+        return 0
+    matches = re.findall(r"\bKV buffer size\s*=\s*([\d.]+)\s*(KiB|MiB|GiB)", text)
+    units = {"KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3}
+    return round(sum(float(value) * units[unit] for value, unit in matches))
 
 
 def live_devices(bin_dir: str) -> list[Device]:
@@ -1420,7 +1443,10 @@ class ServerRunner:
             request_s=sum(w.request_s for w in workloads),
             prompt_tokens=sum(w.prompt_tokens for w in workloads),
             generated_tokens=sum(w.generated_tokens for w in workloads),
-            cached_tokens=sum(w.cached_tokens for w in workloads), workloads=workloads)
+            cached_tokens=sum(w.cached_tokens for w in workloads), workloads=workloads,
+            benchmark_level=(self.goals.benchmark if workloads and self.goals else
+                             "embedding fixed input" if prof.embedding else "legacy"),
+            active_requests=1, kv_bytes=logged_kv_bytes(log))
 
     def _completion(self, client: Any, prompt: list[int], n_predict: int,
                     cache_prompt: bool, timeout: float) -> tuple[dict, float]:
