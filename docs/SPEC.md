@@ -497,6 +497,7 @@ data; models are named by alias, file stem or unique substring):
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change gateway and planning settings (section 7.3) |
 | `llamactl ps` | gateway models and standalone sessions with state |
 | `llamactl stats [--since DAYS] [--by user\|model\|day\|endpoint]` | request usage recorded by the gateway |
+| `llamactl stack [--model M] [--decision M] [--intent I] [--run\|--yes]` | pick an LLM + System One pair kept loaded together; tune both (section 21) |
 | `llamactl load NAME` / `unload NAME` | gateway model control |
 | `llamactl stop NAME\|--all` | stop standalone servers |
 | `llamactl logs NAME [-f]` | print or follow a log |
@@ -1148,3 +1149,31 @@ limited evidence, followed by matching rules, correction methodology and practic
 and Runtime (full build/path and WSL allowance, suggestion and copy action). Make clear that
 hardware factors are backend summaries; Budget shows the model-specific evidence. Opening
 details reads existing snapshots without launching probes or modifying configuration.
+
+## 21. Agent stack
+
+Phase 29 adds the agent stack: one generative LLM plus one System One decision model
+chosen so both can stay loaded at once. `llamactl stack` plans every compatible pair
+with each member's estimated footprint reserved from the other's memory — a GPU plan's
+budget becomes `Device.reserved` on the partner's host view (shrinking `vram_free` and
+`gpu_limit` without changing the hardware calibration identity), a CPU plan's budget
+comes out of free RAM, and a spill plan splits both — ranks the pairs that fit by GPU
+residency, LLM context and size, and reports the best one with alternatives.
+`--model`/`--decision` force a member, `--intent` picks the LLM intent (default
+`agent`), and `--decision-intent` forces `decision` or `decision-context`; otherwise
+`decision-context` is recommended when its larger state still stays on the GPU next to
+the LLM, else `decision` wins on latency. A library without a decision model yields an
+LLM-only stack with a note. Bare `stack` is read-only.
+
+`--run` benchmarks both members without saving; `--yes` tunes and saves. Each member is
+tuned on the host minus its partner's reservation, so the accepted candidate is sized
+for co-residency. Saving activates both presets, records `stack` in the config and
+raises `gateway.models_max` to the member count; a running gateway re-reads its presets.
+When no decision model is present only the LLM member is tuned.
+
+In the TUI the Home gateway card lists the stack (loaded members in green, `a` opens the
+stack screen). The screen shows the same recommendation and offers "Tune & save", which
+chains one tune screen per member (the tune screen takes a `partner` plan and reserves
+its memory for setup, preflight and the search), and "Save estimates", which stores both
+plans without benchmarking. Stopping a chain mid-way keeps saved presets usable; the
+stack itself is only recorded once every member saved.

@@ -110,7 +110,8 @@ def hardware_text(host: Host, calibration: Calibration, bin_dir: str, found: boo
 
 
 def gateway_lines(cfg: Config, state: str, urls: list[str], problems: list[str],
-                  host: str = "", today: dict | None = None) -> Text:
+                  host: str = "", today: dict | None = None,
+                  running: Iterable[str] = ()) -> Text:
     """The gateway card body (without the curl snippet).
 
     Args:
@@ -121,6 +122,7 @@ def gateway_lines(cfg: Config, state: str, urls: list[str], problems: list[str],
         host: The listen address (running, else configured); "" uses the configured one.
         today: Request metrics since midnight (``requests``, ``total_tokens``, ``users``),
             or None.
+        running: Router model ids currently loaded/loading (stack members show green).
 
     Returns:
         The card body.
@@ -140,6 +142,17 @@ def gateway_lines(cfg: Config, state: str, urls: list[str], problems: list[str],
         t.append(f"\n{'Requests':<10}{today['requests']} today, "
                  f"{tokens_str(today['total_tokens'])} tokens "
                  f"({today['users']} user{'s' if today['users'] != 1 else ''})")
+    t.append(f"\n{'Stack':<10}")
+    if cfg.stack is None:
+        t.append("not set up — press a to pick an LLM + System One pair", style="dim")
+    else:
+        live = set(running)
+        parts: list[Text] = []
+        for i, name in enumerate(cfg.stack.served_names(cfg)):
+            if i:
+                parts.append(Text(" + ", style="dim"))
+            parts.append(Text(name, style="green" if name in live else ""))
+        t.append_text(Text.assemble(*parts))
     host = host or g.host
     if warning := network.key_warning(host, g.api_key):
         t.append(f"\n! {warning}", style="yellow")
@@ -164,6 +177,7 @@ class HomeView(BaseView):
         Binding("y", "copy_url", "Copy URL"),
         Binding("c", "copy_snippet", "Copy curl"),
         Binding("h", "hardware_details", "Hardware details"),
+        Binding("a", "agent_stack", "Agent stack"),
         Binding("w", "copy_wslconfig", "Copy .wslconfig", show=False),
     ]
     # The -narrow / -wide.-short rules key off classes of the screen (an ancestor), so this
@@ -296,9 +310,11 @@ class HomeView(BaseView):
         """Gateway card and the curl snippet."""
         a = self.app
         state = a.gateway_state()
+        snap_models = a.snapshot.running_models if a.snapshot else []
         self.query_one("#gw_info", Static).update(
             gateway_lines(a.cfg, state, a.gateway_urls(), list(a.gateway.problems),
-                          a.gateway_host(), a.snapshot.today if a.snapshot else None))
+                          a.gateway_host(), a.snapshot.today if a.snapshot else None,
+                          [m.name for m in snap_models]))
         snippet = self.snippet()
         self.query_one("#gw_snippet", Static).update(
             Text.assemble(("Try it", "bold"), (f"  ({self.snippet_name()}; c copies)\n", "dim"),
@@ -407,6 +423,10 @@ class HomeView(BaseView):
             self.focus_primary()            # the first render may come after the view was shown
 
     # -- actions ----------------------------------------------------------------------
+
+    def action_agent_stack(self) -> None:
+        """Open the agent stack recommendation and tune flow."""
+        self.app.open_stack()
 
     @on(Button.Pressed, "#hardware_details")
     def action_hardware_details(self) -> None:

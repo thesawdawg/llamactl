@@ -6,6 +6,15 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+- Add the agent stack: `llamactl stack` picks an LLM and a System One (decision) model
+  that stay loaded together, planned and tuned with each member's memory reserved from
+  the other (`Device.reserved`). Saving activates both presets, stores `stack` in the
+  config and raises `gateway.models_max`; `--model`/`--decision`/`--intent`/
+  `--decision-intent` force members and intents, `--run`/`--yes` tune without or with
+  saving. In the TUI the Home gateway card shows the stack and `a` opens the
+  recommendation screen — "Tune & save" chains a tune screen per member (the tune
+  screen reserves the partner's memory through setup, preflight and search), "Save
+  estimates" stores both plans without benchmarking.
 - Record per-request gateway usage to `requests.jsonl`: caller identity from Open-WebUI
   `X-OpenWebUI-User-*` headers, generic proxy user headers, the OpenAI `user` field or
   the peer address, plus endpoint, resolved model, status, TTFT/duration and llama.cpp's

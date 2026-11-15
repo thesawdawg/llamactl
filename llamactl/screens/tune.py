@@ -15,7 +15,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Collapsible, DataTable, Input, Label, Select, Static
 from textual.validation import Integer, Number
 
-from .. import actions, hardware, schema, tuner
+from .. import actions, hardware, schema, stack, tuner
 from ..actions import ActionError, TuneOutcome
 from ..gateway import LOADED, LOADING, SLEEPING, GatewayError
 from ..gguf import ModelInfo
@@ -201,10 +201,12 @@ class TuneScreen(ModalScreen[str | None]):
     """
 
     def __init__(self, model: str, info: ModelInfo, intent: Intent,
-                 trials: int = DEFAULT_TRIALS, *, goals: TuningGoals | None = None) -> None:
+                 trials: int = DEFAULT_TRIALS, *, goals: TuningGoals | None = None,
+                 partner: Plan | None = None) -> None:
         super().__init__()
         self.model, self.info, self.intent, self.trials = model, info, intent, trials
         self.goals = goals
+        self.partner = partner          # a co-resident model's plan; its memory is reserved
         self._saved: Preset | None = None
         self.state = SETUP
         self.base: Profile | None = None
@@ -311,7 +313,9 @@ class TuneScreen(ModalScreen[str | None]):
             t.add_column("latency ms" if key == "effective" and self.info.is_decision else label, key=key)
         self.set_interval(ELAPSED_EVERY, self._tick)
         self._buttons()
-        self.base, self.source = actions.tuning_profile(a.cfg, self.info, a.host, self.intent,
+        host = (stack.reserved_host(a.host, self.partner, a.cfg.headroom_pct)
+                if self.partner is not None else a.host)
+        self.base, self.source = actions.tuning_profile(a.cfg, self.info, host, self.intent,
                                                        a.calibration, goals=self.goals)
         for key, value in (("context", self.goals.max_context), ("effective", self.goals.min_effective_tps),
                            ("generation", self.goals.min_gen_tps), ("prompt", self.goals.min_prompt_tps),
@@ -516,9 +520,11 @@ class TuneScreen(ModalScreen[str | None]):
             self._say_pre(Text(f"Pre-flight refused: {refusal}", style="red"))
             return self._buttons()
 
-        def work() -> tuple[Host, Plan, str | None, list[str]]:
-            host = (hardware.refresh(a.host, a.cfg.bin_dir) if a.host.ram_total
-                    else hardware.detect(a.cfg.bin_dir))
+        def work() -> tuple[Host, Host, Plan, str | None, list[str]]:
+            raw = (hardware.refresh(a.host, a.cfg.bin_dir) if a.host.ram_total
+                   else hardware.detect(a.cfg.bin_dir))
+            host = (stack.reserved_host(raw, self.partner, a.cfg.headroom_pct)
+                    if self.partner is not None else raw)
             assert self.base is not None
             plan = tuner.profile_plan(self.intent, self.info, host, self.base, a.calibration)
             refusal = tuner.preflight(plan, host)
@@ -529,19 +535,20 @@ class TuneScreen(ModalScreen[str | None]):
                               if m.state in (LOADED, LOADING, SLEEPING)]
                 except GatewayError:
                     loaded = []
-            return host, plan, refusal, loaded
+            return raw, host, plan, refusal, loaded
 
         a.run_bg(work, label="Checking free memory", group="tune-pre", done=self._preflight_done)
 
-    def _preflight_done(self, result: tuple[Host, Plan, str | None, list[str]]) -> None:
+    def _preflight_done(self, result: tuple[Host, Host, Plan, str | None, list[str]]) -> None:
         """Pre-flight finished: start the tune, or show the refusal and the options."""
         if not self.is_attached or self.state != CHECKING:
             return
-        self.host, self.plan, refusal, self.loaded = result
-        self.app.host = self.host
+        self.app.host, self.host, self.plan, refusal, self.loaded = result
         h, plan = self.host, self.plan
-        facts = (f"free VRAM {h.vram_free / GB:.1f} GB, free RAM {h.ram_free / GB:.1f} GB; the "
-                 f"reviewed baseline ({plan.verdict}, {plan.ctx_per_slot} ctx) needs {plan.budget.total() / GB:.1f} GB")
+        held = " (the partner's share already reserved)" if self.partner is not None else ""
+        facts = (f"free VRAM {h.vram_free / GB:.1f} GB, free RAM {h.ram_free / GB:.1f} GB{held}; "
+                 f"the reviewed baseline ({plan.verdict}, {plan.ctx_per_slot} ctx) needs "
+                 f"{plan.budget.total() / GB:.1f} GB")
         if refusal is None:
             self._say_pre(Text(f"Pre-flight ok: {facts}.", style="green"))
             return self.start()

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence, TextIO
 
 from . import (actions, cfgedit, gateway as gateway_mod, hardware, intents, library,
-               metrics as metrics_mod, network, render, report, schema,
+               metrics as metrics_mod, network, render, report, schema, stack,
                support as support_mod, tuner, update as update_mod, usage as usage_mod)
 from .usage import UsageProbe
 from .actions import ActionError
@@ -864,6 +864,132 @@ def cmd_stats(args: argparse.Namespace, sv: Services) -> int:
     return EXIT_OK
 
 
+def _stack_report(args: argparse.Namespace, sv: Services) -> "stack.StackReport":
+    """Evaluate the library for an agent stack.
+
+    Args:
+        args: ``--model``/``--decision``/``--intent``/``--decision-intent`` filters.
+        sv: Services (models, headers, support checks, host, calibration).
+
+    Returns:
+        The recommendation.
+
+    Raises:
+        UsageError: On an unknown intent or an unresolvable forced model.
+    """
+    cfg = sv.cfg
+    aliases = sv.aliases()
+    infos: dict[str, ModelInfo] = {}
+    checks: dict[str, support_mod.ArchSupport] = {}
+    for path in sorted(sv.models(), key=lambda p: aliases[p]):
+        try:
+            info = sv.info(path)
+        except GGUFError:
+            continue
+        infos[str(path)] = info
+        checks[str(path)] = _support_check(sv, info)
+    if _maybe_refresh(sv, checks.values()):
+        for path, info in infos.items():
+            if checks[path].status not in (support_mod.Support.OK, support_mod.Support.UNKNOWN):
+                checks[path] = _support_check(sv, info)
+    try:
+        return stack.recommend(infos, cfg, sv.host(), sv.calibration, checks,
+                               llm_intent=args.intent,
+                               decision_intent=args.decision_intent,
+                               llm=str(sv.resolve(args.model)) if args.model else None,
+                               decision=(str(sv.resolve(args.decision)) if args.decision
+                                         else None))
+    except LookupError as e:
+        raise UsageError(str(e)) from None
+
+
+def _stack_goals(cfg: Config, member: "stack.StackMember",
+                 benchmark: str | None) -> TuningGoals:
+    """A stack member's tuning goals, with ``--benchmark`` applied."""
+    goals = actions.tuning_goals(cfg, member.model, member.intent.key)
+    return replace(goals, benchmark=benchmark) if benchmark else goals
+
+
+def cmd_stack(args: argparse.Namespace, sv: Services) -> int:
+    """``llamactl stack``: recommend an LLM + System One pair; ``--run``/``--yes`` tune it."""
+    cfg = sv.cfg
+    if args.run or args.yes:
+        sv.fresh_host()
+    rep = _stack_report(args, sv)
+    data = report.stack_data(cfg, rep, sv.host())
+    if not (args.run or args.yes):
+        sv.emit(args.json, data, render.render_stack)
+        if rep.choice is not None and not args.json:
+            sv.note("use --run to benchmark both members, --yes to tune and save the stack")
+        return EXIT_OK if rep.choice is not None else EXIT_FAILURE
+    if rep.choice is None:
+        sv.emit(args.json, data, render.render_stack)
+        return EXIT_FAILURE
+    sv.require_binary()
+    choice = rep.choice
+    host, aliases = sv.host(), sv.aliases()
+    results: dict[str, tuner.TuneResult] = {}
+    saved = False
+    for member in choice.members():
+        which = "llm" if member is choice.llm else "decision"
+        mhost = stack.member_host(host, choice, which, cfg.headroom_pct)
+        alias = aliases.get(Path(member.model), Path(member.model).stem)
+        goals = _stack_goals(cfg, member, args.benchmark)
+        base, source = actions.tuning_profile(cfg, member.info, mhost, member.intent,
+                                              sv.calibration, goals=goals)
+        if base.ctx_size <= 0 or base.parallel <= 0:
+            raise CliError(f"cannot tune {alias}: the plan has no explicit context/slots")
+        policy = TuningPolicy(batches=member.info.is_decision)
+        if refusal := actions.tune_refusal(cfg, member.model, member.intent.key,
+                                           base=base, policy=policy):
+            raise CliError(f"cannot tune {alias}: {refusal}")
+        partner = "its partner's memory is reserved" if choice.decision else \
+                  "no partner reserved"
+        sv.note(f"tuning {alias} for {member.intent.key} ({source}; {partner}): up to "
+                f"{args.trials} trials, each launches llama-server (Ctrl-C cancels)")
+        try:
+            outcome = actions.run_tune(cfg, member.info, mhost, member.intent, sv.runner(),
+                                       sv.calibration, sv.gateway, trials=args.trials,
+                                       force=args.force,
+                                       progress=lambda e: sv.note(report.event_line(e)),
+                                       goals=goals, save=False, base=base, policy=policy)
+        except ActionError as e:
+            raise CliError(f"cannot tune {alias}: {e}; --force tries anyway") from None
+        actions.record_tune(outcome.result, sv.calibration)
+        results[which] = outcome.result
+        if not outcome.result.ok or outcome.result.cancelled:
+            break
+    ok = len(results) == len(choice.members()) and all(
+        r.ok and not r.cancelled for r in results.values())
+    if ok and (args.yes or (not args.json and sv.tty() and sv.confirm(
+            "Save both presets as the stack and activate them?"))):
+        for member in choice.members():
+            which = "llm" if member is choice.llm else "decision"
+            actions.apply_tune(cfg, member.info, results[which], sv.calibration,
+                               goals=_stack_goals(cfg, member, args.benchmark), record=False)
+        actions.apply_stack(cfg, choice)
+        saved = True
+        if sv.gateway.running:
+            try:
+                sv.gateway.reload()
+            except GatewayError as e:
+                sv.note(f"Saved, but gateway reload failed: {e}")
+    for member in choice.members():
+        which = "llm" if member is choice.llm else "decision"
+        if which in results:
+            data["choice"][which]["tune"] = report.tune_data(
+                data["choice"][which]["alias"], results[which], False, 1.0)
+    data.update(saved=saved, ok=ok)
+    sv.emit(args.json, data, render.render_stack)
+    if saved:
+        names = cfg.stack.served_names(cfg) if cfg.stack else ()
+        sv.note(f"stack saved: {' + '.join(names)}; the gateway keeps "
+                f"{cfg.gateway.models_max} models loaded")
+    elif ok and not args.json:
+        sv.note("Stack not saved; run again with --yes to accept in noninteractive runs.")
+    return EXIT_OK if ok else EXIT_FAILURE
+
+
 def _usage_estimator(sv: Services) -> Callable[[str], tuple[int | None, str]]:
     """`usage.estimator` bound to the service's config, host, calibration and GGUF cache."""
     def info_for(path: str) -> ModelInfo | None:
@@ -1197,6 +1323,26 @@ def build_parser() -> argparse.ArgumentParser:
                     help="days of history to include (0 = all; default 7)")
     sp.add_argument("--by", choices=("user", "model", "day", "endpoint"), default="user",
                     help="group rows by (default: user)")
+    sp = add("stack", cmd_stack, "pick an LLM and a System One model that stay loaded "
+             "together; --run/--yes tune both", json_out=True)
+    sp.add_argument("--model", metavar="MODEL",
+                    help="force this model as the LLM (alias, stem or substring)")
+    sp.add_argument("--decision", metavar="MODEL",
+                    help="force this model as the System One model")
+    sp.add_argument("--intent", metavar="INTENT", default=stack.LLM_INTENT,
+                    help=f"intent the LLM is tuned for (default: {stack.LLM_INTENT})")
+    sp.add_argument("--decision-intent", choices=stack.DECISION_INTENTS, default=None,
+                    metavar="INTENT", help="force the System One intent "
+                    "(default: recommended from the hardware)")
+    sp.add_argument("--trials", type=_positive, default=32, metavar="N",
+                    help="most launches per member (default 32)")
+    sp.add_argument("--benchmark", choices=("quick", "normal", "full"),
+                    help="benchmark workload level")
+    sp.add_argument("--run", action="store_true",
+                    help="benchmark both members without saving")
+    sp.add_argument("--force", action="store_true", help="skip the free-memory check")
+    sp.add_argument("-y", "--yes", action="store_true",
+                    help="tune and save the stack without asking")
     sp = add("load", cmd_load, "load a model in the gateway")
     sp.add_argument("name", metavar="NAME", help="model id as `llamactl ps` lists it")
     sp.add_argument("--no-wait", action="store_true", help="do not wait until it is loaded")
@@ -1222,6 +1368,7 @@ def is_read_only(args: argparse.Namespace) -> bool:
     """True for invocations that must not write any state file."""
     return args.command in ("hw", "ls", "ps", "logs", "stats") or (
         args.command == "plan" and not args.save) or (
+        args.command == "stack" and not (args.run or args.yes)) or (
         args.command == "config" and not args.pairs and not args.new_api_key)
 
 

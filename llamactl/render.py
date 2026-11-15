@@ -454,6 +454,54 @@ def render_stats(d: dict, style: Style) -> str:
     return "\n".join(lines)
 
 
+def render_stack(d: dict, style: Style) -> str:
+    """Text for ``llamactl stack``: the recommended pair and the current stack.
+
+    Args:
+        d: Result of `report.stack_data`.
+        style: Colour settings.
+
+    Returns:
+        A member table plus the combined footprint, or the reason no pair was found.
+    """
+    lines = [heading("Agent stack", style)
+             + "  (an LLM plus a System One decision model kept loaded together)"]
+    c = d["choice"]
+    if c is not None:
+        def row(m: dict) -> list:
+            """One member row."""
+            have = {"tuned": "tuned", "estimated": "estimated",
+                    "edited": "edited"}.get(m["existing_preset"] or "", "new")
+            return [m["role"].upper(), m["alias"], m["served"].split("@")[-1],
+                    (m["verdict_label"], _VERDICT_COLOUR.get(m["verdict_label"], "")),
+                    ctx_str(m["ctx_per_slot"]), m["cache"], gb(m["needs"]), have]
+        rows = [row(c["llm"])] + ([row(c["decision"])] if c["decision"] else [])
+        lines.append(table(["ROLE", "MODEL", "PRESET", "VERDICT", "CTX", "KV", "NEEDS", "HAVE"],
+                           rows, style, indent="  ", right=(6,)))
+        mem = d["memory"]
+        where = (f"{gb(mem['vram_usable'])} usable VRAM (+ {gb(mem['ram_free'])} RAM free)"
+                 if mem["devices"] else f"{gb(mem['ram_free'])} free RAM")
+        lines.append(f"  together {gb(c['combined'])} against {where}")
+        for m in (c["llm"], c["decision"] or {}):
+            for w in m.get("warnings", ()):
+                lines.append(f"  {m['alias']}: {w}")
+    if d["notes"]:
+        lines += [f"  {n}" for n in d["notes"]]
+    cur = d["current"]
+    if cur:
+        pair = cur["llm"] + (f" + {cur['decision']}" if cur["decision"] else "")
+        lines.append(f"  current stack: {pair} (models_max {cur['models_max']})")
+    alts = d["alternatives"]
+    if alts:
+        lines.append(heading("Alternatives", style))
+        for a in alts:
+            dec = a["decision"]
+            lines.append(f"  {a['llm']['served']}"
+                         + (f" + {dec['served']}" if dec else " (no decision model)")
+                         + f"  {gb(a['combined'])}")
+    return "\n".join(lines)
+
+
 def render_config(d: dict, style: Style) -> str:
     """Text for ``llamactl config``: the settings, where clients connect, and any warning.
 

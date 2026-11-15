@@ -258,3 +258,21 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Focused sniffer/identity/store/rollup checks plus an end-to-end supervisor test
 - [ ] Owner: real Open-WebUI traffic with ENABLE_FORWARD_USER_INFO_HEADERS, streaming
   clients without include_usage, and `stats` output review
+
+## Phase 29 - Agent stack (SPEC 21)
+
+- [x] `Device.reserved`: a partner's estimated footprint shrinks `vram_free`,
+  `gpu_limit` or free RAM without changing the hardware calibration identity
+- [x] `stack.py`: pair evaluation with symmetric reservation, verdict/context/size
+  ranking, forced members, LLM-only fallback and the hardware-based
+  `decision` vs `decision-context` recommendation
+- [x] `llamactl stack [--model] [--decision] [--intent] [--decision-intent]
+  [--trials] [--benchmark] [--run|--yes|--force]`: read-only recommendation; tune
+  both members on reserved hosts, then save presets, activate, store `stack` and
+  raise `gateway.models_max`
+- [x] TUI: Home gateway card stack line and `a` stack screen (recommendation,
+  per-member tune chain, save-estimates); the tune screen accepts a partner plan
+  and reserves its memory through setup, preflight and search
+- [x] Focused reservation/ranking/recommendation/apply checks
+- [ ] Owner: a real pair tune on this host, gateway residency check (`models_max`,
+  both loaded), and the Home `a` flow end to end

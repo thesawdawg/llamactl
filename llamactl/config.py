@@ -333,6 +333,59 @@ class GatewaySettings:
 
 
 @dataclass
+class StackSelection:
+    """The agent stack: a generative LLM and a System One model served together.
+
+    Attributes:
+        llm: Generative model path.
+        llm_intent: Its preset name (the intent it was tuned for).
+        decision: System One model path; "" for an LLM-only stack.
+        decision_intent: Its preset name (``decision`` or ``decision-context``).
+    """
+
+    llm: str = ""
+    llm_intent: str = "agent"
+    decision: str = ""
+    decision_intent: str = "decision"
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "StackSelection | None":
+        """Build a selection from JSON, or None for a missing/malformed entry.
+
+        Args:
+            data: Raw ``stack`` object from the config file.
+
+        Returns:
+            The selection; None unless it names an LLM.
+        """
+        if not isinstance(data, dict) or not isinstance(data.get("llm"), str) \
+                or not data["llm"]:
+            return None
+        return cls(data["llm"], str(data.get("llm_intent", "agent")),
+                   str(data.get("decision", "") or ""),
+                   str(data.get("decision_intent", "decision")))
+
+    def members(self, cfg: "Config") -> tuple[tuple[str, str], ...]:
+        """(model path, preset name) pairs of the stack."""
+        out = [(self.llm, self.llm_intent)]
+        if self.decision:
+            out.append((self.decision, self.decision_intent))
+        return tuple(out)
+
+    def served_names(self, cfg: "Config") -> tuple[str, ...]:
+        """Router names clients call (``alias@preset``), for each stack member."""
+        names = []
+        for path, preset in self.members(cfg):
+            ent = cfg.models.get(path)
+            names.append(f"{ent.alias}{PRESET_SEP}{preset}" if ent else preset)
+        return tuple(names)
+
+    def to_dict(self) -> dict:
+        """Serialise to a JSON-able dict."""
+        return asdict(self)
+
+
+@dataclass
 class Config:
     """Global settings, the default profile and per-model entries keyed by model path."""
 
@@ -346,6 +399,7 @@ class Config:
     headroom_pct: int = 10
     onboarded: bool = False
     wsl_windows_ram: int | None = None       # bytes; None = not asked, 0 = skipped
+    stack: StackSelection | None = None      # the agent stack, when one was set up
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Config":
@@ -374,6 +428,7 @@ class Config:
             onboarded=_parse_bool(raw.get("onboarded"), False),
             wsl_windows_ram=(int(raw["wsl_windows_ram"])
                              if isinstance(raw.get("wsl_windows_ram"), int) else None),
+            stack=StackSelection.from_dict(raw.get("stack")),
         )
         if isinstance(version, int) and version >= 3:
             for path, data in (raw.get("models") or {}).items():
@@ -415,7 +470,7 @@ class Config:
             "gateway": self.gateway.to_dict(),
             "onboarded": self.onboarded,
             "wsl_windows_ram": self.wsl_windows_ram,
-        }
+        } | ({"stack": self.stack.to_dict()} if self.stack else {})
 
     @staticmethod
     def _backup_v2() -> None:

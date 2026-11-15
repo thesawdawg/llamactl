@@ -244,6 +244,7 @@ stem. Commands that print data accept `--json`. Exit codes: 0 success, 1 runtime
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change the gateway and planning settings |
 | `llamactl ps` | gateway models and standalone servers with state, CPU, RAM and VRAM |
 | `llamactl stats [--since DAYS] [--by user\|model\|day\|endpoint]` | request usage the gateway recorded (tokens per user, model, day or endpoint) |
+| `llamactl stack [--model M] [--decision M] [--intent I] [--decision-intent I] [--trials N] [--benchmark L] [--run \| --yes]` | pick an LLM and a System One model that stay loaded together; tune both |
 | `llamactl load NAME` / `llamactl unload NAME` | load / unload a model in the gateway |
 | `llamactl stop [NAME \| --all]` | stop standalone servers (never the gateway) |
 | `llamactl logs NAME [-f] [-n LINES]` | print or follow a log; `NAME` is `gateway` or a server |
@@ -361,6 +362,30 @@ Leave out the `Authorization` header when no key is set. For an `embed` preset, 
 
 A standalone server (`serve --standalone`) has its own URL, shown by `llamactl ps`, and
 serves one model.
+
+## Agent stack
+
+The agent stack pairs a generative LLM with a System One (decision) model so both stay
+loaded at once: the LLM generates, the small decision model answers typed routing and
+classification questions through `/v1/systemone`. `llamactl stack` evaluates every
+compatible pair — each member is planned with the other's memory already reserved — and
+recommends the strongest combination your hardware can keep resident, with alternatives.
+
+```bash
+llamactl stack                    # the recommendation; changes nothing
+llamactl stack --yes              # tune both members and save the stack
+llamactl stack --model qwen3-8b --intent agent --decision clef --run
+```
+
+`--run` benchmarks without saving; `--yes` tunes and saves: each member is measured on
+the machine minus its partner's share, so the accepted profiles fit side by side.
+Saving activates both presets, stores the pair under `stack` in the config and raises
+`gateway.models_max` so the router keeps both resident. `--intent` chooses what the LLM
+is tuned for (default `agent`); the System One side is `decision` or the larger-state
+`decision-context`, recommended from the hardware unless `--decision-intent` forces it.
+In the TUI, Home's gateway card shows the stack and `a` opens the same recommendation —
+"Tune & save" walks one tune screen per member, "Save estimates" stores the plans
+without benchmarking. With no decision model in the library the stack is LLM-only.
 
 ## Request usage
 

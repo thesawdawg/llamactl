@@ -17,7 +17,7 @@ from typing import Callable
 from . import intents, network, planner, tuner
 from .calibration import Calibration
 from .command import effective_profile, extra_args_items, extra_setting_overrides
-from .config import ESTIMATED, PRESET_SEP, Config, Preset, Profile
+from .config import ESTIMATED, PRESET_SEP, Config, Preset, Profile, StackSelection
 from .gateway import (LOADED, LOADING, SLEEPING, Gateway, GatewayError, GatewayModel,
                       GatewayState, log_reason)
 from .gguf import ModelInfo
@@ -167,6 +167,38 @@ def save_preset(cfg: Config, model: str, preset: Preset, *, activate: bool = Fal
         else:
             cfg.models[model] = previous
         raise
+
+
+def apply_stack(cfg: Config, choice: "stack.StackChoice") -> StackSelection:
+    """Record the chosen pair as the stack: activate its presets and keep both loaded.
+
+    Each member's preset must already exist (a stored plan or an accepted tune). Both are
+    made active so the router serves them as ``alias`` as well as ``alias@preset``, and
+    ``gateway.models_max`` is raised to the member count so both can stay resident.
+
+    Args:
+        cfg: Config to update and save.
+        choice: The recommended pair.
+
+    Returns:
+        The stored `StackSelection`.
+
+    Raises:
+        ActionError: When a member has no preset of its intent to activate.
+        OSError: When the config cannot be written.
+    """
+    missing = [m.intent.key for m in choice.members() if cfg.preset(m.model, m.intent.key) is None]
+    if missing:
+        raise ActionError(f"no preset to activate for: {', '.join(missing)}")
+    for m in choice.members():
+        cfg.models[m.model].active = m.intent.key
+    decision = choice.decision
+    cfg.stack = StackSelection(choice.llm.model, choice.llm.intent.key,
+                               decision.model if decision else "",
+                               decision.intent.key if decision else "")
+    cfg.gateway.models_max = max(cfg.gateway.models_max, len(choice.members()))
+    cfg.save()
+    return cfg.stack
 
 
 @dataclass(frozen=True)

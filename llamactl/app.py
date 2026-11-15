@@ -29,7 +29,7 @@ from textual.widgets import ContentSwitcher, Footer, Header, Label, ListItem, Li
 from textual.worker import Worker, get_current_worker
 
 from . import (actions, hardware, library, metrics as metrics_mod, network, onboarding,
-               planner, tuner, usage as usage_mod)
+               planner, stack, tuner, usage as usage_mod)
 from .actions import ActionError
 from .calibration import Calibration
 from .config import Config
@@ -1073,13 +1073,17 @@ class LlamaCtl(App):
 
     # ------------------------------------------------------------------ screens and suggestions
 
-    def open_tune(self, path: str, intent_key: str, *, goals: TuningGoals | None = None) -> None:
+    def open_tune(self, path: str, intent_key: str, *, goals: TuningGoals | None = None,
+                  partner: "Plan | None" = None,
+                  done: "Callable[[str | None], None] | None" = None) -> None:
         """Open the tune screen for a model and an intent.
 
         Args:
             path: Model path.
             intent_key: Intent to tune for.
             goals: Unsaved preset goals to use for this candidate search.
+            partner: A co-resident model's plan whose memory stays reserved.
+            done: Dismiss callback ("saved", "kept" or None).
         """
         if self._deleting_models:
             self.say("Model deletion is in progress; wait for it to finish.")
@@ -1101,7 +1105,63 @@ class LlamaCtl(App):
             intent = actions.choose_intent(intent_key, self.cfg.default_intent, info)
         except LookupError as e:
             return self.fail(str(e))
-        self.push_screen(TuneScreen(path, info, intent, goals=goals))
+        self.push_screen(TuneScreen(path, info, intent, goals=goals, partner=partner), done)
+
+    def open_stack(self) -> None:
+        """Recommend an LLM + System One pair, then optionally tune and save it."""
+        if self._deleting_models:
+            self.say("Model deletion is in progress; wait for it to finish.")
+            return
+        if not self.host.ram_total:
+            return self.say("Still detecting hardware; try again in a moment.")
+        if not binary_found(self.cfg):
+            return self.fail(f"llama-server not found in {self.cfg.bin_dir}; set the llama.cpp "
+                             "folder in Settings")
+        from .screens.stack import StackScreen
+
+        self.push_screen(StackScreen(), self._stack_done)
+
+    def _stack_done(self, result: tuple | None) -> None:
+        """The stack screen closed: store the estimates or start the tune chain.
+
+        Args:
+            result: ``("tune", choice)``, ``("saved", choice)`` or None.
+        """
+        if not result:
+            return
+        what, choice = result
+        if what == "saved":
+            self._stack_saved(choice)
+            return
+        self._stack_member(choice, 0)
+
+    def _stack_member(self, choice: "stack.StackChoice", index: int) -> None:
+        """Tune one member with the other's memory reserved, then continue the chain."""
+        member = choice.members()[index]
+        partner = choice.decision if member is choice.llm else choice.llm
+        self.open_tune(member.model, member.intent.key,
+                       partner=partner.plan if partner is not None else None,
+                       done=lambda res: self._stack_tuned(res, choice, index))
+
+    def _stack_tuned(self, result: str | None, choice: "stack.StackChoice", index: int) -> None:
+        """A member tune closed: continue, or apply the stack when every member saved."""
+        if result != "saved":
+            return self.say("Stack setup stopped; saved presets stay usable on their own.")
+        if index + 1 < len(choice.members()):
+            return self._stack_member(choice, index + 1)
+        self._stack_saved(choice)
+
+    def _stack_saved(self, choice: "stack.StackChoice") -> None:
+        """Apply the chosen stack, refresh presets and say what clients call."""
+        try:
+            sel = actions.apply_stack(self.cfg, choice)
+        except (ActionError, OSError) as e:
+            return self.fail(f"cannot save the stack: {e}")
+        self.presets_changed(*(m.model for m in choice.members()), save=False)
+        self.config_changed()
+        names = " + ".join(sel.served_names(self.cfg))
+        self.say(f"Stack saved: {names}; the gateway keeps "
+                 f"{self.cfg.gateway.models_max} models loaded.")
 
     def offer_new_model(self, path: Path) -> None:
         """A model file just arrived (a download): ask what it is for, store the preset, then offer next steps.

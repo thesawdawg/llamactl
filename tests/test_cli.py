@@ -354,7 +354,7 @@ def test_hw_json_is_one_document(world, capsys) -> None:
     d = json.loads(r.out)                                # whole stdout parses: nothing else there
     assert r.code == 0 and r.err == ""
     assert d["devices"][0] == {"id": "CUDA0", "backend": "cuda", "name": "GPU",
-                               "total": int(16e9), "free": int(16e9)}
+                               "total": int(16e9), "free": int(16e9), "reserved": 0}
     assert d["ram"]["total"] == int(24e9) and d["unified"] is False
     assert d["cpu"] == {"name": "Test CPU", "threads": 16, "cores": 8}
     assert d["calibration"]["cuda"]["factor"] == 1.0

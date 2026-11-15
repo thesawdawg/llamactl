@@ -259,7 +259,8 @@ def gpu_limit(host: Host, headroom_pct: float = 10) -> int:
     Returns:
         Usable bytes; 0 without a GPU.
     """
-    usable = sum(device_usable(g.total, headroom_pct) for g in host.gpus)
+    usable = sum(max(0, device_usable(g.total, headroom_pct) - g.reserved)
+                 for g in host.gpus)
     if host.unified and host.ram_total:
         usable = min(usable, device_usable(host.ram_total, headroom_pct))
     return usable

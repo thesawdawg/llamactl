@@ -45,6 +45,8 @@ class Device:
         name: Human readable device name.
         total: Total device memory in bytes.
         free: Free device memory in bytes.
+        reserved: Bytes another model is planned to keep resident; planning and
+            tuning subtract it so a second model is sized for co-residency.
     """
 
     id: str
@@ -52,9 +54,10 @@ class Device:
     name: str
     total: int
     free: int
+    reserved: int = 0
 
     @classmethod
-    def of(cls, id: str, name: str, total: int, free: int) -> "Device":
+    def of(cls, id: str, name: str, total: int, free: int, reserved: int = 0) -> "Device":
         """Build a device, deriving the backend from the id.
 
         Args:
@@ -62,11 +65,12 @@ class Device:
             name: Device name.
             total: Total memory in bytes.
             free: Free memory in bytes.
+            reserved: Bytes held for a co-resident model.
 
         Returns:
             The device.
         """
-        return cls(id, backend_of(id), name, total, free)
+        return cls(id, backend_of(id), name, total, free, reserved)
 
 
 @dataclass
@@ -116,8 +120,8 @@ class Host:
 
     @property
     def vram_free(self) -> int:
-        """Free memory over all devices."""
-        return sum(g.free for g in self.gpus)
+        """Free memory over all devices, minus bytes reserved for co-resident models."""
+        return sum(max(0, g.free - g.reserved) for g in self.gpus)
 
     def summary(self) -> str:
         """One-line description for the UI."""

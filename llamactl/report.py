@@ -10,10 +10,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import actions, hardware, hf, metrics, network, planner
+from . import actions, hardware, hf, metrics, network, planner, stack
 from .calibration import Calibration
 from .command import build_command, command_string
-from .config import Config, ModelEntry
+from .config import PRESET_SEP, Config, ModelEntry
 from .fmt import params_str
 from .gateway import GatewayModel, GatewayStatus
 from .gguf import ModelInfo
@@ -380,3 +380,50 @@ def stats_data(records: list[metrics.RequestRecord], by: str = "user", days: int
         `metrics.aggregate`.
     """
     return {"by": by, "days": days, **metrics.aggregate(records, by)}
+
+
+def stack_data(cfg: Config, rep: "stack.StackReport", host: Host) -> dict:
+    """Everything ``llamactl stack`` prints: the recommendation and the current stack.
+
+    Args:
+        cfg: Config (aliases, existing presets, the stored stack).
+        rep: What `stack.recommend` evaluated.
+        host: Host snapshot the plans were made for.
+
+    Returns:
+        ``choice`` (member rows with verdicts, contexts, needs and existing preset
+        sources, plus the combined footprint), runner-up ``alternatives``, ``notes``,
+        the ``current`` stored stack and the ``memory`` it was compared against.
+    """
+    def member(m: "stack.StackMember", role: str) -> dict:
+        ent = cfg.models.get(m.model)
+        alias = ent.alias if ent and ent.alias else Path(m.model).stem
+        p, existing = m.plan, cfg.preset(m.model, m.intent.key)
+        ctk, ctv = p.profile.cache_type_k, p.profile.cache_type_v
+        return {"role": role, "model": m.model, "alias": alias,
+                "served": f"{alias}{PRESET_SEP}{m.intent.key}",
+                "intent": m.intent.key, "verdict": p.verdict,
+                "verdict_label": planner.verdict_label(p.verdict, p.profile, m.info, p.support),
+                "ctx_per_slot": p.ctx_per_slot, "slots": p.profile.parallel,
+                "cache": ctk if ctk == ctv else f"{ctk}/{ctv}",
+                "needs": p.budget.total(), "size": m.info.size,
+                "warnings": list(p.warnings),
+                "existing_preset": existing.source if existing else None}
+
+    def choice_data(c: "stack.StackChoice") -> dict:
+        return {"llm": member(c.llm, "llm"),
+                "decision": member(c.decision, "decision") if c.decision else None,
+                "combined": c.combined, "note": c.note}
+
+    current = None
+    if cfg.stack is not None:
+        names = cfg.stack.served_names(cfg)
+        current = {"llm": names[0], "decision": names[1] if len(names) > 1 else None,
+                   "models_max": cfg.gateway.models_max}
+    return {"choice": choice_data(rep.choice) if rep.choice else None,
+            "alternatives": [choice_data(c) for c in rep.considered[1:4]],
+            "notes": list(rep.notes), "current": current,
+            "memory": {"vram_total": host.vram_total, "vram_free": host.vram_free,
+                       "vram_usable": planner.gpu_limit(host, cfg.headroom_pct),
+                       "ram_free": host.ram_free, "devices": len(host.gpus),
+                       "unified": host.unified, "headroom_pct": cfg.headroom_pct}}
