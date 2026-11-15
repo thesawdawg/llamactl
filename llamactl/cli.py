@@ -687,7 +687,8 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
                 sv.cfg, info, planning_host, intent, base, goals, sv.calibration, sv.gateway,
                 sent=lambda msgs: sv.note(
                     f"asking the guide {sv.cfg.guide.model} (sent: model metadata, hardware, "
-                    "reviewed settings, goals and the model's past tuning trials)"),
+                    "reviewed settings, goals and the model's past tuning trials; the first "
+                    "reply can take minutes while the router loads the model)"),
                 on_message=lambda m: sv.note(f"  {advisor.message_line(m)[:500]}"))
         except ActionError as e:
             sv.note(f"tuning guide skipped: {e}")

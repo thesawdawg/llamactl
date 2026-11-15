@@ -347,10 +347,11 @@ An optional LLM consulted once per tune, before the measured search starts. `gui
 names a gateway-served model (`alias` or `alias@preset`); set it with `llamactl config
 guide.model=NAME` or the Settings view. When set, `llamactl tune` asks it for starting
 settings unless `--no-guide` is passed (`--guide` errors when nothing is configured), and the
-tune screen shows an **Ask tuning guide** button that opens a panel inside the setup view:
-what was sent (the full context), the live transcript of replies and lookups, then the
-proposal with Apply/Discard. The guide is advisory only — every accepted change lands in
-the draft the user reviews before any trial launches.
+tune screen shows an **Ask tuning guide** button that opens a panel docked above the
+setup view's buttons: a spinner and a phase line counting elapsed seconds while the call
+is in flight (with a Stop button), what was sent (the full context), the live transcript
+of replies and lookups, then the proposal with Apply/Discard. The guide is advisory only —
+every accepted change lands in the draft the user reviews before any trial launches.
 
 ```python
 def advise(messages, call, tools) -> GuideOutcome    # multi-round loop, injected callables

@@ -13,7 +13,8 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, Collapsible, DataTable, Input, Label, Select, Static
+from textual.widgets import (Button, Checkbox, Collapsible, DataTable, Input, Label,
+                             LoadingIndicator, Select, Static)
 from textual.validation import Integer, Number
 
 from .. import actions, advisor, cfgedit, hardware, schema, stack, tuner
@@ -202,6 +203,8 @@ class TuneScreen(ModalScreen[str | None]):
     TuneScreen #t_guide { display: none; height: auto; max-height: 24; margin: 1 0;
         padding: 0 1; border: round $primary; }
     TuneScreen #t_guide_title { text-style: bold; }
+    TuneScreen #t_guide_busy { display: none; height: 1; }
+    TuneScreen #t_guide_status { height: auto; color: $text-muted; }
     TuneScreen #t_guide_scroll { height: auto; max-height: 14; }
     TuneScreen #t_guide_buttons { margin-top: 1; }
     """
@@ -231,6 +234,11 @@ class TuneScreen(ModalScreen[str | None]):
         self._hard_refusal = ""              # a refusal "Tune anyway" cannot skip
         self._guide_log: list[str] = []      # transcript lines shown in the guide panel
         self._guide_proposal: advisor.GuideProposal | None = None
+        self._guide_gen = 0                  # bumped per ask/stop; stale workers check it
+        self._guide_busy = False             # a guide call is in flight
+        self._guide_t0 = 0.0                 # when the in-flight call started
+        self._guide_phase = ""               # what the panel's status line is counting
+        self._guide_worker = None            # the in-flight ask worker, for Stop
 
     def compose(self) -> ComposeResult:
         """Title, pre-flight text, trial table, progress, summary and buttons."""
@@ -281,15 +289,6 @@ class TuneScreen(ModalScreen[str | None]):
                                  "Benchmarks use fixed seed 42 / temperature 0; test servers use "
                                  "loopback, a temporary port, no API key and no idle sleep. "
                                  "Sampling defaults remain in the saved candidate.", markup=False)
-                with Vertical(id="t_guide"):
-                    yield Label("", id="t_guide_title")
-                    with Collapsible(title="What the guide was sent", collapsed=True):
-                        yield Static("", id="t_guide_sent", markup=False)
-                    with VerticalScroll(id="t_guide_scroll"):
-                        yield Static("", id="t_guide_log", markup=False)
-                    with ButtonBar(id="t_guide_buttons"):
-                        yield Button("Apply proposal", id="g_apply", variant="success")
-                        yield Button("Discard", id="g_discard")
                 with Collapsible(title="Speed metrics and benchmark coverage", collapsed=True):
                     yield Static(DECISION_HELP if self.info.is_decision else SPEED_HELP + "\n" + BENCHMARK_HELP, markup=False)
             yield DataTable(id="t_trials", cursor_type="row")
@@ -298,6 +297,18 @@ class TuneScreen(ModalScreen[str | None]):
                 yield Static("", id="t_summary")
                 yield DataTable(id="t_comparison")
                 yield DataTable(id="t_workloads")
+            with Vertical(id="t_guide"):
+                yield Label("", id="t_guide_title")
+                yield LoadingIndicator(id="t_guide_busy")
+                yield Label("", id="t_guide_status")
+                with Collapsible(title="What the guide was sent", collapsed=True):
+                    yield Static("", id="t_guide_sent", markup=False)
+                with VerticalScroll(id="t_guide_scroll"):
+                    yield Static("", id="t_guide_log", markup=False)
+                with ButtonBar(id="t_guide_buttons"):
+                    yield Button("Stop", id="g_stop", variant="warning")
+                    yield Button("Apply proposal", id="g_apply", variant="success")
+                    yield Button("Discard", id="g_discard")
             with ButtonBar(id="t_buttons", classes="-docked"):
                 yield Button("Confirm settings and start tune", id="start", variant="primary")
                 yield Button("Edit model settings", id="edit")
@@ -508,21 +519,43 @@ class TuneScreen(ModalScreen[str | None]):
         base, intent, info = self.base, self.intent, self.info
         host = (stack.reserved_host(a.host, self.partner, a.cfg.headroom_pct)
                 if self.partner is not None else a.host)
+        self._guide_gen += 1
+        gen = self._guide_gen
         self._guide_log = []
         self._guide_proposal = None
+        self._guide_busy = True
+        self._guide_t0 = time.monotonic()
+        self._guide_phase = "contacting the gateway"
         self.query_one("#guide", Button).disabled = True
-        self.query_one("#t_guide_title").update(f"Tuning guide ({a.cfg.guide.model}) — asking…")
+        self.query_one("#t_guide_title").update(f"Tuning guide ({a.cfg.guide.model})")
         self.query_one("#t_guide_sent").update("")
         self.query_one("#t_guide_log").update("")
-        self.query_one("#t_guide_buttons").display = False
+        self.query_one("#t_guide_status").update(f"{self._guide_phase}  (0 s)")
+        self.query_one("#t_guide_busy").display = True
+        self.query_one("#g_stop").display = True
+        self.query_one("#g_apply").display = False
+        self.query_one("#g_discard").display = False
+        self.query_one("#t_guide_buttons").display = True
         self.query_one("#t_guide").display = True
 
         def sent(msgs: list[dict]) -> None:
             text = "\n\n".join(f"{m['role']}:\n{m['content']}" for m in msgs)
-            a.call_from_thread(lambda: self.query_one("#t_guide_sent", Static).update(text))
+
+            def fill() -> None:
+                self.query_one("#t_guide_sent", Static).update(text)
+                if self._guide_busy and gen == self._guide_gen:
+                    self._guide_phase = "waiting for the guide's first reply"
+
+            a.call_from_thread(fill)
 
         def on_message(msg: dict) -> None:
-            a.call_from_thread(self._guide_append, advisor.message_line(msg))
+            def append() -> None:
+                if gen != self._guide_gen:
+                    return
+                self._guide_phase = "the guide is working"
+                self._guide_append(advisor.message_line(msg))
+
+            a.call_from_thread(append)
 
         def work() -> advisor.GuideProposal | None:
             return actions.advisor_suggestion(a.cfg, info, host, intent, base, goals_now,
@@ -530,12 +563,19 @@ class TuneScreen(ModalScreen[str | None]):
                                               sent=sent, on_message=on_message)
 
         def done(proposal: advisor.GuideProposal | None) -> None:
-            if not self.is_attached:
+            if not self.is_attached or gen != self._guide_gen:
                 return
+            self._guide_busy = False
+            self._guide_worker = None
             self.query_one("#guide", Button).disabled = False
+            self.query_one("#t_guide_busy").display = False
+            self.query_one("#g_stop").display = False
             title = self.query_one("#t_guide_title", Label)
+            status = self.query_one("#t_guide_status", Label)
             if proposal is None or not proposal.changes:
                 title.update(f"Tuning guide ({a.cfg.guide.model}) — no changes proposed")
+                status.update("")
+                self.query_one("#t_guide_buttons").display = False
                 if proposal is not None:
                     if proposal.notes:
                         self._guide_append(f"guide notes: {proposal.notes}")
@@ -546,10 +586,13 @@ class TuneScreen(ModalScreen[str | None]):
             for line in advisor.proposal_lines(proposal, base, goals_now):
                 self._guide_append(line)
             title.update(f"Tuning guide ({a.cfg.guide.model}) — proposal ready")
-            self.query_one("#t_guide_buttons").display = True
+            status.update("review the proposal below")
+            self.query_one("#g_apply").display = True
+            self.query_one("#g_discard").display = True
 
-        a.run_bg(work, label=f"Asking {a.cfg.guide.model}", group="tune-guide",
-                 exclusive=True, done=done, failed=self._guide_failed)
+        self._guide_worker = a.run_bg(
+            work, label=f"Asking {a.cfg.guide.model}", group="tune-guide",
+            exclusive=True, done=done, failed=lambda e: self._guide_failed(e, gen))
 
     def _guide_append(self, line: str) -> None:
         """Append one transcript line to the guide panel and keep the end visible.
@@ -565,19 +608,45 @@ class TuneScreen(ModalScreen[str | None]):
         self.query_one("#t_guide_log", Static).update("\n\n".join(self._guide_log))
         self.query_one("#t_guide_scroll", VerticalScroll).scroll_end(animate=False)
 
-    def _guide_failed(self, error: Exception) -> None:
+    def _guide_failed(self, error: Exception, gen: int) -> None:
         """Report a dead gateway/guide inside the panel and re-arm the button.
 
         Args:
             error: The worker's exception (usually `ActionError`).
+            gen: The ask generation that failed; stale workers are ignored.
 
         Returns:
             None.
         """
-        if not self.is_attached:
+        if not self.is_attached or gen != self._guide_gen:
             return
+        self._guide_busy = False
+        self._guide_worker = None
         self.query_one("#guide", Button).disabled = False
-        self.query_one("#t_guide_title").update(f"Tuning guide — unavailable: {error}")
+        self.query_one("#t_guide_busy").display = False
+        self.query_one("#g_stop").display = False
+        self.query_one("#t_guide_title").update("Tuning guide — unavailable")
+        self.query_one("#t_guide_status").update(str(error))
+
+    @on(Button.Pressed, "#g_stop")
+    def _guide_stop(self) -> None:
+        """Cancel the in-flight guide call; the transcript stays for diagnosis.
+
+        Returns:
+            None.
+        """
+        if not self._guide_busy:
+            return
+        self._guide_gen += 1                      # stale callbacks check this
+        worker, self._guide_worker = self._guide_worker, None
+        if worker is not None:
+            worker.cancel()
+        self._guide_busy = False
+        self.query_one("#guide", Button).disabled = False
+        self.query_one("#t_guide_busy").display = False
+        self.query_one("#g_stop").display = False
+        self.query_one("#t_guide_status").update(
+            f"stopped after {time.monotonic() - self._guide_t0:.0f} s")
 
     @on(Button.Pressed, "#g_apply")
     def _guide_apply(self) -> None:
@@ -832,6 +901,9 @@ class TuneScreen(ModalScreen[str | None]):
 
     def _tick(self) -> None:
         """Refresh the progress line (elapsed time, cancelling note)."""
+        if self._guide_busy:
+            self.query_one("#t_guide_status", Label).update(
+                f"{self._guide_phase}  ({time.monotonic() - self._guide_t0:.0f} s)")
         if self.state != RUNNING:
             return
         what = "cancelling, stopping the server; " if self._cancel.is_set() else ""

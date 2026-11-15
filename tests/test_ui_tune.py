@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from textual.widgets import Button, DataTable, Label, OptionList, Static
 
 from fakes import FakeGateway, FakeRunner, ok, oom, plain, wait_for
+from llamactl import actions, advisor
 from llamactl.config import Config
 from llamactl.gateway import LOADED
 from llamactl.screens.tune import TuneScreen, split_summary, trial_cells
@@ -421,3 +422,72 @@ async def test_tune_setup_edits_and_confirms_before_launch(ui_env: SimpleNamespa
         assert runner.calls and all(p.threads == 3 and p.batch_size == 256 for _, p in runner.calls)
         assert screen.outcome.result.baseline is not None
         assert ui_env.cfg.preset(str(model), "chat").to_dict() == before
+
+
+async def test_guide_panel_shows_progress_and_applies(ui_env: SimpleNamespace,
+                                                      monkeypatch) -> None:
+    """Ask tuning guide opens the panel (spinner, phase, Stop), streams the
+    transcript and applies the proposal to the draft."""
+    m = ui_env.add_model()
+    ui_env.cfg.guide.model = "guide-model"
+    add_preset(ui_env, m, "estimated", "chat")
+    gate = threading.Event()
+
+    def fake_suggest(cfg, info, host, intent, base, goals, cal, gw, *,
+                     sent=None, on_message=None, **_):
+        sent([{"role": "system", "content": "sys"}, {"role": "user", "content": "ctx"}])
+        gate.wait(5)
+        on_message({"role": "assistant", "content": '{"action": "recommend"}'})
+        return advisor.GuideProposal(profile={"ctx_size": 4096}, notes="bigger ctx")
+
+    monkeypatch.setattr(actions, "advisor_suggestion", fake_suggest)
+    app = make_app(ui_env, gateway=FakeGateway(ui_env.cfg))
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot, app)
+        app.views["models"].model_table.focus()
+        await pilot.press("t")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, TuneScreen))
+        scr = app.screen
+        scr.query_one("#guide", Button).press()
+        # the panel opens at once: spinner, phase line and a Stop button while it waits
+        assert await wait_for(pilot, lambda: scr.query_one("#t_guide").display
+                              and scr.query_one("#t_guide_busy").display)
+        assert scr.query_one("#g_stop").display and scr.query_one("#guide", Button).disabled
+        assert "contacting" in plain(scr.query_one("#t_guide_status", Label))
+        gate.set()
+        # the transcript streams in and the proposal lands with Apply/Discard
+        assert await wait_for(pilot, lambda: scr.query_one("#g_apply").display)
+        assert "guide:" in plain(scr.query_one("#t_guide_log", Static))
+        scr.query_one("#g_apply", Button).press()
+        assert await wait_for(pilot, lambda: scr.base.ctx_size == 4096)
+        assert not scr.query_one("#t_guide_buttons").display
+
+
+async def test_guide_stop_unhangs_the_panel(ui_env: SimpleNamespace, monkeypatch) -> None:
+    """A hung guide call can be stopped; the transcript and status explain it."""
+    m = ui_env.add_model()
+    ui_env.cfg.guide.model = "guide-model"
+    add_preset(ui_env, m, "estimated", "chat")
+    gate = threading.Event()
+
+    def stuck(cfg, info, host, intent, base, goals, cal, gw, **kw):
+        gate.wait(60)
+        return None
+
+    monkeypatch.setattr(actions, "advisor_suggestion", stuck)
+    app = make_app(ui_env, gateway=FakeGateway(ui_env.cfg))
+    try:
+        async with app.run_test(size=SIZE) as pilot:
+            await ready(pilot, app)
+            app.views["models"].model_table.focus()
+            await pilot.press("t")
+            assert await wait_for(pilot, lambda: isinstance(app.screen, TuneScreen))
+            scr = app.screen
+            scr.query_one("#guide", Button).press()
+            assert await wait_for(pilot, lambda: scr.query_one("#g_stop").display)
+            scr.query_one("#g_stop", Button).press()
+            assert await wait_for(pilot, lambda: "stopped" in plain(
+                scr.query_one("#t_guide_status", Label)))
+            assert not scr.query_one("#guide", Button).disabled
+    finally:
+        gate.set()      # release the worker so the app can shut down cleanly
