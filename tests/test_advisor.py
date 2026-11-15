@@ -50,6 +50,26 @@ def test_advise_nudges_malformed_and_caps_tools() -> None:
     assert len(out2.tool_log) == advisor.MAX_ROUNDS and out2.proposal
 
 
+def test_advise_streams_each_transcript_message() -> None:
+    call, _ = _scripted(
+        '{"action": "lookup", "tool": "search_docs", "query": "kv"}',
+        '{"action": "recommend"}')
+    sent: list[dict] = []
+    messages = [{"role": "user", "content": "go"}]
+    advisor.advise(messages, call, {"search_docs": lambda q: "answer"},
+                   on_message=sent.append)
+    roles = [m["role"] for m in sent]
+    assert roles == ["assistant", "user", "assistant"]
+    assert "kv" in sent[0]["content"] and "answer" in sent[1]["content"]
+    # the emitted messages are the same objects appended to the conversation
+    assert sent == messages[1:]
+
+
+def test_message_line_names_the_sender() -> None:
+    assert advisor.message_line({"role": "assistant", "content": "x"}) == "guide: x"
+    assert advisor.message_line({"role": "user", "content": "y"}) == "llamactl: y"
+
+
 def test_advise_gives_up_on_persistent_garbage() -> None:
     call, _ = _scripted(*["junk"] * 12)
     out = advisor.advise([{"role": "user", "content": "go"}], call, {})

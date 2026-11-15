@@ -542,6 +542,20 @@ def test_chat_posts_to_v1_and_outlives_the_management_timeout(env) -> None:
     assert req["json"]["model"] == "qwen3-8b" and req["json"]["temperature"] == 0
 
 
+def test_chat_empty_content_points_at_model_kind(env) -> None:
+    """A decision/embed model answers with no content; a thinking one leaves reasoning."""
+    started(env)
+    env.http.routes[("POST", "/v1/chat/completions")] = FakeResponse(
+        200, {"choices": [{"message": {"content": ""}, "finish_reason": "stop"}]})
+    with pytest.raises(GatewayError, match="no content.*finish_reason=stop.*chat model"):
+        env.gw.chat("clef-flash", [])
+    env.http.routes[("POST", "/v1/chat/completions")] = FakeResponse(
+        200, {"choices": [{"message": {"content": "", "reasoning_content": "hmm"},
+                          "finish_reason": "length"}]})
+    with pytest.raises(GatewayError, match="reasoning but no final text"):
+        env.gw.chat("thinking-model", [])
+
+
 # --------------------------------------------------------------------------- load / unload / reload
 
 def test_load_and_unload_post_the_model_name(env) -> None:

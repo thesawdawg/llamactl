@@ -198,7 +198,8 @@ class GuideOutcome:
 
 
 def advise(messages: list[dict], call: Call, tools: dict[str, Tool], *,
-           max_rounds: int = MAX_ROUNDS, max_attempts: int = MAX_ATTEMPTS) -> GuideOutcome:
+           max_rounds: int = MAX_ROUNDS, max_attempts: int = MAX_ATTEMPTS,
+           on_message: Callable[[dict], None] | None = None) -> GuideOutcome:
     """Run the lookup loop until the guide commits, the budget ends or it stalls.
 
     Each reply must be one JSON object: ``{"action": "lookup", "tool", "query"}`` is
@@ -212,24 +213,32 @@ def advise(messages: list[dict], call: Call, tools: dict[str, Tool], *,
         tools: Lookup name to implementation.
         max_rounds: Most tool lookups to honour; later ones are told the budget is out.
         max_attempts: Most replies before giving up.
+        on_message: Receives every message appended during the loop (guide replies,
+            tool answers, nudges) so a caller can show the live transcript; it runs
+            on the caller's thread, so a UI must marshal to its own.
 
     Returns:
         The outcome; check ``proposal``/``error``.
     """
     log: list[str] = []
+
+    def say(role: str, content: str) -> None:
+        msg = {"role": role, "content": content}
+        messages.append(msg)
+        if on_message is not None:
+            on_message(msg)
+
     for attempt in range(1, max_attempts + 1):
         text = call(messages)
         data = _json_object(text) or {}
-        messages.append({"role": "assistant", "content": text})
+        say("assistant", text)
         tool = str(data.get("tool") or "")
         if str(data.get("action") or "") == "lookup" or (tool and "action" not in data):
             if tool not in tools:
-                messages.append({"role": "user", "content":
-                                 f"Unknown tool {tool!r}; tools: {', '.join(tools)}. "
-                                 "Reply with one JSON object."})
+                say("user", f"Unknown tool {tool!r}; tools: {', '.join(tools)}. "
+                            "Reply with one JSON object.")
             elif len(log) >= max_rounds:
-                messages.append({"role": "user", "content":
-                                 "The lookup budget is spent; commit to a recommendation now."})
+                say("user", "The lookup budget is spent; commit to a recommendation now.")
             else:
                 query = str(data.get("query") or "")[:200]
                 try:
@@ -237,16 +246,28 @@ def advise(messages: list[dict], call: Call, tools: dict[str, Tool], *,
                 except Exception as e:                            # a tool must never kill the tune
                     result = f"lookup failed: {e}"
                 log.append(f"{tool}: {query}")
-                messages.append({"role": "user", "content":
-                                 f"{tool}({query!r}) answered:\n{result[:TOOL_RESULT_CHARS]}"})
+                say("user", f"{tool}({query!r}) answered:\n{result[:TOOL_RESULT_CHARS]}")
             continue
         if data or not text.strip():
             return GuideOutcome(data or None, tuple(log), attempt,
                                 "" if data else "the guide sent an empty reply")
-        messages.append({"role": "user", "content":
-                         "Reply with exactly one JSON object, nothing else."})
+        say("user", "Reply with exactly one JSON object, nothing else.")
     return GuideOutcome(None, tuple(log), max_attempts,
                         "the guide did not produce a recommendation")
+
+
+def message_line(message: dict) -> str:
+    """One transcript line for a conversation message: who sent it, then the text.
+
+    Args:
+        message: A ``{"role", "content"}`` entry; "assistant" is the guide, "user"
+            entries during the loop are tool answers and nudges fed back to it.
+
+    Returns:
+        ``"guide: ..."`` or ``"llamactl: ..."``.
+    """
+    who = "guide" if message.get("role") == "assistant" else "llamactl"
+    return f"{who}: {message.get('content', '')}"
 
 
 @dataclass

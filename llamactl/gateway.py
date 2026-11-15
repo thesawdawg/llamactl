@@ -755,13 +755,13 @@ class Gateway:
             msg = None
         return f"the gateway answered HTTP {r.status_code}: {msg or r.text.strip()[:200] or 'no details'}"
 
-    def chat(self, model: str, messages: list[dict], *, max_tokens: int = 1500) -> str:
+    def chat(self, model: str, messages: list[dict], *, max_tokens: int = 4096) -> str:
         """One ``POST /v1/chat/completions`` through the public endpoint.
 
         Args:
             model: Served name (``alias`` or ``alias@preset``).
             messages: OpenAI-style conversation.
-            max_tokens: Completion cap; the tuning guide answers JSON well under this.
+            max_tokens: Completion cap; thinking models spend much of it on reasoning.
 
         Returns:
             The assistant reply text.
@@ -775,11 +775,18 @@ class Gateway:
         if r.status_code >= 400:
             raise GatewayError(self._error_text(r))
         try:
-            content = r.json()["choices"][0]["message"]["content"]
-        except (ValueError, KeyError, IndexError, TypeError) as e:
+            choice = r.json()["choices"][0]
+            message = choice.get("message") or {}
+            content = message.get("content")
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
             raise GatewayError(f"the gateway answered /v1/chat/completions badly: {e}") from e
         if not isinstance(content, str) or not content.strip():
-            raise GatewayError("the gateway answered /v1/chat/completions with no content")
+            reasoning = message.get("reasoning_content")
+            hint = ("it produced reasoning but no final text — point guide.model at a "
+                    "non-thinking chat model" if isinstance(reasoning, str) and reasoning.strip()
+                    else "check that guide.model is a chat model, not a decision or embed one")
+            raise GatewayError(f"the gateway answered /v1/chat/completions with no content "
+                               f"(finish_reason={choice.get('finish_reason', '?')}); {hint}")
         return content
 
     def models(self) -> list[GatewayModel]:

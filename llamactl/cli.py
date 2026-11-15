@@ -684,7 +684,11 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
     if not args.no_guide and sv.cfg.guide.model.strip():
         try:
             proposal = actions.advisor_suggestion(
-                sv.cfg, info, planning_host, intent, base, goals, sv.calibration, sv.gateway)
+                sv.cfg, info, planning_host, intent, base, goals, sv.calibration, sv.gateway,
+                sent=lambda msgs: sv.note(
+                    f"asking the guide {sv.cfg.guide.model} (sent: model metadata, hardware, "
+                    "reviewed settings, goals and the model's past tuning trials)"),
+                on_message=lambda m: sv.note(f"  {advisor.message_line(m)[:500]}"))
         except ActionError as e:
             sv.note(f"tuning guide skipped: {e}")
         else:

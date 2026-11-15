@@ -590,7 +590,9 @@ def tuning_profile(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
 
 def advisor_suggestion(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
                        base: Profile, goals: TuningGoals, calibration: Calibration,
-                       gateway: Gateway, *, run: Callable[..., object] = subprocess.run
+                       gateway: Gateway, *, run: Callable[..., object] = subprocess.run,
+                       sent: Callable[[list[dict]], None] | None = None,
+                       on_message: Callable[[dict], None] | None = None,
                        ) -> advisor.GuideProposal | None:
     """Ask the configured tuning-guide model to review a tune's starting settings.
 
@@ -610,6 +612,9 @@ def advisor_suggestion(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
         calibration: Trial history shown to the guide.
         gateway: Gateway serving the guide model.
         run: ``subprocess.run``-compatible launcher for ``llama-server --help``.
+        sent: Called once with the opening system/user messages before the guide is
+            asked, so a caller can show exactly what was sent.
+        on_message: Forwarded to `advisor.advise`; receives each transcript message.
 
     Returns:
         The validated proposal, or None when no guide model is configured.
@@ -636,6 +641,8 @@ def advisor_suggestion(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
     plan = tuner.profile_plan(intent, info, host, base, calibration)
     messages = advisor.build_messages(cfg, info, host, intent, base, goals, plan,
                                       calibration.trials)
+    if sent is not None:
+        sent(messages)
     docs = advisor.llamactl_docs()
     tools = {
         "search_docs": lambda q: advisor.search_docs(q, docs),
@@ -648,7 +655,7 @@ def advisor_suggestion(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
         except GatewayError as e:
             raise ActionError(f"the guide call failed: {e}") from e
 
-    outcome = advisor.advise(messages, call, tools)
+    outcome = advisor.advise(messages, call, tools, on_message=on_message)
     if outcome.proposal is None:
         raise ActionError(f"the tuning guide gave no usable answer ({outcome.error}); "
                           "the deterministic search works without it")

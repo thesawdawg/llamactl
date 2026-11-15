@@ -24,7 +24,6 @@ from ..goals import TuningGoals, TuningPolicy
 from ..guidance import BENCHMARK_HELP, SPEED_HELP, context_guidance, launch_guidance, measurement_guidance
 from ..command import effective_profile
 from ..config import Preset, Profile
-from .guide import GuideProposalScreen
 from .model_workspace import goal_changes, profile_changes
 from .preset_editor import PresetEditor
 from ..hardware import Host
@@ -200,6 +199,11 @@ class TuneScreen(ModalScreen[str | None]):
     TuneScreen.-short .t_scroll { max-height: 20%; margin: 0; }
     TuneScreen.-short #t_trials { min-height: 3; }
     TuneScreen.-short #t_buttons { margin-top: 0; }
+    TuneScreen #t_guide { display: none; height: auto; max-height: 24; margin: 1 0;
+        padding: 0 1; border: round $primary; }
+    TuneScreen #t_guide_title { text-style: bold; }
+    TuneScreen #t_guide_scroll { height: auto; max-height: 14; }
+    TuneScreen #t_guide_buttons { margin-top: 1; }
     """
 
     def __init__(self, model: str, info: ModelInfo, intent: Intent,
@@ -225,6 +229,8 @@ class TuneScreen(ModalScreen[str | None]):
         self._last = ""
         self._trials: dict[int, tuple[str, Measurement | None, int]] = {}
         self._hard_refusal = ""              # a refusal "Tune anyway" cannot skip
+        self._guide_log: list[str] = []      # transcript lines shown in the guide panel
+        self._guide_proposal: advisor.GuideProposal | None = None
 
     def compose(self) -> ComposeResult:
         """Title, pre-flight text, trial table, progress, summary and buttons."""
@@ -275,6 +281,15 @@ class TuneScreen(ModalScreen[str | None]):
                                  "Benchmarks use fixed seed 42 / temperature 0; test servers use "
                                  "loopback, a temporary port, no API key and no idle sleep. "
                                  "Sampling defaults remain in the saved candidate.", markup=False)
+                with Vertical(id="t_guide"):
+                    yield Label("", id="t_guide_title")
+                    with Collapsible(title="What the guide was sent", collapsed=True):
+                        yield Static("", id="t_guide_sent", markup=False)
+                    with VerticalScroll(id="t_guide_scroll"):
+                        yield Static("", id="t_guide_log", markup=False)
+                    with ButtonBar(id="t_guide_buttons"):
+                        yield Button("Apply proposal", id="g_apply", variant="success")
+                        yield Button("Discard", id="g_discard")
                 with Collapsible(title="Speed metrics and benchmark coverage", collapsed=True):
                     yield Static(DECISION_HELP if self.info.is_decision else SPEED_HELP + "\n" + BENCHMARK_HELP, markup=False)
             yield DataTable(id="t_trials", cursor_type="row")
@@ -477,11 +492,11 @@ class TuneScreen(ModalScreen[str | None]):
 
     @on(Button.Pressed, "#guide")
     def _ask_guide(self) -> None:
-        """Ask the configured tuning-guide model to review the current draft.
+        """Open the guide panel and ask the configured model to review the draft.
 
-        Runs in a worker (the guide answers through the gateway), then shows its
-        proposal for approval. Anything the user approves lands in the draft
-        profile/goals — or in config.json for llamactl settings.
+        The panel shows exactly what was sent, then the live transcript of
+        replies, lookups and tool answers; the proposal lands in the panel for
+        Apply/Discard — nothing changes without the user pressing Apply.
         """
         a = self.app
         if self.state != SETUP or self.base is None:
@@ -493,57 +508,128 @@ class TuneScreen(ModalScreen[str | None]):
         base, intent, info = self.base, self.intent, self.info
         host = (stack.reserved_host(a.host, self.partner, a.cfg.headroom_pct)
                 if self.partner is not None else a.host)
-        self._say_pre(f"Asking the tuning guide ({a.cfg.guide.model})...")
+        self._guide_log = []
+        self._guide_proposal = None
+        self.query_one("#guide", Button).disabled = True
+        self.query_one("#t_guide_title").update(f"Tuning guide ({a.cfg.guide.model}) — asking…")
+        self.query_one("#t_guide_sent").update("")
+        self.query_one("#t_guide_log").update("")
+        self.query_one("#t_guide_buttons").display = False
+        self.query_one("#t_guide").display = True
+
+        def sent(msgs: list[dict]) -> None:
+            text = "\n\n".join(f"{m['role']}:\n{m['content']}" for m in msgs)
+            a.call_from_thread(lambda: self.query_one("#t_guide_sent", Static).update(text))
+
+        def on_message(msg: dict) -> None:
+            a.call_from_thread(self._guide_append, advisor.message_line(msg))
 
         def work() -> advisor.GuideProposal | None:
             return actions.advisor_suggestion(a.cfg, info, host, intent, base, goals_now,
-                                              a.calibration, a.gateway)
+                                              a.calibration, a.gateway,
+                                              sent=sent, on_message=on_message)
 
         def done(proposal: advisor.GuideProposal | None) -> None:
             if not self.is_attached:
                 return
+            self.query_one("#guide", Button).disabled = False
+            title = self.query_one("#t_guide_title", Label)
             if proposal is None or not proposal.changes:
-                self._say_pre("The tuning guide has no changes to propose.")
+                title.update(f"Tuning guide ({a.cfg.guide.model}) — no changes proposed")
+                if proposal is not None:
+                    if proposal.notes:
+                        self._guide_append(f"guide notes: {proposal.notes}")
+                    self._guide_log.extend(f"rejected: {item}" for item in proposal.rejected)
+                    self.query_one("#t_guide_log", Static).update("\n\n".join(self._guide_log))
                 return
-
-            def apply_it(yes: bool) -> None:
-                if not self.is_attached:
-                    return
-                if not yes:
-                    self._say_pre("Tuning guide proposal discarded.")
-                    return
-                try:
-                    if proposal.profile:
-                        self.base = self.base.merged(**proposal.profile)
-                    if proposal.goals:
-                        self.goals = replace(self.goals, **proposal.goals)
-                except ValueError as e:
-                    return self._say_pre(f"Guide changes dropped ({e}); draft stands.")
-                for key, value in (("context", "max_context"), ("effective", "min_effective_tps"),
-                                   ("generation", "min_gen_tps"), ("prompt", "min_prompt_tps"),
-                                   ("latency", "max_latency_ms")):
-                    if value in proposal.goals:
-                        self.query_one(f"#t_{key}", Input).value = str(proposal.goals[value])
-                if "benchmark" in proposal.goals:
-                    self.query_one("#t_benchmark", Select).value = proposal.goals["benchmark"]
-                if proposal.config:
-                    try:
-                        cfgedit.apply(a.cfg, sorted(proposal.config.items()))
-                        a.cfg.save()
-                        a.config_changed()
-                    except cfgedit.ConfigError as e:
-                        self._say_pre(f"Applied to the draft; config changes rejected ({e}).")
-                        return
-                self._say_pre("Tuning guide proposal applied to the draft "
-                              + ("(config saved too)." if proposal.config else "."))
-
-            self.app.push_screen(
-                GuideProposalScreen(a.cfg.guide.model, proposal, base, goals_now), apply_it)
+            self._guide_proposal = proposal
+            for line in advisor.proposal_lines(proposal, base, goals_now):
+                self._guide_append(line)
+            title.update(f"Tuning guide ({a.cfg.guide.model}) — proposal ready")
+            self.query_one("#t_guide_buttons").display = True
 
         a.run_bg(work, label=f"Asking {a.cfg.guide.model}", group="tune-guide",
-                 exclusive=True, done=done,
-                 failed=lambda e: self._say_pre(f"Tuning guide unavailable: {e}")
-                 if self.is_attached else None)
+                 exclusive=True, done=done, failed=self._guide_failed)
+
+    def _guide_append(self, line: str) -> None:
+        """Append one transcript line to the guide panel and keep the end visible.
+
+        Args:
+            line: Already-formatted line (``guide: ...`` / ``llamactl: ...`` or a
+                proposal line); runs on the UI thread.
+
+        Returns:
+            None.
+        """
+        self._guide_log.append(line)
+        self.query_one("#t_guide_log", Static).update("\n\n".join(self._guide_log))
+        self.query_one("#t_guide_scroll", VerticalScroll).scroll_end(animate=False)
+
+    def _guide_failed(self, error: Exception) -> None:
+        """Report a dead gateway/guide inside the panel and re-arm the button.
+
+        Args:
+            error: The worker's exception (usually `ActionError`).
+
+        Returns:
+            None.
+        """
+        if not self.is_attached:
+            return
+        self.query_one("#guide", Button).disabled = False
+        self.query_one("#t_guide_title").update(f"Tuning guide — unavailable: {error}")
+
+    @on(Button.Pressed, "#g_apply")
+    def _guide_apply(self) -> None:
+        """Apply the shown proposal to the draft and any approved config keys.
+
+        Returns:
+            None.
+        """
+        a = self.app
+        proposal = self._guide_proposal
+        if self.state != SETUP or proposal is None:
+            return
+        try:
+            if proposal.profile:
+                self.base = self.base.merged(**proposal.profile)
+            if proposal.goals:
+                self.goals = replace(self.goals, **proposal.goals)
+        except ValueError as e:
+            return self._guide_append(f"guide changes dropped ({e}); the draft stands.")
+        for key, field in (("context", "max_context"), ("effective", "min_effective_tps"),
+                           ("generation", "min_gen_tps"), ("prompt", "min_prompt_tps"),
+                           ("latency", "max_latency_ms")):
+            if field in proposal.goals:
+                self.query_one(f"#t_{key}", Input).value = str(proposal.goals[field])
+        if "benchmark" in proposal.goals:
+            self.query_one("#t_benchmark", Select).value = proposal.goals["benchmark"]
+        if proposal.config:
+            try:
+                cfgedit.apply(a.cfg, sorted(proposal.config.items()))
+                a.cfg.save()
+                a.config_changed()
+            except cfgedit.ConfigError as e:
+                self._guide_append(f"applied to the draft; config changes rejected ({e}).")
+                return
+        self._guide_proposal = None
+        self.query_one("#t_guide_buttons").display = False
+        self.query_one("#t_guide_title").update(
+            "Tuning guide — proposal applied" + (" (config saved)" if proposal.config else ""))
+        self._show_setup()
+
+    @on(Button.Pressed, "#g_discard")
+    def _guide_discard(self) -> None:
+        """Discard the shown proposal; the reviewed draft is untouched.
+
+        Returns:
+            None.
+        """
+        if self._guide_proposal is None:
+            return
+        self._guide_proposal = None
+        self.query_one("#t_guide_buttons").display = False
+        self.query_one("#t_guide_title").update("Tuning guide — proposal discarded")
 
     @on(Button.Pressed, "#setup")
     def _back_to_setup(self) -> None:

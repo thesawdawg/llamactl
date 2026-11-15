@@ -328,8 +328,11 @@ its reasoning, and applies only to the settings you review before trials launch 
 changes always ask first). Without a configured model or a running gateway the deterministic
 search simply proceeds as before; `--no-guide` skips it for one run, `--guide` requires it.
 
-The tune screen's **Ask tuning guide** button does the same thing interactively — pick a
-served model that is good at structured answers; small ones tend to propose generic settings.
+The tune screen's **Ask tuning guide** button opens a guide panel inside the setup view:
+it shows exactly what was sent to the model, streams the transcript of its replies and
+doc/flag lookups as they happen, then lists the proposal with Apply and Discard. Pick a
+served model that is good at structured answers — small ones tend to propose generic
+settings, and decision or embed models cannot answer chat requests at all.
 
 ### Deleting model files
 
