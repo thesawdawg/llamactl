@@ -751,6 +751,33 @@ class Gateway:
             msg = None
         return f"the gateway answered HTTP {r.status_code}: {msg or r.text.strip()[:200] or 'no details'}"
 
+    def chat(self, model: str, messages: list[dict], *, max_tokens: int = 1500) -> str:
+        """One ``POST /v1/chat/completions`` through the public endpoint.
+
+        Args:
+            model: Served name (``alias`` or ``alias@preset``).
+            messages: OpenAI-style conversation.
+            max_tokens: Completion cap; the tuning guide answers JSON well under this.
+
+        Returns:
+            The assistant reply text.
+
+        Raises:
+            GatewayError: When the gateway is down, rejects or answers badly.
+        """
+        r = self._request("POST", "/v1/chat/completions", json={
+            "model": model, "messages": messages, "temperature": 0, "stream": False,
+            "max_tokens": max_tokens})
+        if r.status_code >= 400:
+            raise GatewayError(self._error_text(r))
+        try:
+            content = r.json()["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError) as e:
+            raise GatewayError(f"the gateway answered /v1/chat/completions badly: {e}") from e
+        if not isinstance(content, str) or not content.strip():
+            raise GatewayError("the gateway answered /v1/chat/completions with no content")
+        return content
+
     def models(self) -> list[GatewayModel]:
         """The router's models and their states (``GET /models``).
 

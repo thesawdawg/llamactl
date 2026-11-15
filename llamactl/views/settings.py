@@ -83,6 +83,10 @@ class SettingsView(BaseView):
                 [(i.label, i.key) for i in INTENTS], allow_blank=False, id="default_intent",
                 compact=True, value=cfg.default_intent if cfg.default_intent in intent_keys
                 else "chat"), "used when you do not pick one")
+            yield row("Tuning guide model", Input(
+                cfg.guide.model, id="guide_model", compact=True,
+                placeholder="alias or alias@preset"),
+                "served name the tune asks for starting settings; empty = off")
             yield Label("Gateway", classes="section")
             yield Static("Connection, capacity and idle changes apply after stopping and "
                          "starting the gateway. Model slots are configured per preset.",
@@ -276,6 +280,7 @@ class SettingsView(BaseView):
         cfg.gauge_interval = float(self.query_one("#gauge_interval", Input).value)
         cfg.headroom_pct = int(self.query_one("#headroom_pct", Input).value)
         cfg.default_intent = str(self.query_one("#default_intent", Select).value)
+        cfg.guide.model = self.query_one("#guide_model", Input).value.strip()
         g.host = self._form_host()
         g.port = int(self.query_one("#gw_port", Input).value)
         g.api_key = self.query_one("#gw_api_key", Input).value

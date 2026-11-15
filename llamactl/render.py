@@ -521,7 +521,8 @@ def render_config(d: dict, style: Style) -> str:
             ("gateway.metrics", "true" if g["metrics"] else "false"),
             ("gateway.metrics_users", "true" if g["metrics_users"] else "false"),
             ("gateway.metrics_exclude", g["metrics_exclude"] or "(none)"),
-            ("default_intent", d["default_intent"]), ("headroom_pct", str(d["headroom_pct"]))]
+            ("default_intent", d["default_intent"]), ("headroom_pct", str(d["headroom_pct"])),
+            ("guide.model", d.get("guide", {}).get("model") or "(off)")]
     lines = [kv(rows), "", heading("Clients connect to", style)]
     lines += [f"  {u}/v1" for u in d["urls"]]
     lines += [style.paint(f"! {w}", "yellow") for w in d["warnings"]]

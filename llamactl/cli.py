@@ -21,14 +21,14 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence, TextIO
 
-from . import (actions, cfgedit, gateway as gateway_mod, hardware, intents, library,
-               metrics as metrics_mod, network, render, report, schema, stack,
+from . import (actions, advisor, cfgedit, gateway as gateway_mod, hardware, intents,
+               library, metrics as metrics_mod, network, render, report, schema, stack,
                support as support_mod, tuner, update as update_mod, usage as usage_mod)
 from .usage import UsageProbe
 from .actions import ActionError
 from .calibration import Calibration
 from .command import effective_profile
-from .config import CONFIG_FILE, PRESET_SEP, Config
+from .config import CONFIG_FILE, PRESET_SEP, Config, Profile
 from .gateway import Gateway, GatewayError
 from .gguf import GGUFError, ModelInfo, ModelInfoCache, read_model_info
 from .goals import TuningGoals, TuningPolicy
@@ -559,6 +559,59 @@ def cmd_ls(args: argparse.Namespace, sv: Services) -> int:
     return EXIT_OK
 
 
+def _guide_apply(sv: Services, base: Profile, goals: TuningGoals,
+                 proposal: "advisor.GuideProposal", assume_yes: bool
+                 ) -> tuple[Profile, TuningGoals] | None:
+    """Show a tuning-guide proposal and apply the parts the user approves.
+
+    Profile/goal changes apply on a yes (or `assume_yes`, the standing approval of
+    ``--yes``). Config changes need their own interactive yes; non-interactively they
+    are printed as ``llamactl config`` commands instead of being applied.
+
+    Args:
+        sv: Services (notes, confirm, tty).
+        base: Reviewed profile the guide proposed changes to.
+        goals: Goals the guide proposed changes to.
+        proposal: The validated proposal.
+        assume_yes: Apply tune-local changes without asking.
+
+    Returns:
+        (base, goals) after any approval, or None when nothing was applied.
+    """
+    sv.note(f"Tuning guide ({sv.cfg.guide.model}) proposes:")
+    for line in advisor.proposal_lines(proposal, base, goals):
+        sv.note(f"  {line}")
+    applied = False
+    if proposal.profile or proposal.goals:
+        if assume_yes or (sv.tty() and sv.confirm("Apply these to this tune?")):
+            try:
+                if proposal.profile:
+                    base = base.merged(**proposal.profile)
+                if proposal.goals:
+                    goals = replace(goals, **proposal.goals)
+            except ValueError as e:
+                sv.note(f"  guide changes dropped ({e}); reviewed settings stand")
+            else:
+                applied = True
+        else:
+            sv.note("  tune-local changes not applied")
+    if proposal.config:
+        pairs = sorted(proposal.config.items())
+        if sv.tty() and sv.confirm("Apply the llamactl settings the guide proposed?"):
+            try:
+                cfgedit.apply(sv.cfg, pairs)
+                sv.cfg.save()
+                applied = True
+                sv.note("  saved config changes: " + ", ".join(k for k, _ in pairs))
+            except cfgedit.ConfigError as e:
+                sv.note(f"  config changes rejected ({e})")
+        else:
+            sv.note("  config changes not applied; run them yourself:")
+            sv.note("    llamactl config " +
+                    " ".join(f"{k}={v}" for k, v in pairs))
+    return (base, goals) if applied else None
+
+
 def cmd_plan(args: argparse.Namespace, sv: Services) -> int:
     """``llamactl plan MODEL``: the plan, its reasons and the exact command; ``--save`` stores it."""
     if args.all and args.save:
@@ -626,6 +679,20 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
                           info.is_decision and not args.keep_batches)
     if refusal := actions.tune_refusal(sv.cfg, str(path), intent.key, base=base, policy=policy):
         raise CliError(f"cannot tune {alias}: {refusal}")
+    if args.guide and not sv.cfg.guide.model.strip():
+        raise UsageError("--guide needs a guide model: llamactl config guide.model=NAME")
+    if not args.no_guide and sv.cfg.guide.model.strip():
+        try:
+            proposal = actions.advisor_suggestion(
+                sv.cfg, info, planning_host, intent, base, goals, sv.calibration, sv.gateway)
+        except ActionError as e:
+            sv.note(f"tuning guide skipped: {e}")
+        else:
+            if proposal is not None:
+                changed = _guide_apply(sv, base, goals, proposal, args.yes)
+                if changed:
+                    base, goals = changed
+                    source += "; tuning guide changes applied"
     sv.note(source + ("; command-line draft overrides applied" if updates else ""))
     for setting in schema.SETTINGS:
         value = getattr(base, setting.key)
@@ -1296,6 +1363,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--keep-batches", action="store_true", help="keep reviewed decision batch/microbatch sizes")
     sp.add_argument("--force", action="store_true", help="skip the free-memory check")
     sp.add_argument("-y", "--yes", action="store_true", help="confirm launch and accept a successful candidate for the next load")
+    sp.add_argument("--guide", action="store_true",
+                    help="ask the guide.model gateway model to propose the starting settings")
+    sp.add_argument("--no-guide", action="store_true",
+                    help="skip the tuning guide even when guide.model is set")
     sp.add_argument("--min-effective-tps", type=float, help="minimum effective output tokens/s (default 20)")
     sp.add_argument("--max-latency-ms", type=float, help="maximum request latency in ms (0 = off; decisions use workload medians)")
     sp.add_argument("--min-prompt-tps", type=float, help="optional input-processing floor")

@@ -137,6 +137,8 @@ KEYS: dict[str, Key] = {k.name: k for k in (
         lambda c, v: setattr(c, "default_intent", v)),
     Key("headroom_pct", _int(0, 50), lambda c: c.headroom_pct,
         lambda c, v: setattr(c, "headroom_pct", v)),
+    Key("guide.model", _any, lambda c: c.guide.model,
+        lambda c, v: setattr(c.guide, "model", v)),
 )}
 
 
@@ -210,6 +212,7 @@ def show(cfg: Config) -> dict:
                     "metrics_exclude": g.metrics_exclude},
         "default_intent": cfg.default_intent,
         "headroom_pct": cfg.headroom_pct,
+        "guide": {"model": cfg.guide.model},
         "urls": network.client_urls(g.host, g.port),
         "exposed": network.is_exposed(g.host),
         "warnings": [warning] if warning else [],

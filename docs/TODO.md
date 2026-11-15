@@ -276,3 +276,21 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Focused reservation/ranking/recommendation/apply checks
 - [ ] Owner: a real pair tune on this host, gateway residency check (`models_max`,
   both loaded), and the Home `a` flow end to end
+
+## Phase 30 - Tuning guide (SPEC 6.4)
+
+- [x] `guide.model` config (CLI `guide.model=` key, Settings "Tuning guide model",
+  config display) naming a gateway-served model consulted before a tune
+- [x] `advisor.py`: context prompt (model metadata, hardware digest, draft profile
+  and goals, `tuning.json` history, searchable settings schema), strict-JSON
+  multi-round loop with `search_docs` / `llamacpp_help` tools, per-key validation
+  of profile/goal/config proposals through the existing validators
+- [x] `llamactl tune --guide|--no-guide`: proposes starting settings, applies
+  approved profile/goal changes to the reviewed draft, and asks explicitly before
+  any global config change
+- [x] TUI: tune screen "Ask tuning guide" button -> proposal modal applying to the
+  draft and goals, config keys only with explicit approval
+- [x] Focused checks: reply parsing, the lookup loop, proposal validation, doc
+  search, proposal rendering
+- [ ] Owner: tune a model with a served guide and judge the proposals' quality;
+  adjust the prompt/tooling if suggestions are generic or wrong

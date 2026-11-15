@@ -238,7 +238,7 @@ stem. Commands that print data accept `--json`. Exit codes: 0 success, 1 runtime
 | `llamactl hw` | devices, RAM, CPU, calibration and the llama.cpp build |
 | `llamactl ls` | models with the plan per intent and their presets |
 | `llamactl plan MODEL [--for INTENT] [--all] [--save [--force]]` | show the plan and reasons; changes nothing unless `--save` |
-| `llamactl tune MODEL [--for INTENT] [--trials N] [--cpu-only] [--force] [--min-effective-tps TPS] [--min-prompt-tps TPS] [--min-gen-tps TPS] [--max-context TOKENS] [--benchmark {quick,normal,full}] [--set KEY=VALUE] [--keep-cache] [--keep-placement] [--keep-threads] [--run] [--yes]` | measure and compare a candidate; save it after acceptance |
+| `llamactl tune MODEL [--for INTENT] [--trials N] [--cpu-only] [--force] [--min-effective-tps TPS] [--min-prompt-tps TPS] [--min-gen-tps TPS] [--max-context TOKENS] [--benchmark {quick,normal,full}] [--set KEY=VALUE] [--keep-cache] [--keep-placement] [--keep-threads] [--guide \| --no-guide] [--run] [--yes]` | measure and compare a candidate; save it after acceptance |
 | `llamactl serve MODEL [--for INTENT] [--standalone [--port P]] [--lan \| --host ADDR] [--no-wait] [--no-activate]` | create a preset if missing, then serve it |
 | `llamactl up [--lan \| --host ADDR]` / `llamactl down` | start / stop the gateway |
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change the gateway and planning settings |
@@ -315,6 +315,21 @@ use llama.cpp's [device and offload options](https://github.com/ggml-org/llama.c
 llamactl tune edge-model --cpu-only --run --min-effective-tps 0 --min-gen-tps 18 \
   --set threads=8 --keep-threads --benchmark quick
 ```
+
+### Tuning guide
+
+Point `guide.model` at any served model (`llamactl config guide.model=qwen-chat@chat`, or
+**Tuning guide model** in Settings) and tuning asks it once for starting settings before the
+measured search begins. The guide sees the model metadata, hardware digest, draft profile and
+goals, and that model's past tuning trials; it can look up the llamactl docs and
+`llama-server --help` output while deciding. Its proposal — profile changes, goal changes, and
+optionally llamactl settings — is validated against the same rules as the editors, shown with
+its reasoning, and applies only to the settings you review before trials launch (global config
+changes always ask first). Without a configured model or a running gateway the deterministic
+search simply proceeds as before; `--no-guide` skips it for one run, `--guide` requires it.
+
+The tune screen's **Ask tuning guide** button does the same thing interactively — pick a
+served model that is good at structured answers; small ones tend to propose generic settings.
 
 ### Deleting model files
 

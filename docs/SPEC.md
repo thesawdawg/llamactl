@@ -150,7 +150,8 @@ class Preset:
   "gateway": { "host": "127.0.0.1", "port": 8080, "api_key": "", "models_max": 1,
                "sleep_idle": 600, "autostart": false, "metrics": true,
                "metrics_users": true, "metrics_exclude": "health" },
-  "onboarded": true
+  "onboarded": true,
+  "guide": { "model": "" }
 }
 ```
 
@@ -340,6 +341,37 @@ the file atomically (temp file, then replace); `trials_for(model, intent)` lists
 trial that produced the measurement) or llama.cpp build (kept in the `Measurement`) changed; the
 UI flags those "stale".
 
+### 6.4 Tuning guide (`advisor.py`)
+
+An optional LLM consulted once per tune, before the measured search starts. `guide.model`
+names a gateway-served model (`alias` or `alias@preset`); set it with `llamactl config
+guide.model=NAME` or the Settings view. When set, `llamactl tune` asks it for starting
+settings unless `--no-guide` is passed (`--guide` errors when nothing is configured), and the
+tune screen shows an **Ask tuning guide** button. The guide is advisory only — every accepted
+change lands in the draft the user reviews before any trial launches.
+
+```python
+def advise(messages, call, tools) -> GuideOutcome    # multi-round loop, injected callables
+def validate(data, cfg, ...) -> GuideProposal         # schema/goals/cfgedit validation
+def proposal_lines(proposal, base, goals) -> list[str]
+```
+
+- The prompt is deterministic context: model metadata (size, architecture, quant, expert
+  counts), the hardware digest, the draft profile and goals, the past `tuning.json` trials for
+  the model, and the schema fields the search may change.
+- The model answers strict JSON: `{"action": "lookup", "tool": ..., "query": ...}` to consult
+  a tool or `{"action": "recommend", "notes": ..., "profile": {...}, "goals": {...},
+  "config": {...}}` to commit. Tools are `search_docs` (sections of this spec and llama.cpp
+  flag notes ranked by query terms) and `llamacpp_help` (option blurbs from
+  `llama-server --help`); tool results are fed back as user messages, capped at `MAX_ROUNDS`.
+- `validate` filters every proposal through the same schema/goals/cfgedit validators the UIs
+  use — unknown keys and out-of-range values are rejected individually and listed, so a bad
+  suggestion can never reach `llama-server` or the config.
+- The caller supplies `call` (`Gateway.chat` on the running gateway, so the guide model must
+  already be served; a stopped gateway or missing model makes the step a note, not an error).
+- `config` proposals (global llamactl settings) always need explicit approval; profile/goal
+  changes pre-fill the review (`--yes` accepts them without prompting, like `--set`).
+
 ## 7. Serving
 
 ### 7.1 Gateway (`gateway.py`)
@@ -491,7 +523,7 @@ data; models are named by alias, file stem or unique substring):
 | `llamactl hw` | devices, RAM, CPU, calibration factor |
 | `llamactl ls` | models with size, quant, verdict per intent, presets |
 | `llamactl plan MODEL [--for INTENT]` | print the plan, reasons and exact command; changes nothing |
-| `llamactl tune MODEL [--for INTENT] [--trials N]` | measured tune, saves the preset |
+| `llamactl tune MODEL [--for INTENT] [--trials N] [--guide\|--no-guide]` | measured tune, saves the preset; `--guide` asks `guide.model` for starting settings first (6.4) |
 | `llamactl serve MODEL [--for INTENT] [--standalone] [--port P]` | ensure a preset exists (plan if not), then load it in the gateway (starting it if needed) or start a standalone server |
 | `llamactl up [--lan\|--host ADDR]` / `llamactl down` | start / stop the gateway |
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change gateway and planning settings (section 7.3) |

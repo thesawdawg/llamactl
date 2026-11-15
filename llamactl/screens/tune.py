@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from rich.text import Text
@@ -15,7 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Collapsible, DataTable, Input, Label, Select, Static
 from textual.validation import Integer, Number
 
-from .. import actions, hardware, schema, stack, tuner
+from .. import actions, advisor, cfgedit, hardware, schema, stack, tuner
 from ..actions import ActionError, TuneOutcome
 from ..gateway import LOADED, LOADING, SLEEPING, GatewayError
 from ..gguf import ModelInfo
@@ -23,6 +24,7 @@ from ..goals import TuningGoals, TuningPolicy
 from ..guidance import BENCHMARK_HELP, SPEED_HELP, context_guidance, launch_guidance, measurement_guidance
 from ..command import effective_profile
 from ..config import Preset, Profile
+from .guide import GuideProposalScreen
 from .model_workspace import goal_changes, profile_changes
 from .preset_editor import PresetEditor
 from ..hardware import Host
@@ -284,6 +286,7 @@ class TuneScreen(ModalScreen[str | None]):
             with ButtonBar(id="t_buttons", classes="-docked"):
                 yield Button("Confirm settings and start tune", id="start", variant="primary")
                 yield Button("Edit model settings", id="edit")
+                yield Button("Ask tuning guide", id="guide")
                 yield Button("Back to tune setup", id="setup")
                 yield Button("Cancel tune", id="cancel", variant="warning")
                 yield Button("Unload gateway models and retry", id="unload", variant="primary")
@@ -472,6 +475,76 @@ class TuneScreen(ModalScreen[str | None]):
             batches=self.info.is_decision and self.query_one("#t_batches", Checkbox).value)
         self.preflight()
 
+    @on(Button.Pressed, "#guide")
+    def _ask_guide(self) -> None:
+        """Ask the configured tuning-guide model to review the current draft.
+
+        Runs in a worker (the guide answers through the gateway), then shows its
+        proposal for approval. Anything the user approves lands in the draft
+        profile/goals — or in config.json for llamactl settings.
+        """
+        a = self.app
+        if self.state != SETUP or self.base is None:
+            return
+        try:
+            goals_now = self._read_goals()
+        except (ValueError, OverflowError) as error:
+            return self._say_pre(str(error))
+        base, intent, info = self.base, self.intent, self.info
+        host = (stack.reserved_host(a.host, self.partner, a.cfg.headroom_pct)
+                if self.partner is not None else a.host)
+        self._say_pre(f"Asking the tuning guide ({a.cfg.guide.model})...")
+
+        def work() -> advisor.GuideProposal | None:
+            return actions.advisor_suggestion(a.cfg, info, host, intent, base, goals_now,
+                                              a.calibration, a.gateway)
+
+        def done(proposal: advisor.GuideProposal | None) -> None:
+            if not self.is_attached:
+                return
+            if proposal is None or not proposal.changes:
+                self._say_pre("The tuning guide has no changes to propose.")
+                return
+
+            def apply_it(yes: bool) -> None:
+                if not self.is_attached:
+                    return
+                if not yes:
+                    self._say_pre("Tuning guide proposal discarded.")
+                    return
+                try:
+                    if proposal.profile:
+                        self.base = self.base.merged(**proposal.profile)
+                    if proposal.goals:
+                        self.goals = replace(self.goals, **proposal.goals)
+                except ValueError as e:
+                    return self._say_pre(f"Guide changes dropped ({e}); draft stands.")
+                for key, value in (("context", "max_context"), ("effective", "min_effective_tps"),
+                                   ("generation", "min_gen_tps"), ("prompt", "min_prompt_tps"),
+                                   ("latency", "max_latency_ms")):
+                    if value in proposal.goals:
+                        self.query_one(f"#t_{key}", Input).value = str(proposal.goals[value])
+                if "benchmark" in proposal.goals:
+                    self.query_one("#t_benchmark", Select).value = proposal.goals["benchmark"]
+                if proposal.config:
+                    try:
+                        cfgedit.apply(a.cfg, sorted(proposal.config.items()))
+                        a.cfg.save()
+                        a.config_changed()
+                    except cfgedit.ConfigError as e:
+                        self._say_pre(f"Applied to the draft; config changes rejected ({e}).")
+                        return
+                self._say_pre("Tuning guide proposal applied to the draft "
+                              + ("(config saved too)." if proposal.config else "."))
+
+            self.app.push_screen(
+                GuideProposalScreen(a.cfg.guide.model, proposal, base, goals_now), apply_it)
+
+        a.run_bg(work, label=f"Asking {a.cfg.guide.model}", group="tune-guide",
+                 exclusive=True, done=done,
+                 failed=lambda e: self._say_pre(f"Tuning guide unavailable: {e}")
+                 if self.is_attached else None)
+
     @on(Button.Pressed, "#setup")
     def _back_to_setup(self) -> None:
         """Return from a refusal so settings can be corrected and confirmed again.
@@ -492,6 +565,7 @@ class TuneScreen(ModalScreen[str | None]):
         show = {
             "start": self.state == SETUP,
             "edit": self.state == SETUP,
+            "guide": self.state == SETUP and bool(self.app.cfg.guide.model.strip()),
             "setup": self.state == REFUSED,
             "cancel": self.state == RUNNING and not self._cancel.is_set(),
             "unload": self.state == REFUSED and bool(self.loaded),

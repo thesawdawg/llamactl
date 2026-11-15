@@ -6,6 +6,15 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+- Add an optional tuning guide (`advisor.py`): `guide.model` names a gateway-served
+  model that is asked once, before a measured tune, to propose starting profile,
+  goal and llamactl settings. It receives the model metadata, hardware digest,
+  draft and the model's past tuning trials, and can look up llamactl docs and
+  `llama-server --help` while deciding; proposals are validated per key through
+  the existing schema/goals/config validators and only pre-fill the reviewed
+  draft (global config changes always ask). `llamactl tune --guide|--no-guide`,
+  the tune screen's "Ask tuning guide" button, and Settings "Tuning guide model"
+  wire it up; a missing gateway or model degrades to a note, never an error.
 - Bound tuning benchmark time on slow prompt paths: a workload's cached-prefix
   prime is capped at ~60 s of prompt processing at the previously measured speed
   (the 25k harness no longer primes tens of thousands of tokens on a MoE model

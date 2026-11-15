@@ -8,13 +8,14 @@ functions and a `tick` callback so a front end can show progress and tests never
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import intents, network, planner, tuner
+from . import advisor, intents, network, planner, tuner
 from .calibration import Calibration
 from .command import effective_profile, extra_args_items, extra_setting_overrides
 from .config import ESTIMATED, PRESET_SEP, Config, Preset, Profile, StackSelection
@@ -585,6 +586,74 @@ def tuning_profile(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
         source += "; automatic slots/context resolved explicitly for repeatable measurements"
     return profile.merged(parallel=slots, ctx_size=context,
                           cpu_only=profile.cpu_only or not host.gpus), source
+
+
+def advisor_suggestion(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
+                       base: Profile, goals: TuningGoals, calibration: Calibration,
+                       gateway: Gateway, *, run: Callable[..., object] = subprocess.run
+                       ) -> advisor.GuideProposal | None:
+    """Ask the configured tuning-guide model to review a tune's starting settings.
+
+    The guide model must be served by the gateway under ``cfg.guide.model`` (a loaded or
+    sleeping entry of ``GET /models``). It sees the model, host, reviewed profile, goals,
+    the planner's estimate and recent trials, may look things up, and answers JSON that
+    `advisor.validate` splits into approved changes and rejections. Nothing is applied
+    here — the caller shows the proposal and applies what the user approves.
+
+    Args:
+        cfg: Config (``guide.model``, editable config keys and current values).
+        info: Model metadata of the model being tuned.
+        host: Hardware snapshot the tune will run on.
+        intent: What the model is being tuned for.
+        base: Reviewed starting profile.
+        goals: Current tuning goals.
+        calibration: Trial history shown to the guide.
+        gateway: Gateway serving the guide model.
+        run: ``subprocess.run``-compatible launcher for ``llama-server --help``.
+
+    Returns:
+        The validated proposal, or None when no guide model is configured.
+
+    Raises:
+        ActionError: When the gateway is down, the guide model is not loaded, the guide
+            call fails, or it never produced a usable answer.
+    """
+    name = cfg.guide.model.strip()
+    if not name:
+        return None
+    try:
+        models = gateway.models()
+    except GatewayError as e:
+        raise ActionError(f"the tuning guide needs a running gateway ({e}); "
+                          "the deterministic search works without it") from e
+    match = next((m for m in models if m.name == name), None)
+    if match is None:
+        raise ActionError(f"guide model '{name}' is not known to the gateway; set "
+                          "guide.model to a name from llamactl ps")
+    if match.state not in (LOADED, SLEEPING, LOADING):
+        raise ActionError(f"guide model '{name}' is {match.state}; "
+                          f"llamactl load {name} first")
+    plan = tuner.profile_plan(intent, info, host, base, calibration)
+    messages = advisor.build_messages(cfg, info, host, intent, base, goals, plan,
+                                      calibration.trials)
+    docs = advisor.llamactl_docs()
+    tools = {
+        "search_docs": lambda q: advisor.search_docs(q, docs),
+        "llamacpp_help": lambda q: advisor.llamacpp_help(cfg.bin_dir, q, run),
+    }
+
+    def call(msgs: list[dict]) -> str:
+        try:
+            return gateway.chat(name, msgs)
+        except GatewayError as e:
+            raise ActionError(f"the guide call failed: {e}") from e
+
+    outcome = advisor.advise(messages, call, tools)
+    if outcome.proposal is None:
+        raise ActionError(f"the tuning guide gave no usable answer ({outcome.error}); "
+                          "the deterministic search works without it")
+    return advisor.validate(outcome.proposal, cfg, tool_log=outcome.tool_log,
+                            attempts=outcome.attempts)
 
 
 def tune_refusal(cfg: Config, model: str, intent_key: str, *, base: Profile | None = None,

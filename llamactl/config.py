@@ -333,6 +333,34 @@ class GatewaySettings:
 
 
 @dataclass
+class GuideSettings:
+    """The tuning guide: a gateway-served model asked to propose tune settings.
+
+    Attributes:
+        model: Served name clients call (``alias`` or ``alias@preset``); the guide is
+            off while empty.
+    """
+
+    model: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "GuideSettings":
+        """Build settings from JSON, ignoring unknown keys and falling back on bad values.
+
+        Args:
+            data: Raw dict from the config file.
+
+        Returns:
+            The settings.
+        """
+        return cls(model=str(data.get("model", "")) if isinstance(data, dict) else "")
+
+    def to_dict(self) -> dict:
+        """Serialise to a JSON-able dict."""
+        return asdict(self)
+
+
+@dataclass
 class StackSelection:
     """The agent stack: a generative LLM and a System One model served together.
 
@@ -400,6 +428,7 @@ class Config:
     onboarded: bool = False
     wsl_windows_ram: int | None = None       # bytes; None = not asked, 0 = skipped
     stack: StackSelection | None = None      # the agent stack, when one was set up
+    guide: GuideSettings = field(default_factory=GuideSettings)
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Config":
@@ -429,6 +458,7 @@ class Config:
             wsl_windows_ram=(int(raw["wsl_windows_ram"])
                              if isinstance(raw.get("wsl_windows_ram"), int) else None),
             stack=StackSelection.from_dict(raw.get("stack")),
+            guide=GuideSettings.from_dict(raw.get("guide") or {}),
         )
         if isinstance(version, int) and version >= 3:
             for path, data in (raw.get("models") or {}).items():
@@ -470,6 +500,7 @@ class Config:
             "gateway": self.gateway.to_dict(),
             "onboarded": self.onboarded,
             "wsl_windows_ram": self.wsl_windows_ram,
+            "guide": self.guide.to_dict(),
         } | ({"stack": self.stack.to_dict()} if self.stack else {})
 
     @staticmethod
