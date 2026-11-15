@@ -530,6 +530,18 @@ def test_models_bad_answer(env) -> None:
         env.gw.models()
 
 
+def test_chat_posts_to_v1_and_outlives_the_management_timeout(env) -> None:
+    """chat waits while the router loads/generates: 10 s would kill the tuning guide."""
+    started(env)
+    env.http.routes[("POST", "/v1/chat/completions")] = FakeResponse(
+        200, {"choices": [{"message": {"content": '{"action": "recommend"}'}}]})
+    out = env.gw.chat("qwen3-8b", [{"role": "user", "content": "hi"}])
+    assert out == '{"action": "recommend"}'
+    req = env.http.requests[-1]
+    assert req["path"] == "/v1/chat/completions" and req["timeout"] == gateway.CHAT_TIMEOUT
+    assert req["json"]["model"] == "qwen3-8b" and req["json"]["temperature"] == 0
+
+
 # --------------------------------------------------------------------------- load / unload / reload
 
 def test_load_and_unload_post_the_model_name(env) -> None:

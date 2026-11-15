@@ -33,6 +33,7 @@ STATE_FILE = CONFIG_DIR / "gateway.json"
 PRESETS_FILE = CONFIG_DIR / "gateway.ini"
 LOG_NAME = "gateway.log"
 HTTP_TIMEOUT = 10.0
+CHAT_TIMEOUT = 900.0        # chat may wait while the router loads the model on demand
 STOP_TIMEOUT = 15.0
 SETTLE_SECONDS = 1.0
 
@@ -720,6 +721,9 @@ class Gateway:
         try:
             with self._http(base_url=st.url, headers=headers, timeout=HTTP_TIMEOUT) as client:
                 return client.request(method, path, **kwargs)
+        except httpx.TimeoutException as e:
+            raise GatewayError(f"the gateway at {st.url} did not answer {method} {path} "
+                               f"in time: {e}") from e
         except httpx.HTTPError as e:
             raise GatewayError(f"the gateway at {st.url} is not reachable: {e}") from e
 
@@ -765,7 +769,7 @@ class Gateway:
         Raises:
             GatewayError: When the gateway is down, rejects or answers badly.
         """
-        r = self._request("POST", "/v1/chat/completions", json={
+        r = self._request("POST", "/v1/chat/completions", timeout=CHAT_TIMEOUT, json={
             "model": model, "messages": messages, "temperature": 0, "stream": False,
             "max_tokens": max_tokens})
         if r.status_code >= 400:
