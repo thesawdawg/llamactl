@@ -19,7 +19,7 @@ from llamactl.measure import ERR_ARGS, ERR_OOM, Measurement
 from llamactl.tuner import (HOW_ALL_GPU, HOW_CTX_DOWN, HOW_CTX_UP, HOW_KV_Q8, HOW_MOE_BACK,
                             HOW_MORE_RAM, HOW_PLAN, HOW_SPILL, HOW_THREADS, Candidate,
                             SearchSpace, TrialEvent, TuneResult, choose_best, next_candidate,
-                            preflight, save_result, tune)
+                            preflight, save_result, slow_prompt_note, tune)
 
 GB = 1e9
 
@@ -572,3 +572,13 @@ def test_moe_split_search_raises_and_trims_n_cpu_moe() -> None:
     assert r.best.how == HOW_MOE_BACK
     assert r.ok and r.best.profile.n_cpu_moe == 13      # the lowest count that fits
     assert "ran out of memory" in r.why
+
+
+def test_slow_prompt_note_fires_only_for_ram_moe_work(dense8b: ModelInfo) -> None:
+    """The lighter-suite hint applies to MoE models with work planned off the GPU."""
+    moe = dataclasses.replace(dense8b, expert_count=8)
+    assert slow_prompt_note(moe, Profile(n_cpu_moe=4), "normal")
+    assert slow_prompt_note(moe, Profile(gpu_layers="auto"), "full")
+    assert not slow_prompt_note(moe, Profile(n_cpu_moe=4), "quick")
+    assert not slow_prompt_note(moe, Profile(gpu_layers="all"), "normal")
+    assert not slow_prompt_note(dense8b, Profile(n_cpu_moe=4), "normal")

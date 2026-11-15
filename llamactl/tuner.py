@@ -79,6 +79,8 @@ WARMUP_TOKENS = 2048      # one discarded request so kernel init and clock ramp 
 WARMUP_PREDICT = 8
 PRIME_PREDICT = 1         # prefix priming/eviction generates one token to settle the slot
 NEAR_FLOOR = 1.15         # within 15% of an enabled floor: retest, keep the median of 3
+PRIME_BUDGET_S = 60.0     # one cached-prefix prime stays under ~60 s of prompt processing
+RESAMPLE_TURN_S = 30.0    # near-floor retesting only while one extra turn costs under ~30 s
 SETTLE_MAX = 4.0          # seconds to wait for device memory release after a stop
 SETTLE_POLL = 0.25
 CTX_BISECT_TOL = 0.05     # stop bisecting once the open interval is within ~5% of hi
@@ -1180,6 +1182,29 @@ def save_result(cfg: Config, model: str | Path, result: TuneResult, calibration:
     cfg.save()
 
 
+def slow_prompt_note(info: ModelInfo, profile: Profile, benchmark: str) -> str:
+    """Advise a lighter benchmark suite when prompt work will run from RAM.
+
+    A MoE model whose experts (or layers, on a partial placement) live in system RAM
+    streams those weights over the memory bus for every prompt token, so the normal
+    and full suites — whose workloads prime tens of thousands of tokens — can take
+    minutes per launch. The quick suite answers the same floors on a 2k turn.
+
+    Args:
+        info: Model metadata.
+        profile: The candidate's launch settings.
+        benchmark: The selected workload suite ("quick", "normal" or "full").
+
+    Returns:
+        A hint sentence, or "" when prompts are expected to run at GPU speed.
+    """
+    if (info.expert_count > 0 and (profile.n_cpu_moe > 0 or profile.gpu_layers != "all")
+            and benchmark != "quick"):
+        return ("MoE work will run from RAM, so long-prompt workloads are slow to "
+                "process; the quick benchmark suite keeps trials short")
+    return ""
+
+
 def preflight(plan: Plan, host: Host) -> str | None:
     """Refuse a tune when free memory is clearly below what the plan needs.
 
@@ -1693,7 +1718,12 @@ class ServerRunner:
         KV cache plus a turn's new input and generation (`TURN_TOKENS` delta + the
         generated answer). Occupancies at or under `TURN_TOKENS` have no prefix to
         reuse and are measured cold. One warmup request runs first so kernel
-        initialization and clock ramp are not charged to the first workload.
+        initialization and clock ramp are not charged to the first workload. A
+        workload's prime is capped at ~`PRIME_BUDGET_S` seconds of prompt processing
+        at the previously measured speed, so models with slow prompt paths (MoE
+        experts or layers in RAM) still cover the same occupancies in bounded time;
+        near-floor retesting is likewise skipped when one extra turn would exceed
+        `RESAMPLE_TURN_S`.
 
         Args:
             client: Trial server HTTP client.
@@ -1740,15 +1770,24 @@ class ServerRunner:
         # its result is discarded so those costs land outside the measured turns.
         self._prime(client, tokens[:min(WARMUP_TOKENS, maximum)], WARMUP_PREDICT)
         results: list[WorkloadMeasurement] = []
+        prompt_tps = 0.0            # the previous workload's prompt speed; bounds the next prime
         for label, wanted in requested:
             count = min(max(1, wanted), available)
-            if count < wanted:
-                label += f" (reduced to {count} input tokens for this context)"
+            note = f" (reduced to {count} input tokens for this context)" if count < wanted else ""
+            if prompt_tps:
+                scaled = TURN_TOKENS + int(prompt_tps * PRIME_BUDGET_S)
+                if count > scaled:
+                    count = scaled
+                    note = (f" (capped at {count} input tokens: ~{PRIME_BUDGET_S:.0f} s of "
+                            f"prompt at {prompt_tps:.0f} tok/s)")
+            label += note
             prefix = max(0, count - TURN_TOKENS)
             samples: list[WorkloadMeasurement] = []
             for attempt in range(3):
-                if attempt and not self._near_floor(samples[0]):
-                    break               # comfortably above every floor: one sample is enough
+                if attempt and (not self._near_floor(samples[0])
+                                or (count - prefix) / max(1.0, samples[0].prompt_tps)
+                                > RESAMPLE_TURN_S):
+                    break               # above every floor, or one more turn is too slow to repeat
                 if cancel and cancel():
                     raise ValueError(f"{ERR_CANCELLED}: stopped between workloads")
                 if prefix:
@@ -1758,6 +1797,7 @@ class ServerRunner:
                 samples.append(self._turn(client, label, tokens[:count], output, prefix))
             keep = sorted(samples, key=lambda w: w.effective_tps)[len(samples) // 2]
             results.append(replace(keep, samples=len(samples)))
+            prompt_tps = keep.prompt_tps or prompt_tps
         return tuple(results)
 
     @staticmethod

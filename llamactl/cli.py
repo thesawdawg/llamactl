@@ -36,7 +36,7 @@ from .hardware import Host
 from .render import Style
 from .serving import http_health
 from .sessions import Session, SessionStore
-from .tuner import Runner, ServerRunner
+from .tuner import Runner, ServerRunner, slow_prompt_note
 
 EXIT_OK, EXIT_FAILURE, EXIT_USAGE = 0, 1, 2
 DEFAULT_TAIL = 40
@@ -633,6 +633,8 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
             value = "Set" if value else "Empty"
         sv.note(f"  {setting.key} = {value}")
     sv.note(f"Goals: {goals.to_dict()}; optimizer may change: {', '.join(sorted(policy.adjustable))}")
+    if note := slow_prompt_note(info, base, goals.benchmark):
+        sv.note(note + " (--benchmark quick).")
     if info.is_decision:
         from .decision import DECISION_HELP
         sv.note(DECISION_HELP)
@@ -945,6 +947,8 @@ def cmd_stack(args: argparse.Namespace, sv: Services) -> int:
             raise CliError(f"cannot tune {alias}: {refusal}")
         partner = "its partner's memory is reserved" if choice.decision else \
                   "no partner reserved"
+        if note := slow_prompt_note(member.info, base, goals.benchmark):
+            sv.note(f"{alias}: {note} (--benchmark quick).")
         sv.note(f"tuning {alias} for {member.intent.key} ({source}; {partner}): up to "
                 f"{args.trials} trials, each launches llama-server (Ctrl-C cancels)")
         try:

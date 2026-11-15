@@ -258,6 +258,7 @@ class TuneScreen(ModalScreen[str | None]):
                     yield Select([("Quick", "quick"), ("Normal", "normal"), ("Full", "full")],
                                  value="normal", allow_blank=False, id="t_benchmark",
                                  disabled=self.info.is_embedding)
+                    yield Static("", id="t_slow_prompt", markup=False)
                     yield Checkbox("Allow cache precision / flash-attention changes", True, id="t_cache")
                     yield Checkbox("Allow GPU / expert placement changes", True, id="t_placement")
                     yield Checkbox("Allow planner to choose generation threads", True, id="t_threads")
@@ -322,6 +323,7 @@ class TuneScreen(ModalScreen[str | None]):
                            ("latency", self.goals.max_latency_ms)):
             self.query_one(f"#t_{key}", Input).value = str(value)
         self.query_one("#t_benchmark", Select).value = self.goals.benchmark
+        self._slow_prompt_hint()
         self._show_setup()
 
     def _show_setup(self) -> None:
@@ -400,6 +402,19 @@ class TuneScreen(ModalScreen[str | None]):
         except (ValueError, OverflowError):
             return
         self.query_one("#t_context_hint", Static).update(context_guidance(self.info, self.intent, goals))
+
+    @on(Select.Changed, "#t_benchmark")
+    def _slow_prompt_hint(self) -> None:
+        """Refresh the MoE slow-prompt note when the suite or placement draft changes.
+
+        Returns:
+            None.
+        """
+        if self.base is None:
+            return
+        benchmark = str(self.query_one("#t_benchmark", Select).value)
+        self.query_one("#t_slow_prompt", Static).update(
+            tuner.slow_prompt_note(self.info, self.base, benchmark))
 
     @on(Button.Pressed, "#edit")
     def _edit_settings(self) -> None:

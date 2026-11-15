@@ -659,6 +659,35 @@ def test_a_sample_near_the_floor_is_retested_and_the_median_stands(
     assert m.effective_tps >= 20.0                       # the median passes, the dip does not
 
 
+def test_a_slow_prompt_path_caps_the_big_workload(world: World, model: Path) -> None:
+    """A model whose prompt processing is slow keeps its primes under the time budget.
+
+    With ~80 tok/s the 25k harness is capped to about a minute of prompt work, so MoE
+    trials with experts in RAM stay bounded instead of priming 23k tokens.
+    """
+    world.routes[("POST", "/tokenize")] = Resp(200, {"tokens": list(range(40000))})
+    kv_slot(world, pp=80.0, gen=20)
+    m = make(world, goals=TuningGoals(benchmark="normal")).measure(
+        model, Profile(ctx_size=32768))
+    assert m.ok, m.error
+    capped = tuner.TURN_TOKENS + int(80.0 * tuner.PRIME_BUDGET_S)
+    big = m.workloads[1]
+    assert big.occupancy_tokens == capped and "capped" in big.label
+    prime, turn = [r["json"] for r in world.requests if r["path"] == "/completion"][-2:]
+    assert len(prime["prompt"]) == capped - tuner.TURN_TOKENS
+    assert len(turn["prompt"]) == capped
+
+
+def test_near_floor_resampling_is_bounded_by_turn_cost(world: World, model: Path) -> None:
+    """On a slow prompt path a near-floor turn is not repeated three times."""
+    world.routes[("POST", "/tokenize")] = Resp(200, {"tokens": list(range(40000))})
+    kv_slot(world, pp=30.0, gen=10, advance=5.0)      # effective 20 t/s: right at the floor
+    m = make(world, goals=TuningGoals(benchmark="normal")).measure(
+        model, Profile(ctx_size=32768))
+    assert m.ok, m.error
+    assert all(w.samples == 1 for w in m.workloads)   # 2k at 30 tok/s already costs ~68 s
+
+
 def test_a_cancel_between_workload_requests_stops_the_trial(world: World, model: Path) -> None:
     world.routes[("POST", "/tokenize")] = Resp(200, {"tokens": list(range(40000))})
     kv_slot(world, gen=100)

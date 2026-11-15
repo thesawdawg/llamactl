@@ -6,6 +6,12 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+- Bound tuning benchmark time on slow prompt paths: a workload's cached-prefix
+  prime is capped at ~60 s of prompt processing at the previously measured speed
+  (the 25k harness no longer primes tens of thousands of tokens on a MoE model
+  with experts in RAM), and near-floor retesting is skipped when one extra turn
+  would exceed ~30 s. Tune setup and `llamactl tune`/`stack` note the quick suite
+  when a MoE model's prompt work will run from RAM.
 - Add the agent stack: `llamactl stack` picks an LLM and a System One (decision) model
   that stay loaded together, planned and tuned with each member's memory reserved from
   the other (`Device.reserved`). Saving activates both presets, stores `stack` in the

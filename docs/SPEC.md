@@ -964,9 +964,15 @@ turn time — the turn's new input processing plus generation. Requests above th
 turn delta are primed first, so the prefix is served from the KV cache and only the
 delta is processed, matching how real clients behave. One discarded warmup request
 runs before measurement; a workload whose result lands within 15% of an enabled
-floor is sampled three times and the median counts. Quick tests a ~2k turn; Normal
-adds a turn at ~25k occupancy; Full tests 5/25/50/75/95% occupancy with room
-reserved for output and harness compaction. Each required workload must pass.
+floor is sampled three times and the median counts — unless one extra turn would
+cost over ~30 s of prompt processing at the measured speed, in which case the
+single sample stands. A workload's cached-prefix prime is likewise capped at about
+a minute of prompt processing at the previous workload's measured speed, so models
+whose prompt path runs from RAM (MoE experts or a partial placement) still cover
+the same occupancies in bounded time; tune setup and the CLI note this and suggest
+the quick suite. Quick tests a ~2k turn; Normal adds a turn at ~25k occupancy;
+Full tests 5/25/50/75/95% occupancy with room reserved for output and harness
+compaction. Each required workload must pass.
 Increase context toward the maximum; a failure bounds the search — memory failures
 first walk the placement ladder (more experts to RAM, q8_0 KV, llama.cpp placement),
 then the context is bisected against the largest proven pass until the open
