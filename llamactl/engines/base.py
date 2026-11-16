@@ -101,12 +101,15 @@ class Upstream:
         auth_header: ``Authorization`` header the upstream wants; "" for none.
         start: Launches the process for managed engines; a no-op for attached ones.
         stop: Stops it; a no-op for attached ones.
+        max_concurrent: Requests the upstream serves at once; 0 = unlimited
+            (single-request engines like whisper-server use 1).
     """
 
     url: str
     auth_header: str
     start: Callable[[], None]
     stop: Callable[[], None]
+    max_concurrent: int = 0
 
 
 class Engine(Protocol):

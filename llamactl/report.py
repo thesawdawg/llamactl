@@ -405,7 +405,7 @@ def stats_data(records: list[metrics.RequestRecord], by: str = "user", days: int
 
     Args:
         records: The metrics records (already filtered by time).
-        by: Grouping: "user", "model", "day" or "endpoint".
+        by: Grouping: "user", "model", "day", "endpoint" or "engine".
         days: Days of history the records cover (0 = all).
 
     Returns:

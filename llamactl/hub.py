@@ -57,9 +57,11 @@ class HubModel:
             first of `engines`.
         caps: Capabilities of the chosen engine's `EngineModel`.
         fit: One of the ``FIT_*`` values.
-        fit_source: Which rule produced `fit`: "planner", "engine" or "size".
+        fit_source: Which rule produced `fit`: "planner", "engine" or "size"
+            ("" when `build` ran with ``assess_fit=False``).
         fit_reason: One line naming the numbers behind `fit`.
         present: Files exist (or the engine reports the model).
+        engine_model: The chosen engine's `EngineModel`, for `engine.upstream`.
     """
 
     key: str
@@ -76,6 +78,7 @@ class HubModel:
     fit_source: str
     fit_reason: str
     present: bool
+    engine_model: EngineModel
 
 
 def head_digest(path: Path, size: int = HEAD_BYTES) -> str:
@@ -147,7 +150,8 @@ class _Contribution:
     model: EngineModel
 
 
-def build(cfg: Config, engines: Sequence[Engine], host: Host, *,
+def build(cfg: Config, engines: Sequence[Engine], host: Host | None, *,
+          assess_fit: bool = True,
           fit_gguf: Callable[[Path, str], tuple[str, str]] | None = None,
           digest: Callable[[Path], str] = head_digest) -> list[HubModel]:
     """Merge every engine's `models()` into hub entries.
@@ -159,7 +163,9 @@ def build(cfg: Config, engines: Sequence[Engine], host: Host, *,
     Args:
         cfg: The config (aliases, `ModelEntry.engine`, default intent, headroom).
         engines: Engine objects of the detected, enabled, implemented engines.
-        host: Host snapshot.
+        host: Host snapshot (may be None only with ``assess_fit=False``).
+        assess_fit: Assess fit verdicts; False (the supervisor's route build) skips all
+            planning and hardware probing — every entry gets ``unknown``/""/"".
         fit_gguf: (path, intent key) -> (verdict, label) for llama.cpp-family models;
             the default plans with `actions.plan_for`, the call `report.model_row` uses.
         digest: Content digest of a file's head, consulted only on size collisions.
@@ -167,10 +173,11 @@ def build(cfg: Config, engines: Sequence[Engine], host: Host, *,
     Returns:
         One `HubModel` per entry, sorted by key.
     """
-    fit_gguf = fit_gguf or _default_fit_gguf(cfg, host)
+    if assess_fit:
+        fit_gguf = fit_gguf or _default_fit_gguf(cfg, host)
     groups = _groups(cfg, engines, digest)
     taken = {e.alias for e in cfg.models.values() if e.alias}
-    return [_hub_model(cfg, host, g, taken, fit_gguf)
+    return [_hub_model(cfg, host, g, taken, fit_gguf, assess_fit)
             for g in sorted(groups, key=_sort_key)]
 
 
@@ -232,8 +239,9 @@ def _first_ref(g: list[_Contribution]) -> str:
     return f"{name}:{next(c.model.ref for c in g if c.engine.name == name)}"
 
 
-def _hub_model(cfg: Config, host: Host, g: list[_Contribution], taken: set[str],
-               fit_gguf: Callable[[Path, str], tuple[str, str]]) -> HubModel:
+def _hub_model(cfg: Config, host: Host | None, g: list[_Contribution], taken: set[str],
+               fit_gguf: Callable[[Path, str], tuple[str, str]] | None,
+               assess_fit: bool) -> HubModel:
     """Assemble one `HubModel` from a merged contribution group.
 
     Aliases: a configured `cfg.models[key].alias` wins; otherwise one is derived from the
@@ -257,12 +265,16 @@ def _hub_model(cfg: Config, host: Host, g: list[_Contribution], taken: set[str],
         taken.add(alias)
     kind, size = chosen_c.model.kind, max((c.model.size for c in g), default=0)
     served = alias if chosen in _PATH_KEYED else f"{chosen}/{alias}"
-    fit, source, reason = _fit(cfg, host, paths, names, chosen_c, kind, size, fit_gguf)
+    if assess_fit:
+        fit, source, reason = _fit(cfg, host, paths, names, chosen_c, kind, size, fit_gguf)
+    else:
+        fit, source, reason = FIT_UNKNOWN, "", ""
     return HubModel(key=key, alias=alias, served=served, kind=kind, size=size,
                     format="gguf" if paths else "", paths=tuple(paths), engines=names,
                     engine=chosen, caps=chosen_c.model.caps,
                     fit=fit, fit_source=source, fit_reason=reason,
-                    present=any(p.exists() for p in paths) if paths else True)
+                    present=any(p.exists() for p in paths) if paths else True,
+                    engine_model=chosen_c.model)
 
 
 def _fit(cfg: Config, host: Host, paths: list[Path], names: tuple[str, ...],

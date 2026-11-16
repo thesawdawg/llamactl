@@ -471,7 +471,7 @@ def render_stats(d: dict, style: Style) -> str:
     if not t["requests"]:
         return f"No gateway requests recorded in {span}."
     label = {"user": "USER", "model": "MODEL", "day": "DAY",
-             "endpoint": "ENDPOINT"}.get(d["by"], "KEY")
+             "endpoint": "ENDPOINT", "engine": "ENGINE"}.get(d["by"], "KEY")
 
     def row(g: dict) -> list:
         """One table row from an aggregate dict (with ``key``)."""

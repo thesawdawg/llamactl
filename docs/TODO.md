@@ -348,19 +348,19 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 34 - Supervisor routing (SPEC 22.4)
 
-- [ ] Route table from config, rebuilt on the config-mtime refresh; `<engine>/<alias>`
+- [x] Route table from config, rebuilt on the config-mtime refresh; `<engine>/<alias>`
   served names, llama.cpp names unchanged
-- [ ] Request model from JSON or `multipart/form-data` (`email.parser`, bytes forwarded
+- [x] Request model from JSON or `multipart/form-data` (`email.parser`, bytes forwarded
   unchanged); other bodies go to the default route instead of 400
-- [ ] Path-to-capability map; 400 naming the endpoints a model does serve
-- [ ] Merged `GET /v1/models` with `llamactl: {engine, kind, caps}`; router `GET /models`
+- [x] Path-to-capability map; 400 naming the endpoints a model does serve
+- [x] Merged `GET /v1/models` with `llamactl: {engine, kind, caps}`; router `GET /models`
   unchanged
-- [ ] Managed upstream start on first lease, health wait, idle stop after
+- [x] Managed upstream start on first lease, health wait, idle stop after
   `gateway.sleep_idle`; per-upstream queue for single-request engines
-- [ ] Upstream auth header from `secrets.json`; never echoed
-- [ ] `RequestRecord.engine`, per-engine usage sniffers, `stats --by engine`
-- [ ] Active stack restriction applies to every engine
-- [ ] Focused checks: routing by name, multipart model read, capability refusal, merged
+- [x] Upstream auth header from `secrets.json`; never echoed
+- [x] `RequestRecord.engine`, per-engine usage sniffers, `stats --by engine`
+- [x] Active stack restriction applies to every engine
+- [x] Focused checks: routing by name, multipart model read, capability refusal, merged
   models, auth header replacement, idle stop with a fake clock
 
 ## Phase 35 - Shared memory budget (SPEC 22.5)

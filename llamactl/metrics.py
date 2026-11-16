@@ -52,8 +52,10 @@ class RequestRecord:
         path: Request path without the query.
         endpoint: `classify(path)`: chat, completion, embeddings, rerank, models, health
             or other.
-        model: Resolved served name (``alias`` / ``alias@preset``); "" when the request
-            named no model.
+        model: Resolved served name (``alias`` / ``alias@preset`` / ``<engine>/<alias>``);
+            "" when the request named no model.
+        engine: The engine that served the request ("llamacpp" for the router path);
+            "" on records written before engines existed.
         stream: The client asked for a streaming response.
         status: HTTP status sent back (upstream's while forwarding succeeded).
         user: Who asked: a display name, an upstream id, "local" for a loopback peer or
@@ -76,6 +78,7 @@ class RequestRecord:
     path: str = ""
     endpoint: str = ""
     model: str = ""
+    engine: str = ""
     stream: bool = False
     status: int = 0
     user: str = ""
@@ -440,6 +443,8 @@ def _group_key(rec: RequestRecord, by: str) -> str:
         return rec.model or "(no model)"
     if by == "endpoint":
         return rec.endpoint or "other"
+    if by == "engine":
+        return rec.engine or "llamacpp"
     return rec.user or "(unknown)"
 
 
@@ -477,7 +482,7 @@ def aggregate(records: Iterable[RequestRecord], by: str = "user") -> dict[str, A
 
     Args:
         records: The records (iterable consumed once).
-        by: "user", "model", "day" or "endpoint".
+        by: "user", "model", "day", "endpoint" or "engine".
 
     Returns:
         ``groups`` (rows sorted by total tokens, then key) and ``totals`` (one row plus

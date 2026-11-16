@@ -1073,7 +1073,7 @@ def cmd_ps(args: argparse.Namespace, sv: Services) -> int:
 
 
 def cmd_stats(args: argparse.Namespace, sv: Services) -> int:
-    """``llamactl stats``: what the gateway served, by user, model, day or endpoint."""
+    """``llamactl stats``: what the gateway served, by user, model, day, endpoint or engine."""
     cutoff = 0.0 if args.since <= 0 else sv.now() - args.since * 86400
     records = list(metrics_mod.read(metrics_mod.REQUESTS_FILE, cutoff))
     sv.emit(args.json, report.stats_data(records, args.by, args.since),
@@ -1837,10 +1837,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="generate a gateway API key, save it and print it once")
     add("ps", cmd_ps, "show gateway models and standalone servers", json_out=True)
     sp = add("stats", cmd_stats, "request usage the gateway recorded: tokens by user, "
-             "model, day or endpoint", json_out=True)
+             "model, day, endpoint or engine", json_out=True)
     sp.add_argument("--since", type=int, default=7, metavar="DAYS",
                     help="days of history to include (0 = all; default 7)")
-    sp.add_argument("--by", choices=("user", "model", "day", "endpoint"), default="user",
+    sp.add_argument("--by", choices=("user", "model", "day", "endpoint", "engine"),
+                    default="user",
                     help="group rows by (default: user)")
     sp = add("engines", cmd_engines, "detected inference engines; "
              "enable/disable them and manage their API keys", json_out=True)

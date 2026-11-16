@@ -18,11 +18,11 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterator
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit
 
 import httpx
 
-from . import config, gateway
+from . import config, gateway, hub as hub_mod, routing
 from .config import Config
 from .gateway import FAILED, LOADED, LOADING, SLEEPING, UNLOADED, Gateway, GatewayError
 from .metrics import MetricsLog, RequestRecord, UsageSniffer, excluded, new_record
@@ -30,6 +30,11 @@ from .metrics import MetricsLog, RequestRecord, UsageSniffer, excluded, new_reco
 HOP_HEADERS = frozenset({"connection", "keep-alive", "proxy-authenticate",
                          "proxy-authorization", "te", "trailer", "transfer-encoding",
                          "upgrade", "host", "x-llamactl-control"})
+
+
+def _llamactl_block(model: hub_mod.HubModel) -> dict[str, Any]:
+    """The ``llamactl`` detail object a merged ``/v1/models`` entry carries."""
+    return {"engine": model.engine, "kind": model.kind, "caps": sorted(model.caps)}
 
 
 class BackendGateway(Gateway):
@@ -263,7 +268,8 @@ class SupervisorServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], controller: AdmissionController,
                  api_key: str, control_token: str, backend_url: str,
-                 metrics: MetricsLog | None = None) -> None:
+                 metrics: MetricsLog | None = None,
+                 routes: routing.RouteCache | None = None) -> None:
         """Bind the gateway's public address.
 
         Args:
@@ -274,11 +280,15 @@ class SupervisorServer(ThreadingHTTPServer):
             backend_url: Private router URL.
             metrics: Request-metrics sink; the default writes ``requests.jsonl`` in the
                 state directory.
+            routes: Non-router route table; the default rebuilds one from config and
+                engine detection.
         """
         self.controller = controller
         self.api_key, self.control_token = api_key, control_token
         self.backend_url = backend_url
         self.metrics = metrics if metrics is not None else MetricsLog()
+        self.routes = routes if routes is not None else \
+            routing.RouteCache(config.CONFIG_FILE, controller.backend.cfg)
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, SupervisorHandler)
@@ -373,9 +383,8 @@ class SupervisorHandler(BaseHTTPRequestHandler):
         try:
             body = self._body()
             parsed = urlsplit(self.path)
-            data = json.loads(body) if body else {}
-            if not isinstance(data, dict):
-                data = {}
+            content_type = self.headers.get("Content-Type", "")
+            data = self._request_data(content_type, body, parsed)
             if parsed.path.startswith("/__llamactl/"):
                 token = self.headers.get("X-Llamactl-Control", "")
                 if not token or not hmac.compare_digest(token, self.server.control_token):
@@ -390,6 +399,7 @@ class SupervisorHandler(BaseHTTPRequestHandler):
             if gw.metrics and not excluded(parsed.path, gw.metrics_exclude):
                 rec = new_record(self.command, parsed.path, self.headers, data,
                                  self.client_address[0])
+                rec.engine = "llamacpp"
                 if not gw.metrics_users:
                     rec.user = rec.user_id = rec.chat_id = rec.client = ""
             if parsed.path == "/models" and "reload" in parse_qs(parsed.query):
@@ -401,15 +411,33 @@ class SupervisorHandler(BaseHTTPRequestHandler):
                 if rec is not None:
                     rec.status = 200
                 return self._json(200, self.server.controller.control(action, str(data.get("model", ""))))
+            if self.command == "GET" and parsed.path == "/v1/models":
+                return self._forward_models(rec)
             if self.command == "POST":
-                model = data.get("model")
-                with self.server.controller.lease(
-                        model if isinstance(model, str) else None) as served:
-                    if rec is not None:
-                        rec.model = served
-                    self._forward(body, rec)
+                model = routing.request_model(content_type, body)
+                table = route = None
+                if model and "/" in model:      # llama.cpp names never touch the route table
+                    table = self.server.routes.current(self.server.controller.backend.cfg)
+                    route = table.resolve(model)
+                if route is None or table is None:
+                    with self.server.controller.lease(model) as served:
+                        if rec is not None:
+                            rec.model = served
+                        self._forward(body, rec)
+                else:
+                    self._route_forward(route, table, parsed.path, body, rec)
             else:
                 self._forward(body, rec)
+        except routing.RouteNotFound as exc:
+            if not self.response_started:
+                if rec is not None:
+                    rec.status = 404
+                self._json(404, {"error": str(exc)})
+        except routing.RouteForbidden as exc:
+            if not self.response_started:
+                if rec is not None:
+                    rec.status = 403
+                self._json(403, {"error": str(exc)})
         except (ValueError, TypeError) as exc:
             if not self.response_started:
                 if rec is not None:
@@ -434,14 +462,146 @@ class SupervisorHandler(BaseHTTPRequestHandler):
                 rec.ms = int((time.monotonic() - started) * 1000)
                 self.server.metrics.append(rec)
 
-    def _forward(self, body: bytes, rec: RequestRecord | None) -> None:
-        """Stream the private response without holding the model admission lock.
+    def _request_data(self, content_type: str, body: bytes,
+                      parsed: SplitResult) -> dict[str, Any]:
+        """The request body parsed as a JSON object, for the endpoints that still need it.
+
+        Management endpoints (``/__llamactl/``, ``/models`` reload/load/unload) and
+        bodies labelled JSON parse strictly — an unparseable body stays a 400 as before.
+        Unlabelled inference bodies parse leniently; other content types yield {} and
+        their model name comes from `routing.request_model` instead.
+
+        Args:
+            content_type: The request's Content-Type header.
+            body: Raw request bytes.
+            parsed: The split request URL.
+
+        Returns:
+            The body as a dict ({} for absent, non-dict or non-JSON bodies).
+        """
+        if not body:
+            return {}
+        management = parsed.path.startswith("/__llamactl/") or \
+            parsed.path in ("/models/load", "/models/unload") or \
+            (parsed.path == "/models" and "reload" in parse_qs(parsed.query))
+        ct = content_type.lower()
+        if management or "application/json" in ct:
+            raw = json.loads(body)
+            return raw if isinstance(raw, dict) else {}
+        if not ct.split(";", 1)[0].strip():
+            try:
+                raw = json.loads(body)
+            except ValueError:
+                return {}
+            return raw if isinstance(raw, dict) else {}
+        return {}
+
+    def _route_forward(self, route: routing.Route, table: routing.RouteTable,
+                       path: str, body: bytes, rec: RequestRecord | None) -> None:
+        """Forward a ``<engine>/<alias>`` request to its engine's upstream.
+
+        Args:
+            route: The resolved route.
+            table: The route table it came from (for the engine's usage sniffer).
+            path: Request path without the query.
+            body: Decoded HTTP request body.
+            rec: The request's metrics record.
+
+        Raises:
+            ValueError: When the path is beyond the model's capabilities (400).
+            GatewayError: When the upstream cannot start or load (503, its message).
+            httpx.HTTPError, OSError: Forwarding failures (the existing 502 path).
+        """
+        table.check_capability(route, path)
+        upstreams = self.server.routes.upstreams
+        try:
+            upstream = upstreams.acquire(route)
+        except (GatewayError, OSError) as exc:
+            raise GatewayError(str(exc)) from exc
+        if rec is not None:
+            rec.model = route.served
+            rec.engine = route.engine
+        try:
+            engine = table.engines[route.engine]
+            self._forward(body, rec, base_url=upstream.url.rstrip("/"),
+                          auth=routing.auth_header(route, upstream),
+                          sniffer=engine.usage)
+        finally:
+            upstreams.release(route)
+
+    def _forward_models(self, rec: RequestRecord | None) -> None:
+        """GET /v1/models: the router's list merged with non-router served names.
+
+        The router answers first — its ``/models`` stays unchanged; a 200 JSON object
+        with a ``data`` list gains a ``llamactl`` block on router entries and one
+        appended entry per non-router hub model (none while a stack is active). Any
+        other response passes through untouched.
+        """
+        headers = {key: value for key, value in self.headers.items()
+                   if key.lower() not in HOP_HEADERS and key.lower() != "content-length"}
+        started = time.monotonic()
+        with httpx.Client(timeout=gateway.HTTP_TIMEOUT) as client:
+            response = client.request("GET", self.server.backend_url + self.path,
+                                      headers=headers)
+        data: Any = None
+        if response.status_code == 200:
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+        if isinstance(data, dict) and isinstance(data.get("data"), list):
+            payload = json.dumps(self._merged_models(data)).encode()
+        else:
+            payload = response.content
+        self.send_response(response.status_code)
+        self.response_started = True
+        if rec is not None:
+            rec.status = response.status_code
+            rec.ttfb_ms = int((time.monotonic() - started) * 1000)
+        for key, value in response.headers.items():
+            if key.lower() not in HOP_HEADERS and key.lower() != "content-length":
+                self.send_header(key, value)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(payload)
+        self.close_connection = True
+
+    def _merged_models(self, data: dict[str, Any]) -> dict[str, Any]:
+        """The router's /v1/models object plus the non-router hub entries."""
+        table = self.server.routes.current(self.server.controller.backend.cfg)
+        by_served = {m.served: m for m in table.models}
+        for entry in data["data"]:
+            if isinstance(entry, dict):
+                model = by_served.get(entry.get("id"))
+                if model is not None and "/" not in model.served:
+                    entry["llamactl"] = _llamactl_block(model)
+        if not table.cfg.active_stack:
+            known = {e.get("id") for e in data["data"] if isinstance(e, dict)}
+            for served in table.non_router():
+                if served not in known:
+                    model = by_served[served]
+                    data["data"].append({"id": served, "object": "model",
+                                         "owned_by": model.engine, "created": 0,
+                                         "llamactl": _llamactl_block(model)})
+        return data
+
+    def _forward(self, body: bytes, rec: RequestRecord | None, *,
+                 base_url: str | None = None, auth: str | None = None,
+                 sniffer: Callable[[str], UsageSniffer] = UsageSniffer) -> None:
+        """Stream the upstream response without holding the model admission lock.
 
         Args:
             body: Decoded HTTP request body.
             rec: The request's metrics record (None when metrics or this route are off);
                 gets the status, time-to-first-byte and whatever usage the response
                 reports.
+            base_url: Upstream base URL; the private router when None.
+            auth: None forwards the client's headers untouched (the router path);
+                otherwise the client's Authorization and x-api-key are dropped and
+                this value becomes the Authorization header ("" sends none) — the
+                gateway's own key never reaches a third-party engine.
+            sniffer: Usage-sniffer factory for the response content type.
 
         Raises:
             httpx.HTTPError: If the upstream request fails.
@@ -449,16 +609,21 @@ class SupervisorHandler(BaseHTTPRequestHandler):
         """
         headers = {key: value for key, value in self.headers.items()
                    if key.lower() not in HOP_HEADERS and key.lower() != "content-length"}
+        if auth is not None:
+            headers = {key: value for key, value in headers.items()
+                       if key.lower() not in ("authorization", "x-api-key")}
+            if auth:
+                headers["Authorization"] = auth
         sniff: UsageSniffer | None = None
         started = time.monotonic()
         with httpx.Client(timeout=httpx.Timeout(None, connect=10)) as client:
-            with client.stream(self.command, self.server.backend_url + self.path,
-                               headers=headers, content=body) as response:
+            with client.stream(self.command, (base_url or self.server.backend_url)
+                               + self.path, headers=headers, content=body) as response:
                 self.send_response(response.status_code)
                 self.response_started = True
                 if rec is not None:
                     rec.status = response.status_code
-                    sniff = UsageSniffer(response.headers.get("content-type", ""))
+                    sniff = sniffer(response.headers.get("content-type", ""))
                 for key, value in response.headers.items():
                     if key.lower() not in HOP_HEADERS:
                         self.send_header(key, value)
@@ -539,12 +704,22 @@ def run(launch_file: Path) -> int:
         process.wait()
         server.shutdown()
 
+    reaped = threading.Event()
+
+    def reap() -> None:
+        """Stop managed upstreams idle past ``gateway.sleep_idle``, until shutdown."""
+        while not reaped.wait(5):
+            server.routes.upstreams.reap(time.monotonic())
+
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     threading.Thread(target=watch, daemon=True).start()
+    threading.Thread(target=reap, daemon=True).start()
     try:
         server.serve_forever(poll_interval=0.1)
     finally:
+        reaped.set()
+        server.routes.upstreams.stop_all()
         server.server_close()
         if process.poll() is None:
             process.terminate()
