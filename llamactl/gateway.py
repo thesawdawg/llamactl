@@ -543,12 +543,20 @@ class Gateway:
     def _saved_presets(self) -> str:
         """Render saved settings and collect unsupported/invalid preset problems.
 
+        While a stack preset is active only its member models are rendered, so
+        the router has no route to any other model.
+
         Returns:
             The desired INI before protecting running definitions.
         """
         self.problems = []
-        return render_presets(self.cfg, problems=self.problems,
+        text = render_presets(self.cfg, models=self.cfg.stack_models(),
+                              problems=self.problems,
                               blocked=self._blocked() if self._blocked else None)
+        if self.cfg.active_stack:
+            text += (f"; stack preset '{self.cfg.active_stack}' is active: "
+                     "only its models are served\n")
+        return text
 
     def _effective_sections(self, state: GatewayState) -> dict[str, str]:
         """Read effective definitions, including migration from older state files.
@@ -581,7 +589,7 @@ class Gateway:
         if state is None:
             return {}
         effective = self._effective_sections(state)
-        saved = _preset_sections(render_presets(self.cfg))
+        saved = _preset_sections(self._saved_presets())
         return {name: (effective.get(name), saved.get(name))
                 for name in effective.keys() | saved.keys()
                 if name != "*" and effective.get(name) != saved.get(name)}

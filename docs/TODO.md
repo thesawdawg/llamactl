@@ -294,3 +294,26 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
   search, proposal rendering
 - [ ] Owner: tune a model with a served guide and judge the proposals' quality;
   adjust the prompt/tooling if suggestions are generic or wrong
+
+## Phase 31 - Stack presets and selection-first flow
+
+- [x] `stack.candidates`/`stack.evaluate`: role split for the pickers and a
+  one-pair co-residency check for a user-picked combination
+- [x] `Config.stacks` + `active_stack`: named stack presets and the enforced
+  one; a pre-presets `stack` migrates into `stacks` as "default"
+- [x] `actions.save_stack`/`run_stack`/`stop_stack`: save a picked pair (its
+  members get estimated presets when missing), activate it and lift the
+  restriction
+- [x] Gateway restriction: `_saved_presets` renders only the active stack's
+  models (with a `;` marker) so the router has no route to other models; the
+  supervisor's config-mtime refresh keeps the filter
+- [x] CLI: `llamactl stack` on a TTY picks LLM then System One model with a
+  `c` compare view and solo-verdict explanations; `--save NAME`, `--use NAME`,
+  `--off`, `--presets`
+- [x] TUI: the stack screen starts with selection (saved presets, LLM list,
+  System One list, compare list) and gains Save preset / Run; the Home card
+  marks the active preset
+- [x] Focused checks: candidates/evaluate, preset lifecycle, INI restriction,
+  config round trip
+- [ ] Owner: walk the TTY pick/compare, save a preset, run it and confirm the
+  API answers only the stack's models

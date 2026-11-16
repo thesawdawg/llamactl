@@ -51,6 +51,9 @@ class Setting:
         label: Short UI label.
         hint: One line shown under the field.
         help: Multi-paragraph text for the help panel (plain ASCII).
+        details: Extended "what this affects" text for complicated settings: purpose,
+            behavior at each level and incompatible combinations. "" hides the field's
+            help button (F1 still opens the panel).
         group: Editor section.
         default: Value meaning "let llama.cpp decide" where possible.
         choices: Allowed values for CHOICE.
@@ -83,6 +86,7 @@ class Setting:
     preset_key: str = ""
     router_owned: bool = False
     negate_flag: str = ""
+    details: str = ""
 
     @property
     def scope(self) -> str:
@@ -212,7 +216,13 @@ SETTINGS: tuple[Setting, ...] = (
               "Disabled by default on GPU hosts. Tuning ignores GPU capacity and keeps every\n"
               "candidate on the CPU. Accepted settings also apply when serving this preset.\n"
               "CPU-only mode replaces GPU placement, disables auto-fit and offload, and ignores\n"
-              "tensor/expert placement. Context, cache precision, batching and threads remain editable.")),
+              "tensor/expert placement. Context, cache precision, batching and threads remain editable."),
+        details=("What this affects: where every byte of the model lives and which code path "
+                 "does the compute.\n\n"
+                 "On: weights, KV and compute all use RAM and CPU threads - the threads fields "
+                 "become the speed knobs. Off: GPU offload applies instead.\n"
+                 "Incompatible: GPU layers, tensor overrides, CPU MoE layers, tensor split and "
+                 "devices are ignored; auto-fit is disabled.")),
     Setting(
         key="ctx_size", flag="-c", preset_key="ctx-size", kind=Kind.INT, label="Context size", group=Group.MEMORY,
         hint="Total context pool (input + output), divided among slots. 0 = server/model default.",
@@ -222,7 +232,14 @@ SETTINGS: tuple[Setting, ...] = (
               "0 loads the model's trained maximum, which can be very large on modern models.\n"
               "Typical values: 4096 for short chats, 8192-32768 for long documents.\n\n"
               "Flag: -c, --ctx-size N"),
-        default=0, unset=0, step=1024, minimum=0, impact=_budget_impact),
+        default=0, unset=0, step=1024, minimum=0, impact=_budget_impact,
+        details=("What this affects: KV cache memory (grows roughly linearly with tokens, "
+                 "times slots) and how much conversation or document the model sees.\n\n"
+                 "Levels: 0 loads the model's trained maximum - often 128k+, usually too big "
+                 "to fit; 4096 covers short chats; 8192-32768 suits long documents and agents; "
+                 "past that the KV cost climbs fast and the cache types below matter.\n"
+                 "Interactions: the pool is divided by the slots count; quantised K/V caches "
+                 "shrink its cost.")),
     Setting(
         key="gpu_layers", flag="-ngl", preset_key="n-gpu-layers", kind=Kind.STR, label="GPU layers", group=Group.MEMORY,
         hint="Layers kept in VRAM: 'all', 'auto' or a number. Higher = faster, needs more VRAM.",
@@ -231,7 +248,14 @@ SETTINGS: tuple[Setting, ...] = (
               "decide, a number offloads exactly that many layers.\n\n"
               "Lower it if you run out of memory; the rest runs on the CPU.\n\n"
               "Flag: -ngl, --gpu-layers N"),
-        default="all", unset="", impact=_budget_impact),
+        default="all", unset="", impact=_budget_impact,
+        details=("What this affects: how much of the model runs on the GPU.\n\n"
+                 "Levels: 'all' is fastest when weights, KV and compute fit; 'auto' lets "
+                 "llama.cpp decide; a number offloads exactly that many layers - each layer "
+                 "left on the CPU slows prompt and generation roughly in proportion.\n"
+                 "Watch out: partial offload costs speed per layer, not per byte; on MoE "
+                 "models, CPU MoE layers or tensor overrides move just the expert weights "
+                 "and usually beat a layer cut. CPU-only ignores this field.")),
     Setting(
         key="override_tensor", flag="-ot", preset_key="override-tensor", kind=Kind.STR,
         label="Tensor overrides", group=Group.MEMORY,
@@ -247,7 +271,14 @@ SETTINGS: tuple[Setting, ...] = (
               "Meant for MoE models. llamactl turns auto-fit off while it is set, and tune\n"
               "refuses presets that set it (the search places experts itself).\n\n"
               "Flag: -ot, --override-tensor <pattern>=<buffer type>,..."),
-        default="", unset=""),
+        default="", unset="",
+        details=("What this affects: which device each matching tensor is placed on.\n\n"
+                 "The first matching pattern wins and these rules are emitted before "
+                 "--n-cpu-moe, so a broad expert regex silently takes precedence over the "
+                 "CPU MoE field.\n"
+                 "Watch out: llamactl turns auto-fit off while this is set, tune refuses "
+                 "presets that use it, and CPU-only ignores it. The preview line under the "
+                 "field shows which tensors a pattern moves before you save.")),
     Setting(
         key="n_cpu_moe", flag="--n-cpu-moe", preset_key="n-cpu-moe", kind=Kind.INT, label="CPU MoE layers", group=Group.MEMORY,
         hint="Keep expert weights of the first N layers in RAM. MoE models only. 0 = off.",
@@ -256,7 +287,14 @@ SETTINGS: tuple[Setting, ...] = (
               "depends on the model and workload. Tune checks your speed floor.\n\n"
               "Only meaningful for MoE models (expert_count > 0). 0 disables.\n\n"
               "Flag: --n-cpu-moe N"),
-        default=0, unset=0, minimum=0, impact=_budget_impact),
+        default=0, unset=0, minimum=0, impact=_budget_impact,
+        details=("What this affects: VRAM use vs speed on MoE models.\n\n"
+                 "Levels: 0 keeps every expert on the GPU; N moves the experts of the first "
+                 "N layers into RAM - attention stays on the GPU, only the expert "
+                 "feed-forwards run on the CPU. Saves substantial VRAM; the speed cost "
+                 "depends on how often those experts fire.\n"
+                 "Watch out: MoE models only; a matching -ot pattern overrides it; "
+                 "CPU-only ignores it.")),
     Setting(
         key="fit", flag="-fit", preset_key="fit", kind=Kind.CHOICE, label="Auto-fit", group=Group.MEMORY,
         hint="on / off. Let llama.cpp lower unset settings (layers, context) until the model fits.",
@@ -267,7 +305,14 @@ SETTINGS: tuple[Setting, ...] = (
               "hand-made tensor split); loading then fails instead of adjusting when memory\n"
               "is short. 'on' is the llama.cpp default and is not emitted.\n\n"
               "Flag: -fit, --fit [on|off]"),
-        default="on", unset="on", choices=FIT_MODES),
+        default="on", unset="on", choices=FIT_MODES,
+        details=("What this affects: whether the model loads at all when memory is short.\n\n"
+                 "on: llama.cpp lowers settings you left unset ('all' layers to fewer, "
+                 "context 0 to smaller) until it fits, keeping the fit margin free per "
+                 "device. off: your values are exact and loading fails rather than adjust.\n"
+                 "Incompatible: llamactl forces it off while tensor overrides are set - -ot "
+                 "and -fitt fight over the same tensors. Values you set explicitly are never "
+                 "lowered either way.")),
     Setting(
         key="fit_target", flag="-fitt", preset_key="fit-target", kind=Kind.INT, label="Fit margin (MiB)",
         group=Group.MEMORY,
@@ -277,7 +322,12 @@ SETTINGS: tuple[Setting, ...] = (
               "value applies to every device. 0 leaves the flag out and uses the llama.cpp\n"
               "default of 1024 MiB. Only has an effect while auto-fit is on.\n\n"
               "Flag: -fitt, --fit-target MiB0,MiB1,..."),
-        default=0, unset=0, step=256, minimum=0),
+        default=0, unset=0, step=256, minimum=0,
+        details=("What this affects: how much headroom auto-fit leaves on each device.\n\n"
+                 "Levels: 0 uses the llama.cpp default of 1024 MiB - right for a dedicated "
+                 "machine; 2048-4096 keeps a desktop or compositor responsive; lower gives "
+                 "the model more room but risks OOM when anything else touches the GPU.\n"
+                 "Only matters while auto-fit is on.")),
     Setting(
         key="cache_type_k", flag="-ctk", preset_key="cache-type-k", kind=Kind.CHOICE, label="K cache type", group=Group.MEMORY,
         hint="KV cache data type for K. f16 default; q8_0 halves memory.",
@@ -286,7 +336,15 @@ SETTINGS: tuple[Setting, ...] = (
               "workload. q4_0 is more aggressive. Weight quantization is unchanged.\n\n"
               f"Allowed: {', '.join(CACHE_TYPES)}.\n\n"
               "Flag: -ctk, --cache-type-k TYPE"),
-        default="f16", unset="f16", choices=CACHE_TYPES, impact=_budget_impact),
+        default="f16", unset="f16", choices=CACHE_TYPES, impact=_budget_impact,
+        details=("What this affects: KV memory per token (scales with context x slots) and "
+                 "attention quality.\n\n"
+                 "Levels: f16/bf16 - full precision, the baseline; q8_0 - about half the "
+                 "memory, usually no measurable quality loss; q5_0/q5_1 - ~65% smaller, mild "
+                 "loss; q4_0/q4_1/iq4_nl - about a quarter, noticeable on long or precise "
+                 "contexts.\n"
+                 "Tip: quantise K before V - the V cache degrades output more at the same "
+                 "level.")),
     Setting(
         key="cache_type_v", flag="-ctv", preset_key="cache-type-v", kind=Kind.CHOICE, label="V cache type", group=Group.MEMORY,
         hint="KV cache data type for V. Quantised V requires flash_attn != off.",
@@ -294,7 +352,14 @@ SETTINGS: tuple[Setting, ...] = (
               "quantised V cache requires flash attention to be on or auto.\n\n"
               f"Allowed: {', '.join(CACHE_TYPES)}.\n\n"
               "Flag: -ctv, --cache-type-v TYPE"),
-        default="f16", unset="f16", choices=CACHE_TYPES, impact=_budget_impact),
+        default="f16", unset="f16", choices=CACHE_TYPES, impact=_budget_impact,
+        details=("What this affects: KV memory per token, like the K type - but the V "
+                 "cache feeds the output more directly, so quality drops faster at the "
+                 "same quantisation.\n\n"
+                 "Levels: same list as K; f16 is the safe default, q8_0 the practical "
+                 "maximum for most models, q4_* only when context is the bottleneck.\n"
+                 "Incompatible: any quantised V needs flash attention on or auto; with "
+                 "fa=off llama.cpp refuses the combination or silently keeps f16.")),
     Setting(
         key="flash_attn", flag="-fa", preset_key="flash-attn", kind=Kind.CHOICE, label="Flash attention", group=Group.MEMORY,
         hint="on / off / auto. Faster attention and lower memory on supported GPUs.",
@@ -303,7 +368,14 @@ SETTINGS: tuple[Setting, ...] = (
               "the model and backend. Quantised V needs it. 'auto' lets llama.cpp\n"
               "enable it when safe. 'off' forces the old code path.\n\n"
               "Flag: -fa, --flash-attn [on|off|auto]"),
-        default="auto", choices=FLASH_ATTN_MODES),
+        default="auto", choices=FLASH_ATTN_MODES,
+        details=("What this affects: the attention kernel: speed, workspace memory and "
+                 "which KV types are allowed.\n\n"
+                 "Levels: on - the fused kernel, typically faster and lighter, and required "
+                 "for a quantised V cache; auto - on when the model and backend support it "
+                 "(the default); off - the reference path, a fallback for backends where "
+                 "the fused kernel is wrong.\n"
+                 "Incompatible: a quantised V cache type refuses to load with fa=off.")),
     Setting(
         key="batch_size", flag="-b", preset_key="batch-size", kind=Kind.INT, label="Batch size", group=Group.MEMORY,
         hint="Logical max batch size (prompt processing). 0 = llama.cpp default (2048).",
@@ -311,7 +383,12 @@ SETTINGS: tuple[Setting, ...] = (
               "prompt ingestion. Larger batches speed up long prompts but need a bigger\n"
               "compute buffer. 0 uses the llama.cpp default of 2048.\n\n"
               "Flag: -b, --batch-size N"),
-        default=0, unset=0, step=256, minimum=0, impact=_budget_impact),
+        default=0, unset=0, step=256, minimum=0, impact=_budget_impact,
+        details=("What this affects: prompt ingestion speed and the compute buffer size.\n\n"
+                 "Levels: 0 = 2048 (llama.cpp default); bigger values prefill long prompts "
+                 "in fewer steps - good prompt TPS on large GPUs - at the cost of a larger "
+                 "compute allocation on top of weights and KV.\n"
+                 "Constraint: must stay >= the micro batch size when both are set.")),
     Setting(
         key="ubatch_size", flag="-ub", preset_key="ubatch-size", kind=Kind.INT, label="Micro batch", group=Group.MEMORY,
         hint="Physical max batch size, must be <= batch size. 0 = default (512).",
@@ -319,7 +396,13 @@ SETTINGS: tuple[Setting, ...] = (
               "actual compute. Must be <= batch_size when both are set. Smaller values reduce\n"
               "the compute buffer at the cost of slower prompt processing.\n\n"
               "Flag: -ub, --ubatch-size N"),
-        default=0, unset=0, step=128, minimum=0, impact=_budget_impact),
+        default=0, unset=0, step=128, minimum=0, impact=_budget_impact,
+        details=("What this affects: the physical chunk the batch is computed in.\n\n"
+                 "Levels: 0 = 512; raising it toward the batch size speeds up prompt "
+                 "processing on wide GPUs; lowering it shrinks the compute buffer and "
+                 "helps when memory is tight.\n"
+                 "Constraint: must be <= batch size; a larger micro batch is an "
+                 "incompatible pair llama.cpp rejects.")),
     Setting(
         key="load_mode", flag="--load-mode", preset_key="load-mode", kind=Kind.CHOICE, label="Load mode", group=Group.MEMORY,
         hint="How weights are read: auto / none / mmap / mlock / mmap+mlock / dio.",
@@ -335,7 +418,13 @@ SETTINGS: tuple[Setting, ...] = (
               "e.g. '3,1' gives the first GPU three quarters. Only shown when more than\n"
               "one GPU is present. Empty lets llama.cpp split evenly.\n\n"
               "Flag: -ts, --tensor-split N0,N1,..."),
-        default="", unset=""),
+        default="", unset="",
+        details=("What this affects: how weights divide between GPUs.\n\n"
+                 "Levels: empty splits evenly; '3,1' sends three quarters to the first "
+                 "listed device - useful on mixed cards (one fast, one slow) so the slow "
+                 "card is not the bottleneck.\n"
+                 "Watch out: needs more than one GPU; the fraction count should match the "
+                 "GPU count; CPU-only ignores it.")),
     Setting(
         key="device", flag="-dev", preset_key="device", kind=Kind.STR, label="Devices", group=Group.MEMORY,
         hint="Comma-separated device ids to offload to, e.g. CUDA0,CUDA1. Empty = all. none = CPU.",
@@ -344,7 +433,13 @@ SETTINGS: tuple[Setting, ...] = (
               "device llama.cpp finds. 'none' keeps everything on the CPU.\n\n"
               "Useful to leave a display GPU free or to pick the fast card on a mixed system.\n\n"
               "Flag: -dev, --device <dev1,dev2,..>"),
-        default="", unset=""),
+        default="", unset="",
+        details=("What this affects: which physical devices may hold layers.\n\n"
+                 "Levels: empty uses every device llama.cpp finds; a list (CUDA0,Vulkan0) "
+                 "restricts offload to those ids - handy to spare the display GPU; 'none' "
+                 "forces the CPU.\n"
+                 "Watch out: ids come from 'llama-server --list-devices'; pairs with tensor "
+                 "split to weight the chosen cards.")),
     Setting(
         key="threads", flag="-t", preset_key="threads", kind=Kind.INT, label="CPU threads", group=Group.MEMORY,
         hint="Threads for CPU work. Usually the number of physical cores. 0 = auto.",
@@ -352,7 +447,14 @@ SETTINGS: tuple[Setting, ...] = (
               "offloaded model this is the main speed knob: the number of physical cores\n"
               "(not hyperthreads) is usually best. 0 lets llama.cpp choose.\n\n"
               "Flag: -t, --threads N"),
-        default=0, unset=0, minimum=0),
+        default=0, unset=0, minimum=0,
+        details=("What this affects: generation speed wherever work runs on the CPU "
+                 "(CPU-only models and offloaded layers).\n\n"
+                 "Levels: 0 lets llama.cpp pick; the physical core count - not "
+                 "hyperthreads - is usually best, and more threads than physical cores "
+                 "often ends up slower, not faster.\n"
+                 "Pairs with batch threads: give the batch side more threads than "
+                 "generation.")),
     Setting(
         key="threads_batch", flag="-tb", preset_key="threads-batch", kind=Kind.INT, label="Batch threads",
         group=Group.MEMORY,
@@ -362,7 +464,12 @@ SETTINGS: tuple[Setting, ...] = (
               "which is memory bound. Matters mostly when layers run on the CPU. 0 leaves the\n"
               "flag out and llama.cpp uses the same value as the CPU threads setting.\n\n"
               "Flag: -tb, --threads-batch N"),
-        default=0, unset=0, minimum=0),
+        default=0, unset=0, minimum=0,
+        details=("What this affects: prompt ingestion speed on the CPU.\n\n"
+                 "Levels: 0 reuses the threads value; prompt processing is compute-bound, "
+                 "so it can use more threads than generation, which is memory-bound - on "
+                 "CPU-heavy setups a higher batch thread count than CPU threads is a real "
+                 "win.")),
     Setting(
         key="temp", flag="--temp", preset_key="temp", kind=Kind.FLOAT, label="Temperature", group=Group.SAMPLING,
         hint="Randomness of the output. -1 = llama.cpp default (0.8). Range 0-2.",
@@ -439,7 +546,14 @@ SETTINGS: tuple[Setting, ...] = (
               "The context is divided between slots, so more slots means less\n"
               "context each. 0 lets llama.cpp choose.\n\n"
               "Flag: -np, --parallel N"),
-        default=0, unset=0, minimum=0, impact=_slots_impact),
+        default=0, unset=0, minimum=0, impact=_slots_impact,
+        details=("What this affects: how many requests decode at once, and the context "
+                 "each one gets.\n\n"
+                 "Levels: 0 lets llama.cpp choose; N splits the context pool N ways - 4 "
+                 "slots at a 32k context means 8k per request, and each slot holds its "
+                 "slice of the KV pool.\n"
+                 "Pairs with: continuous batching (on is right) and cache reuse for "
+                 "agent traffic.")),
     Setting(
         key="cache_reuse", flag="--cache-reuse", preset_key="cache-reuse", kind=Kind.INT,
         label="Cache reuse", group=Group.SERVER,
@@ -449,7 +563,13 @@ SETTINGS: tuple[Setting, ...] = (
               "and tools that resend a long, slightly edited prompt benefit most; 256 is a\n"
               "good start. Needs prompt caching (on by default). 0 disables.\n\n"
               "Flag: --cache-reuse N"),
-        default=0, unset=0, step=64, minimum=0),
+        default=0, unset=0, step=64, minimum=0,
+        details=("What this affects: how much of a re-sent prompt is recomputed.\n\n"
+                 "Levels: 0 disables; 256 is a good start - when the new prompt shares "
+                 "chunks of at least this size with the cached one, the KV is shifted "
+                 "instead of recomputed.\n"
+                 "Helps most with agents and tools that resend a long, slightly-edited "
+                 "prompt; a cold or unrelated prompt pays nothing and gains nothing.")),
     Setting(
         key="cont_batching", flag="-cb", preset_key="cont-batching", kind=Kind.BOOL, label="Continuous batching", group=Group.SERVER,
         hint="Let slots pick up new requests while others are still decoding. On is right.",
@@ -457,7 +577,11 @@ SETTINGS: tuple[Setting, ...] = (
               "immediately instead of waiting for the whole batch. Keep it on unless a\n"
               "model misbehaves; disabling emits -nocb.\n\n"
               "Flag: -cb, --cont-batching / -nocb, --no-cont-batching"),
-        default=True, unset=True, negate_flag="-nocb"),
+        default=True, unset=True, negate_flag="-nocb",
+        details=("What this affects: when slots start serving new requests.\n\n"
+                 "On: a slot that finishes its tokens takes the next request immediately - "
+                 "much better throughput under load. Off: slots wait for the whole batch - "
+                 "only useful when a model misbehaves under batching; it emits -nocb.")),
     Setting(
         key="metrics", flag="--metrics", preset_key="metrics", kind=Kind.BOOL, label="Metrics endpoint", group=Group.SERVER,
         hint="Expose a Prometheus-compatible /metrics endpoint.",
@@ -508,14 +632,24 @@ SETTINGS: tuple[Setting, ...] = (
               "vocabulary: the draft proposes tokens, the big model verifies them, which\n"
               "can nearly double generation speed when it works.\n\n"
               "Flag: -md, --spec-draft-model FNAME"),
-        default="", unset=""),
+        default="", unset="",
+        details=("What this affects: generation speed via speculative decoding.\n\n"
+                 "The draft must share the big model's vocabulary - it proposes several "
+                 "tokens and the big model verifies them in one pass. High acceptance can "
+                 "nearly double generation speed; low acceptance adds overhead instead.\n"
+                 "Costs: the draft's own weights and KV on top of the main model - subtract "
+                 "them from the memory budget. Pick a small model of the same family.")),
     Setting(
         key="mmproj", flag="--mmproj", preset_key="mmproj", kind=Kind.PATH, label="mmproj", group=Group.SERVER,
         hint="Vision projector file for multimodal models.",
         help=("Path to a multimodal projector (mmproj) GGUF that pairs with a vision\n"
               "model so it can accept images. Only needed for vision-capable models.\n\n"
               "Flag: --mmproj FILE"),
-        default="", unset=""),
+        default="", unset="",
+        details=("What this affects: whether a vision-capable model can see images.\n\n"
+                 "Point it at the mmproj GGUF shipped beside a multimodal model; text-only "
+                 "models ignore it. Without it a vision model still loads - image input is "
+                 "just rejected.")),
     Setting(
         key="extra_args", flag="", preset_key="", kind=Kind.STR, label="Extra args", group=Group.GENERAL,
         hint="Raw llama.cpp flags appended last, e.g. --jinja --n-cpu-moe 24 --temp 0.7.",

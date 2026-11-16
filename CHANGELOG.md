@@ -6,6 +6,38 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+- A4 "Signal" TUI redesign begins (dark ink, green = live, violet = data): the
+  sidebar and header become a top bar with numbered verbose tabs (`1 home` …
+  `6 settings`, clickable), a live gateway pill and compact VRAM/RAM gauges;
+  every button is a flat chip, selections are quiet raised rows, and Home is
+  rebuilt as a hero (gateway state, URL, stack consequence), four KPI tiles
+  (models up, requests, tokens, users today), a NOW SERVING table that also
+  lists models blocked by an active stack preset, NEXT STEPS, TRY IT (the
+  curl card, now named after the picked model), plus right-column HARDWARE,
+  STACK PRESET and ACTIVITY (recent gateway requests) cards. Card key hints
+  live in the border (`h details`, `a open`, `c copies`, `⏎ do it`). On narrow
+  terminals the wordmark and gauges drop and the columns stack; the page
+  scrolls instead of clipping.
+- A "?" button beside the complicated preset fields (KV cache types, offload, tensor
+  overrides, fit, batching, threads, slots, cache reuse, draft model, mmproj and more)
+  opens the existing help panel, which now carries a "what this affects" section for
+  those settings: what each level does, performance trade-offs and incompatible
+  combinations (e.g. quantised V cache needing flash attention, micro batch above
+  batch size, -ot taking precedence over --n-cpu-moe). F1 still opens the panel for
+  any focused field.
+- `llamactl stack --max-latency-ms MS` overrides the System One member's latency
+  limit for the tune and persists it into the saved preset goals (defaults: 500 ms
+  decision / 2000 ms decision-context); the tune note shows the effective limit.
+- Stack presets and a selection-first stack flow: `llamactl stack` on a TTY now
+  lists the LLM candidates then the System One candidates (`c` compares the
+  viable pairs; a pair that cannot stay resident explains each member's solo
+  verdict). A picked pair can be saved under `stacks` as a named preset
+  (`--save NAME`), listed with `--presets`, and run with `--use NAME` — while a
+  preset runs, the gateway's preset file lists only the stack's models, so the
+  API serves nothing else until `--off`. The TUI stack screen mirrors the flow:
+  saved presets and model pickers first, a compare list, then Tune & save /
+  Save estimates / Save preset / Run. An existing `stack` config entry migrates
+  into `stacks` as "default".
 - Add an optional tuning guide (`advisor.py`): `guide.model` names a gateway-served
   model that is asked once, before a measured tune, to propose starting profile,
   goal and llamactl settings. It receives the model metadata, hardware digest,

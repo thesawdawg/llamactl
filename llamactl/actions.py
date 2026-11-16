@@ -202,6 +202,114 @@ def apply_stack(cfg: Config, choice: "stack.StackChoice") -> StackSelection:
     return cfg.stack
 
 
+def ensure_stack_presets(cfg: Config, choice: "stack.StackChoice") -> list[str]:
+    """Give every stack member a preset of its intent, estimating when missing.
+
+    A member whose intent preset is tuned or hand-edited is left alone; only a
+    missing or previously ``estimated`` one is (re)planned and stored.
+
+    Args:
+        cfg: Config to update and save.
+        choice: The pair to preset.
+
+    Returns:
+        The intent keys whose existing presets were kept.
+
+    Raises:
+        OSError: When the config cannot be written.
+    """
+    kept: list[str] = []
+    for m in choice.members():
+        try:
+            store_plan(cfg, m.model, m.plan)
+        except ActionError:
+            kept.append(m.intent.key)
+    return kept
+
+
+def save_stack(cfg: Config, choice: "stack.StackChoice", name: str) -> StackSelection:
+    """Record a picked pair as a named stack preset, without activating it.
+
+    Each member gets an ``estimated`` preset when it has none (a tuned or edited
+    one is kept), so the stack preset can be run later.
+
+    Args:
+        cfg: Config to update and save.
+        choice: The pair to record.
+        name: Preset name; an existing stack of the same name is replaced.
+
+    Returns:
+        The stored `StackSelection`.
+
+    Raises:
+        ActionError: When the name is blank.
+        OSError: When the config cannot be written.
+    """
+    name = name.strip()
+    if not name:
+        raise ActionError("the stack preset needs a name")
+    ensure_stack_presets(cfg, choice)
+    decision = choice.decision
+    cfg.stacks[name] = StackSelection(choice.llm.model, choice.llm.intent.key,
+                                      decision.model if decision else "",
+                                      decision.intent.key if decision else "")
+    cfg.save()
+    return cfg.stacks[name]
+
+
+def run_stack(cfg: Config, name: str) -> StackSelection:
+    """Activate a stack preset: the gateway then serves only its models.
+
+    Each member's preset becomes its model's active one, ``gateway.models_max``
+    is raised to the member count, and `active_stack` marks the preset so the
+    gateway's preset file lists only the stack's models — every other model is
+    unavailable until `stop_stack`.
+
+    Args:
+        cfg: Config to update and save.
+        name: A key of ``cfg.stacks``.
+
+    Returns:
+        The activated `StackSelection`.
+
+    Raises:
+        ActionError: When the preset is unknown or a member has no preset.
+        OSError: When the config cannot be written.
+    """
+    sel = cfg.stacks.get(name)
+    if sel is None:
+        known = ", ".join(sorted(cfg.stacks)) or "none saved"
+        raise ActionError(f"unknown stack preset '{name}' (saved: {known})")
+    missing = [pname for path, pname in sel.members(cfg)
+               if cfg.preset(path, pname) is None]
+    if missing:
+        raise ActionError(f"stack '{name}' cannot run: no preset for "
+                          f"{', '.join(missing)}")
+    for path, pname in sel.members(cfg):
+        cfg.models[path].active = pname
+    cfg.active_stack = name
+    cfg.stack = sel
+    cfg.gateway.models_max = max(cfg.gateway.models_max, len(sel.members(cfg)))
+    cfg.save()
+    return sel
+
+
+def stop_stack(cfg: Config) -> str:
+    """Lift the stack restriction: the gateway serves every preset again.
+
+    Args:
+        cfg: Config to update and save.
+
+    Returns:
+        The preset that was active, or "" when none was.
+    """
+    name = cfg.active_stack
+    if name:
+        cfg.active_stack = ""
+        cfg.save()
+    return name
+
+
 @dataclass(frozen=True)
 class Chosen:
     """The preset a serve will use.

@@ -85,6 +85,7 @@ class Services:
         stream: Runs a command with output on the terminal, returns the exit code (the
             long build of ``update``).
         confirm: Asks a [y/N] question, returns the answer (``update``).
+        ask: Reads one interactive answer line (``stack`` selection prompts).
         tty: True when stdin is interactive (``update`` only asks then).
         sleep: Sleep function.
         clock: Monotonic clock in seconds.
@@ -105,6 +106,7 @@ class Services:
                  run: Callable[..., Any] = subprocess.run,
                  stream: Callable[[list[str]], int] | None = None,
                  confirm: Callable[[str], bool] | None = None,
+                 ask: Callable[[str], str] | None = None,
                  tty: Callable[[], bool] = sys.stdin.isatty,
                  sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic,
@@ -118,6 +120,7 @@ class Services:
         self.run = run
         self.stream = stream or _stream
         self.confirm = confirm or _confirm
+        self.ask = ask or _ask
         self.tty = tty
         self.sleep = sleep
         self.clock = clock
@@ -938,20 +941,9 @@ def cmd_stats(args: argparse.Namespace, sv: Services) -> int:
     return EXIT_OK
 
 
-def _stack_report(args: argparse.Namespace, sv: Services) -> "stack.StackReport":
-    """Evaluate the library for an agent stack.
-
-    Args:
-        args: ``--model``/``--decision``/``--intent``/``--decision-intent`` filters.
-        sv: Services (models, headers, support checks, host, calibration).
-
-    Returns:
-        The recommendation.
-
-    Raises:
-        UsageError: On an unknown intent or an unresolvable forced model.
-    """
-    cfg = sv.cfg
+def _stack_inputs(sv: Services) -> tuple[dict[str, ModelInfo],
+                                       dict[str, support_mod.ArchSupport]]:
+    """Readable models by path plus each one's architecture support check."""
     aliases = sv.aliases()
     infos: dict[str, ModelInfo] = {}
     checks: dict[str, support_mod.ArchSupport] = {}
@@ -966,6 +958,29 @@ def _stack_report(args: argparse.Namespace, sv: Services) -> "stack.StackReport"
         for path, info in infos.items():
             if checks[path].status not in (support_mod.Support.OK, support_mod.Support.UNKNOWN):
                 checks[path] = _support_check(sv, info)
+    return infos, checks
+
+
+def _stack_report(args: argparse.Namespace, sv: Services,
+                  inputs: tuple[dict[str, ModelInfo],
+                                dict[str, support_mod.ArchSupport]] | None = None
+                  ) -> "stack.StackReport":
+    """Evaluate the library for an agent stack.
+
+    Args:
+        args: ``--model``/``--decision``/``--intent``/``--decision-intent`` filters.
+        sv: Services (models, headers, support checks, host, calibration).
+        inputs: Precomputed (models, support checks) from ` _stack_inputs` when the
+            caller needs them too.
+
+    Returns:
+        The recommendation.
+
+    Raises:
+        UsageError: On an unknown intent or an unresolvable forced model.
+    """
+    cfg = sv.cfg
+    infos, checks = inputs if inputs is not None else _stack_inputs(sv)
     try:
         return stack.recommend(infos, cfg, sv.host(), sv.calibration, checks,
                                llm_intent=args.intent,
@@ -978,23 +993,260 @@ def _stack_report(args: argparse.Namespace, sv: Services) -> "stack.StackReport"
 
 
 def _stack_goals(cfg: Config, member: "stack.StackMember",
-                 benchmark: str | None) -> TuningGoals:
-    """A stack member's tuning goals, with ``--benchmark`` applied."""
+                 benchmark: str | None, latency_ms: float | None = None) -> TuningGoals:
+    """A stack member's tuning goals, with ``--benchmark``/``--max-latency-ms`` applied.
+
+    Args:
+        cfg: Configuration holding model presets.
+        member: The member being tuned.
+        benchmark: Optional workload suite override.
+        latency_ms: Optional latency limit; applies to decision members only.
+
+    Returns:
+        The member's saved or intent-default goals with the overrides applied.
+    """
     goals = actions.tuning_goals(cfg, member.model, member.intent.key)
-    return replace(goals, benchmark=benchmark) if benchmark else goals
+    try:
+        if latency_ms is not None and member.intent.key in stack.DECISION_INTENTS:
+            goals = replace(goals, max_latency_ms=latency_ms)
+        return replace(goals, benchmark=benchmark) if benchmark else goals
+    except ValueError as e:
+        raise UsageError(str(e)) from None
+
+
+def _stack_pick(args: argparse.Namespace, sv: Services, rep: "stack.StackReport",
+                infos: dict[str, ModelInfo],
+                checks: dict[str, support_mod.ArchSupport]) -> "stack.StackChoice | None":
+    """Walk the user through picking an LLM and a System One model; None on cancel.
+
+    ``c`` at either prompt lists the viable pairs (best first) to pick directly;
+    a pair that cannot stay resident is explained and the pick repeats.
+
+    Args:
+        args: ``--model``/``--decision`` pre-answer a step; ``--intent`` and
+            ``--decision-intent`` shape the plans.
+        sv: Services (asks on the message stream).
+        rep: The library-wide recommendation (its ``considered`` fills compare).
+        infos: Models by path.
+        checks: Support checks by path.
+
+    Returns:
+        The picked pair carrying co-resident plans, or None.
+
+    Raises:
+        UsageError: On a forced model that cannot fill its role, or a forced pair
+            that cannot stay resident.
+    """
+    cfg, host = sv.cfg, sv.host()
+    intent = intents.by_key[args.intent]
+    aliases = sv.aliases()
+
+    def alias_of(path: str) -> str:
+        return aliases.get(Path(path), Path(path).stem)
+
+    def mark(path: str) -> str:
+        ent = cfg.models.get(path)
+        return "new" if not (ent and ent.presets) else f"has {len(ent.presets)} preset(s)"
+
+    llms, ds = stack.candidates(infos, intent, checks)
+    if not llms:
+        return None
+
+    def compare() -> "stack.StackChoice | None":
+        if not rep.considered:
+            sv.note("  (no viable pair on this host)")
+            return None
+        sv.note("viable pairs, best first:")
+        for i, c in enumerate(rep.considered, 1):
+            names = " + ".join(f"{alias_of(m.model)}{PRESET_SEP}{m.intent.key}"
+                               for m in c.members())
+            sv.note(f"  {i}) {names}  ~{c.combined / 1e9:.1f} GB")
+        ans = sv.ask("pair number (empty = back): ").lower()
+        if not ans:
+            return None
+        try:
+            return rep.considered[int(ans) - 1]
+        except (ValueError, IndexError):
+            sv.note("  not a pair number")
+            return None
+
+    def menu(title: str, options: list[tuple[str, ModelInfo]], extra: str) -> str:
+        sv.note(title)
+        for i, (path, info) in enumerate(options, 1):
+            sv.note(f"  {i}) {alias_of(path)}  {info.size / 1e9:.1f} GB  ({mark(path)})")
+        sv.note(extra)
+        return sv.ask("> ").lower()
+
+    llm: tuple[str, ModelInfo] | None = None
+    if args.model:
+        want = str(sv.resolve(args.model))
+        llm = next((c for c in llms if c[0] == want), None)
+        if llm is None:
+            raise UsageError(f"{args.model} is not usable as the stack LLM")
+    step = "decision" if llm is not None else "llm"
+    while True:
+        if step == "llm":
+            ans = menu(f"pick the stack LLM (tuned for '{intent.key}'):", llms,
+                       "  c) compare viable pairs   q) cancel")
+            if ans in ("q", ""):
+                return None
+            if ans == "c":
+                if picked := compare():
+                    return picked
+                continue
+            try:
+                llm = llms[int(ans) - 1]
+            except (ValueError, IndexError):
+                sv.note("  not a number")
+                continue
+            step = "decision"
+            continue
+        dec: tuple[str, ModelInfo] | None = None
+        forced = args.decision is not None
+        if forced:
+            want = str(sv.resolve(args.decision))
+            dec = next((c for c in ds if c[0] == want), None)
+            if dec is None:
+                raise UsageError(f"{args.decision} is not a System One (decision) model")
+        else:
+            ans = menu("pick the System One model:", ds,
+                       "  n) no decision model   b) back   c) compare   q) cancel")
+            if ans in ("q", ""):
+                return None
+            if ans == "b":
+                step = "llm"
+                continue
+            if ans == "c":
+                if picked := compare():
+                    return picked
+                continue
+            if ans != "n":
+                try:
+                    dec = ds[int(ans) - 1]
+                except (ValueError, IndexError):
+                    sv.note("  not a number")
+                    continue
+        choice = stack.evaluate(intent, llm, dec, cfg, host, sv.calibration, checks,
+                                decision_intent=args.decision_intent)
+        if choice is not None:
+            return choice
+        lp = stack.solo_plan(intent, llm[1], host, cfg, sv.calibration, checks.get(llm[0]))
+        sv.note(f"  cannot stay loaded together: {alias_of(llm[0])} alone is "
+                f"{lp.verdict} ~{lp.budget.total() / 1e9:.1f} GB")
+        if dec is not None:
+            dintent = intents.by_key[args.decision_intent or "decision"]
+            dp = stack.solo_plan(dintent, dec[1], host, cfg, sv.calibration,
+                                 checks.get(dec[0]))
+            sv.note(f"  {alias_of(dec[0])} alone is {dp.verdict} "
+                    f"~{dp.budget.total() / 1e9:.1f} GB")
+        if forced:
+            raise UsageError(f"{args.model or llm[0]} and {args.decision} cannot stay "
+                             "loaded together on this host")
+
+
+def _stack_followup(args: argparse.Namespace, sv: Services,
+                    choice: "stack.StackChoice") -> None:
+    """After an interactive pick: offer to save the pair as a preset and run it."""
+    if args.save:
+        return                          # --save already recorded it
+    name = sv.ask("save as a stack preset? name (empty = skip): ")
+    if not name:
+        return
+    try:
+        actions.save_stack(sv.cfg, choice, name)
+    except (ActionError, OSError) as e:
+        sv.note(f"cannot save the stack preset: {e}")
+        return
+    sv.note(f"stack preset '{name}' saved")
+    if sv.confirm(f"run '{name}' now? only its models will be served"):
+        _stack_run(sv, name)
+
+
+def _stack_run(sv: Services, name: str) -> bool:
+    """Activate a stack preset and reload a running gateway; returns success."""
+    cfg = sv.cfg
+    try:
+        sel = actions.run_stack(cfg, name)
+    except ActionError as e:
+        sv.note(f"cannot run the stack preset: {e}")
+        return False
+    if sv.gateway.running:
+        try:
+            sv.gateway.reload()
+        except GatewayError as e:
+            sv.note(f"stack '{name}' active, but the gateway reload failed: {e}")
+            return True
+    sv.note(f"stack preset '{name}' active: only {' + '.join(sel.served_names(cfg))} "
+            f"is served (models_max {cfg.gateway.models_max}); "
+            "`llamactl stack --off` serves everything again")
+    return True
+
+
+def _stack_use(args: argparse.Namespace, sv: Services) -> int:
+    """``stack --use NAME``: activate a saved stack preset (restricted serving)."""
+    if not _stack_run(sv, args.use):
+        raise CliError(f"stack preset '{args.use}' was not activated")
+    return EXIT_OK
+
+
+def _stack_off(args: argparse.Namespace, sv: Services) -> int:
+    """``stack --off``: lift the stack restriction; every preset is served again."""
+    cfg = sv.cfg
+    name = actions.stop_stack(cfg)
+    if not name:
+        sv.note("no stack preset is active")
+        return EXIT_OK
+    if sv.gateway.running:
+        try:
+            sv.gateway.reload()
+        except GatewayError as e:
+            sv.note(f"stack '{name}' off, but the gateway reload failed: {e}")
+            return EXIT_OK
+    sv.note(f"stack preset '{name}' deactivated; all presets are served again")
+    return EXIT_OK
+
+
+def _stack_presets_list(args: argparse.Namespace, sv: Services) -> int:
+    """``stack --presets``: list the saved stack presets."""
+    cfg = sv.cfg
+    data = {"presets": {name: {"members": list(sel.served_names(cfg)),
+                               "active": name == cfg.active_stack}
+                        for name, sel in sorted(cfg.stacks.items())},
+            "active_stack": cfg.active_stack}
+    sv.emit(args.json, data, render.render_stack_presets)
+    return EXIT_OK
 
 
 def cmd_stack(args: argparse.Namespace, sv: Services) -> int:
-    """``llamactl stack``: recommend an LLM + System One pair; ``--run``/``--yes`` tune it."""
+    """``llamactl stack``: pick an LLM + System One pair; ``--run``/``--yes`` tune it."""
     cfg = sv.cfg
+    if args.presets:
+        return _stack_presets_list(args, sv)
+    if args.off:
+        return _stack_off(args, sv)
+    if args.use:
+        return _stack_use(args, sv)
     if args.run or args.yes:
         sv.fresh_host()
-    rep = _stack_report(args, sv)
+    inputs = _stack_inputs(sv)
+    rep = _stack_report(args, sv, inputs)
+    interactive = (sv.tty() and not args.json and not args.yes
+                   and not (args.model and args.decision))
+    if interactive:
+        picked = _stack_pick(args, sv, rep, *inputs)
+        if picked is not None:
+            rep = stack.StackReport(picked, rep.considered, rep.notes)
     data = report.stack_data(cfg, rep, sv.host())
     if not (args.run or args.yes):
+        if args.save and rep.choice is not None:
+            _stack_save_flag(sv, rep.choice, args.save, data)
         sv.emit(args.json, data, render.render_stack)
         if rep.choice is not None and not args.json:
-            sv.note("use --run to benchmark both members, --yes to tune and save the stack")
+            if interactive:
+                _stack_followup(args, sv, rep.choice)
+            else:
+                sv.note("use --run to benchmark both members, --yes to tune and save "
+                        "the stack, --save NAME to keep it as a preset")
         return EXIT_OK if rep.choice is not None else EXIT_FAILURE
     if rep.choice is None:
         sv.emit(args.json, data, render.render_stack)
@@ -1008,7 +1260,7 @@ def cmd_stack(args: argparse.Namespace, sv: Services) -> int:
         which = "llm" if member is choice.llm else "decision"
         mhost = stack.member_host(host, choice, which, cfg.headroom_pct)
         alias = aliases.get(Path(member.model), Path(member.model).stem)
-        goals = _stack_goals(cfg, member, args.benchmark)
+        goals = _stack_goals(cfg, member, args.benchmark, args.max_latency_ms)
         base, source = actions.tuning_profile(cfg, member.info, mhost, member.intent,
                                               sv.calibration, goals=goals)
         if base.ctx_size <= 0 or base.parallel <= 0:
@@ -1021,7 +1273,10 @@ def cmd_stack(args: argparse.Namespace, sv: Services) -> int:
                   "no partner reserved"
         if note := slow_prompt_note(member.info, base, goals.benchmark):
             sv.note(f"{alias}: {note} (--benchmark quick).")
-        sv.note(f"tuning {alias} for {member.intent.key} ({source}; {partner}): up to "
+        lat = (f"; latency <= {goals.max_latency_ms:g} ms"
+               if member.intent.key in stack.DECISION_INTENTS and goals.max_latency_ms
+               else "")
+        sv.note(f"tuning {alias} for {member.intent.key} ({source}; {partner}{lat}): up to "
                 f"{args.trials} trials, each launches llama-server (Ctrl-C cancels)")
         try:
             outcome = actions.run_tune(cfg, member.info, mhost, member.intent, sv.runner(),
@@ -1042,7 +1297,8 @@ def cmd_stack(args: argparse.Namespace, sv: Services) -> int:
         for member in choice.members():
             which = "llm" if member is choice.llm else "decision"
             actions.apply_tune(cfg, member.info, results[which], sv.calibration,
-                               goals=_stack_goals(cfg, member, args.benchmark), record=False)
+                               goals=_stack_goals(cfg, member, args.benchmark,
+                                                  args.max_latency_ms), record=False)
         actions.apply_stack(cfg, choice)
         saved = True
         if sv.gateway.running:
@@ -1056,6 +1312,8 @@ def cmd_stack(args: argparse.Namespace, sv: Services) -> int:
             data["choice"][which]["tune"] = report.tune_data(
                 data["choice"][which]["alias"], results[which], False, 1.0)
     data.update(saved=saved, ok=ok)
+    if ok and args.save:
+        _stack_save_flag(sv, choice, args.save, data)
     sv.emit(args.json, data, render.render_stack)
     if saved:
         names = cfg.stack.served_names(cfg) if cfg.stack else ()
@@ -1063,7 +1321,33 @@ def cmd_stack(args: argparse.Namespace, sv: Services) -> int:
                 f"{cfg.gateway.models_max} models loaded")
     elif ok and not args.json:
         sv.note("Stack not saved; run again with --yes to accept in noninteractive runs.")
+    if interactive and ok:
+        _stack_followup(args, sv, choice)
     return EXIT_OK if ok else EXIT_FAILURE
+
+
+def _stack_save_flag(sv: Services, choice: "stack.StackChoice", name: str,
+                     data: dict) -> None:
+    """``--save NAME``: record the pair as a named stack preset and reload the INI.
+
+    Args:
+        sv: Services.
+        choice: The pair to record.
+        name: Preset name.
+        data: The report dict emitted to the user (gets ``saved_preset``).
+
+    Raises:
+        CliError: When the preset cannot be saved.
+    """
+    try:
+        actions.save_stack(sv.cfg, choice, name)
+    except (ActionError, OSError) as e:
+        raise CliError(f"cannot save the stack preset: {e}") from e
+    try:
+        sv.gateway.reload()
+    except GatewayError as e:
+        sv.note(f"preset saved, but the gateway reload failed: {e}")
+    data["saved_preset"] = name
 
 
 def _usage_estimator(sv: Services) -> Callable[[str], tuple[int | None, str]]:
@@ -1224,6 +1508,13 @@ def _confirm(question: str) -> bool:
         return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
     except EOFError:
         return False
+
+
+def _ask(prompt: str) -> str:
+    """Write `prompt` on the message stream and read one answer line; "" on EOF."""
+    sys.stderr.write(prompt)
+    sys.stderr.flush()
+    return sys.stdin.readline().strip()
 
 
 def _update_part(args: argparse.Namespace, sv: Services, lines: list[str],
@@ -1418,8 +1709,19 @@ def build_parser() -> argparse.ArgumentParser:
                     help="most launches per member (default 32)")
     sp.add_argument("--benchmark", choices=("quick", "normal", "full"),
                     help="benchmark workload level")
+    sp.add_argument("--max-latency-ms", type=float, metavar="MS",
+                    help="latency limit for the System One member in ms "
+                    "(default: 500 decision / 2000 decision-context; 0 disables)")
     sp.add_argument("--run", action="store_true",
                     help="benchmark both members without saving")
+    sp.add_argument("--save", metavar="NAME",
+                    help="save the selected pair as a named stack preset")
+    sp.add_argument("--use", metavar="NAME",
+                    help="run a saved stack preset: only its models are served")
+    sp.add_argument("--off", action="store_true",
+                    help="lift the stack restriction; every preset is served again")
+    sp.add_argument("--presets", action="store_true",
+                    help="list the saved stack presets")
     sp.add_argument("--force", action="store_true", help="skip the free-memory check")
     sp.add_argument("-y", "--yes", action="store_true",
                     help="tune and save the stack without asking")
@@ -1448,7 +1750,8 @@ def is_read_only(args: argparse.Namespace) -> bool:
     """True for invocations that must not write any state file."""
     return args.command in ("hw", "ls", "ps", "logs", "stats") or (
         args.command == "plan" and not args.save) or (
-        args.command == "stack" and not (args.run or args.yes)) or (
+        args.command == "stack" and not (args.run or args.yes or args.use or args.off
+                                         or args.save)) or (
         args.command == "config" and not args.pairs and not args.new_api_key)
 
 

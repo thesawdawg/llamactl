@@ -244,7 +244,7 @@ stem. Commands that print data accept `--json`. Exit codes: 0 success, 1 runtime
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change the gateway and planning settings |
 | `llamactl ps` | gateway models and standalone servers with state, CPU, RAM and VRAM |
 | `llamactl stats [--since DAYS] [--by user\|model\|day\|endpoint]` | request usage the gateway recorded (tokens per user, model, day or endpoint) |
-| `llamactl stack [--model M] [--decision M] [--intent I] [--decision-intent I] [--trials N] [--benchmark L] [--run \| --yes]` | pick an LLM and a System One model that stay loaded together; tune both |
+| `llamactl stack [--model M] [--decision M] [--intent I] [--decision-intent I] [--trials N] [--benchmark L] [--save NAME] [--use NAME \| --off \| --presets] [--run \| --yes]` | pick an LLM and a System One model that stay loaded together; save and run them as stack presets |
 | `llamactl load NAME` / `llamactl unload NAME` | load / unload a model in the gateway |
 | `llamactl stop [NAME \| --all]` | stop standalone servers (never the gateway) |
 | `llamactl logs NAME [-f] [-n LINES]` | print or follow a log; `NAME` is `gateway` or a server |
@@ -387,12 +387,19 @@ serves one model.
 
 The agent stack pairs a generative LLM with a System One (decision) model so both stay
 loaded at once: the LLM generates, the small decision model answers typed routing and
-classification questions through `/v1/systemone`. `llamactl stack` evaluates every
-compatible pair — each member is planned with the other's memory already reserved — and
-recommends the strongest combination your hardware can keep resident, with alternatives.
+classification questions through `/v1/systemone`. `llamactl stack` starts with
+selection: it lists the LLM candidates, then the System One candidates (or "none"),
+and `c` at either prompt compares the viable pairs — each planned with the other's
+memory already reserved. A pair that cannot stay loaded together is explained with each
+member's solo verdict, and you pick again. `--model`/`--decision` pre-answer the
+prompts; non-interactive runs print the recommendation as before.
 
 ```bash
-llamactl stack                    # the recommendation; changes nothing
+llamactl stack                    # pick interactively; `c` compares viable pairs
+llamactl stack --save coding      # keep the picked pair as a named stack preset
+llamactl stack --use coding       # run it: only its models are served
+llamactl stack --off              # lift the restriction, serve every preset again
+llamactl stack --presets          # list the saved stack presets
 llamactl stack --yes              # tune both members and save the stack
 llamactl stack --model qwen3-8b --intent agent --decision clef --run
 ```
@@ -403,9 +410,14 @@ Saving activates both presets, stores the pair under `stack` in the config and r
 `gateway.models_max` so the router keeps both resident. `--intent` chooses what the LLM
 is tuned for (default `agent`); the System One side is `decision` or the larger-state
 `decision-context`, recommended from the hardware unless `--decision-intent` forces it.
-In the TUI, Home's gateway card shows the stack and `a` opens the same recommendation —
-"Tune & save" walks one tune screen per member, "Save estimates" stores the plans
-without benchmarking. With no decision model in the library the stack is LLM-only.
+With no decision model in the library the stack is LLM-only.
+
+A saved pair lives under `stacks` in the config. Running a preset activates its
+members' presets and rewrites the gateway's preset file to the stack's models only —
+the API serves nothing else until `--off`. In the TUI, Home's gateway card shows the
+stack (marking the active preset) and `a` opens the same flow: pick a saved preset or
+the members, compare viable pairs, then "Tune & save", "Save estimates", "Save preset"
+or "Run".
 
 ## Request usage
 
@@ -491,7 +503,9 @@ Six views in a sidebar. `1` to `6` switch views, `r` rescans models, `q` quits.
 | 6 Settings | llama.cpp folder, model folders, default intent, gateway, headroom, Hugging Face token | Ctrl+S save |
 
 In the preset editor: Ctrl+S saves, Esc cancels, F1 explains the field, F2 applies the plan,
-Ctrl+R resets the field.
+Ctrl+R resets the field. Complicated settings (KV cache types, offload, batching, slots and
+friends) also carry a "?" button that opens the same panel with a longer "what this affects"
+section: each level's behavior and incompatible combinations.
 
 Field commentary explains effects and application timing. Network identity fields in a
 preset apply to standalone servers; gateway connections use Settings. Sampling controls are

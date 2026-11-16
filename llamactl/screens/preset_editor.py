@@ -343,6 +343,11 @@ class PresetEditor(Screen[Profile | None]):
         if f:
             self.app.push_screen(HelpPanel(f.setting))
 
+    @on(SettingField.HelpRequested)
+    def _help_requested(self, event: SettingField.HelpRequested) -> None:
+        """The '?' button opens the same panel as F1."""
+        self.app.push_screen(HelpPanel(event.field.setting))
+
     @on(Button.Pressed, "#save")
     def _save_btn(self) -> None:
         """The Save button."""

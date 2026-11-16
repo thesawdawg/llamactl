@@ -1218,3 +1218,24 @@ chains one tune screen per member (the tune screen takes a `partner` plan and re
 its memory for setup, preflight and the search), and "Save estimates", which stores both
 plans without benchmarking. Stopping a chain mid-way keeps saved presets usable; the
 stack itself is only recorded once every member saved.
+
+Interactive use starts with selection instead of the recommendation. On a TTY
+`llamactl stack` lists the LLM candidates, then the System One candidates (or "none");
+`c` at either prompt shows the ranked viable pairs to pick directly, and a pair that
+cannot stay resident is explained with each member's solo verdict before the pick
+repeats (`--model`/`--decision` pre-answer the prompts; non-TTY keeps the read-only
+recommendation). The TUI stack screen mirrors this with an option list: saved presets
+first, then the LLM candidates, then the System One candidates, plus a "compare" list
+of the viable pairs. `stack.candidates` splits the library by role and `stack.evaluate`
+plans one picked pair (or LLM alone) with symmetric reservation.
+
+A picked pair can be saved as a named **stack preset**: `stacks[name]` in the config
+holds the `StackSelection`, and saving gives each member an `estimated` preset when it
+has none (tuned or edited ones are kept). `llamactl stack --save NAME` saves the
+selected pair; `--presets` lists the saved stacks. `llamactl stack --use NAME` runs a
+preset: its members' presets become active, `gateway.models_max` rises to the member
+count and `active_stack` marks it — the gateway's preset file then lists only the
+stack's models (with a `;` marker), so the API serves nothing else until
+`llamactl stack --off` lifts the restriction and re-renders everything. The
+supervisor's config-mtime refresh honours the same filter. A pre-presets `stack` entry
+migrates into `stacks` as "default" without becoming active.

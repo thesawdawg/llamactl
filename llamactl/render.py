@@ -491,6 +491,12 @@ def render_stack(d: dict, style: Style) -> str:
     if cur:
         pair = cur["llm"] + (f" + {cur['decision']}" if cur["decision"] else "")
         lines.append(f"  current stack: {pair} (models_max {cur['models_max']})")
+    presets = d.get("presets") or {}
+    if presets:
+        lines.append(heading("Stack presets", style))
+        for name, p in presets.items():
+            mark = "  [active: only these are served]" if p["active"] else ""
+            lines.append(f"  {name}: {' + '.join(p['members'])}{mark}")
     alts = d["alternatives"]
     if alts:
         lines.append(heading("Alternatives", style))
@@ -499,6 +505,25 @@ def render_stack(d: dict, style: Style) -> str:
             lines.append(f"  {a['llm']['served']}"
                          + (f" + {dec['served']}" if dec else " (no decision model)")
                          + f"  {gb(a['combined'])}")
+    return "\n".join(lines)
+
+
+def render_stack_presets(d: dict, style: Style) -> str:
+    """Text for ``llamactl stack --presets``: the saved stacks and the active one.
+
+    Args:
+        d: ``presets`` (name -> members, active flag) and ``active_stack``.
+        style: Colour settings.
+
+    Returns:
+        One line per saved stack preset.
+    """
+    lines = [heading("Stack presets", style)]
+    if not d["presets"]:
+        lines.append("  none saved — `llamactl stack` can save one")
+    for name, p in d["presets"].items():
+        mark = "  [active: only these are served]" if p["active"] else ""
+        lines.append(f"  {name}: {' + '.join(p['members'])}{mark}")
     return "\n".join(lines)
 
 

@@ -420,9 +420,13 @@ def stack_data(cfg: Config, rep: "stack.StackReport", host: Host) -> dict:
         names = cfg.stack.served_names(cfg)
         current = {"llm": names[0], "decision": names[1] if len(names) > 1 else None,
                    "models_max": cfg.gateway.models_max}
+    presets = {name: {"members": list(sel.served_names(cfg)),
+                      "active": name == cfg.active_stack}
+               for name, sel in sorted(cfg.stacks.items())}
     return {"choice": choice_data(rep.choice) if rep.choice else None,
             "alternatives": [choice_data(c) for c in rep.considered[1:4]],
             "notes": list(rep.notes), "current": current,
+            "presets": presets, "active_stack": cfg.active_stack,
             "memory": {"vram_total": host.vram_total, "vram_free": host.vram_free,
                        "vram_usable": planner.gpu_limit(host, cfg.headroom_pct),
                        "ram_free": host.ram_free, "devices": len(host.gpus),

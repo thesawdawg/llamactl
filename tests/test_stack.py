@@ -9,7 +9,7 @@ from fakes import make_host, make_info
 
 from llamactl import actions, planner, stack
 from llamactl.actions import ActionError
-from llamactl.config import Config, Profile, StackSelection
+from llamactl.config import Config, Preset, Profile, StackSelection
 from llamactl.gguf import ModelInfo
 from llamactl.intents import by_key
 from llamactl.planner import VERDICT_CPU, VERDICT_GPU, gpu_limit, plan
@@ -134,3 +134,85 @@ def test_apply_stack_activates_and_keeps_both_loaded() -> None:
     with pytest.raises(ActionError):
         actions.apply_stack(cfg, replace(c, decision=replace(
             c.decision, intent=AGENT)))        # no 'agent' preset was stored on it
+
+
+def test_candidates_and_evaluate_for_user_picks() -> None:
+    """Selection helpers: role split, a working pick, and a pair that cannot fit."""
+    host = make_host(16e9)
+    cfg = Config()
+    models = {"/m/small.gguf": make_info("/m/small.gguf", size=int(5e9)),
+              "/m/big.gguf": make_info("/m/big.gguf", size=int(11e9)),
+              "/m/clef.gguf": _clef(size=int(2e9))}
+    llms, ds = stack.candidates(models, AGENT)
+    assert [p for p, _ in llms] == ["/m/small.gguf", "/m/big.gguf"]
+    assert [p for p, _ in ds] == ["/m/clef.gguf"]
+    picked = stack.evaluate(AGENT, llms[0], ds[0], cfg, host)
+    assert picked is not None and picked.decision is not None
+    assert picked.llm.model == "/m/small.gguf"
+    solo = stack.evaluate(AGENT, llms[0], None, cfg, host)
+    assert solo is not None and solo.decision is None
+    tiny = make_host(2e9)                                # 24 GB RAM cannot hold a 30 GB model
+    huge = ("/m/huge.gguf", make_info("/m/huge.gguf", size=int(30e9)))
+    assert stack.evaluate(AGENT, huge, ds[0], cfg, tiny) is None
+
+
+def test_stack_preset_lifecycle_save_run_stop() -> None:
+    """save_stack keeps member presets; run_stack restricts serving; stop lifts it."""
+    host = make_host(16e9)
+    cfg = Config()
+    rep = stack.recommend({"/m/llm.gguf": make_info("/m/llm.gguf", size=int(5e9)),
+                           "/m/clef.gguf": _clef(size=int(1e9))}, cfg, host)
+    c = rep.choice
+    assert c is not None
+    sel = actions.save_stack(cfg, c, "coding")
+    assert cfg.stacks["coding"] == sel
+    assert cfg.preset(c.llm.model, c.llm.intent.key) is not None
+    assert cfg.active_stack == ""                       # saved is not yet run
+    assert cfg.stack_models() is None
+    ran = actions.run_stack(cfg, "coding")
+    assert cfg.active_stack == "coding" and ran == sel
+    assert cfg.models[c.llm.model].active == c.llm.intent.key
+    assert {str(p) for p in cfg.stack_models()} == {c.llm.model, c.decision.model}
+    assert cfg.gateway.models_max >= 2
+    assert actions.stop_stack(cfg) == "coding"
+    assert cfg.active_stack == "" and cfg.stack_models() is None
+    assert actions.stop_stack(cfg) == ""
+    with pytest.raises(ActionError):
+        actions.run_stack(cfg, "missing")
+
+
+def test_stack_presets_round_trip_and_legacy_stack_migrates() -> None:
+    """stacks/active_stack serialise; an old ``stack`` becomes the default preset."""
+    sel = StackSelection("/m/llm.gguf", "agent", "/m/clef.gguf", "decision")
+    cfg = Config(stacks={"coding": sel}, active_stack="coding")
+    again = Config.from_dict(cfg.to_dict())
+    assert again.stacks == cfg.stacks and again.active_stack == "coding"
+    legacy = Config.from_dict({"version": 3, "stack": sel.to_dict()})
+    assert legacy.stack == sel
+    assert legacy.stacks["default"] == sel and legacy.active_stack == ""
+    dangling = Config.from_dict({"version": 3, "active_stack": "ghost"})
+    assert dangling.active_stack == ""
+
+
+def test_active_stack_restricts_the_rendered_ini(tmp_path) -> None:
+    """While a stack preset runs, the gateway preset file lists only its models."""
+    from llamactl.gateway import Gateway, _preset_sections
+
+    llm, clef, other = (tmp_path / n for n in ("llm.gguf", "clef.gguf", "other.gguf"))
+    for p in (llm, clef, other):
+        p.write_bytes(b"x")
+    cfg = Config()
+    cfg.set_preset(str(llm), Preset("agent", Profile(ctx_size=8192), "estimated"),
+                   activate=True)
+    cfg.set_preset(str(clef), Preset("decision", Profile(ctx_size=4096), "estimated"),
+                   activate=True)
+    cfg.set_preset(str(other), Preset("chat", Profile(ctx_size=4096), "estimated"),
+                   activate=True)
+    cfg.stacks["coding"] = StackSelection(str(llm), "agent", str(clef), "decision")
+    cfg.active_stack = "coding"
+    text = Gateway(cfg, read_only=True)._saved_presets()
+    assert set(_preset_sections(text)) - {"*"} == {"llm", "clef"}
+    assert "stack preset 'coding'" in text
+    cfg.active_stack = ""
+    assert set(_preset_sections(Gateway(cfg, read_only=True)._saved_presets())) - {"*"} >= {
+        "llm", "clef", "other"}

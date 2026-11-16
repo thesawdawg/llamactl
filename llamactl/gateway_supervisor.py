@@ -45,9 +45,11 @@ class BackendGateway(Gateway):
                  http: Callable[..., Any] = httpx.Client) -> None:
         self.backend_url = backend_url
         self.api_key = api_key
+        # `Gateway.__init__` asks `_saved_presets` for pending changes, so the
+        # desired text must exist first; the controller replaces it anyway.
+        self.desired_text: str = gateway.render_presets(cfg, models=cfg.stack_models())
         super().__init__(cfg, http=http)
         self._backend_mode = True
-        self.desired_text: str = gateway.render_presets(cfg)
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         """Request the private router without traversing the public proxy.
@@ -134,7 +136,8 @@ class AdmissionController:
             except (OSError, ValueError, TypeError) as exc:
                 raise GatewayError(f"cannot read saved presets: {exc}") from exc
             self.backend.cfg = cfg
-            self.backend.desired_text = gateway.render_presets(cfg)
+            self.backend.desired_text = gateway.render_presets(
+                cfg, models=cfg.stack_models())
             self._config_mtime = revision
 
     def control(self, action: str, model: str = "", presets: str | None = None) -> dict[str, Any]:

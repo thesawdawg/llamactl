@@ -197,6 +197,78 @@ def _decision_pick(candidates: list[StackChoice]) -> StackChoice:
     return replace(best, note="")
 
 
+def candidates(models: Mapping[str, ModelInfo], intent: Intent,
+               support: Mapping[str, ArchSupport] | None = None
+               ) -> tuple[list[tuple[str, ModelInfo]], list[tuple[str, ModelInfo]]]:
+    """The models a user may pick for each stack role.
+
+    Args:
+        models: Readable models by path (``str(path) -> ModelInfo``).
+        intent: The generative intent the LLM would be tuned for.
+        support: Architecture checks by path; blocking ones exclude a model.
+
+    Returns:
+        (llm candidates, decision candidates), in the mapping's order.
+    """
+    support = support or {}
+    blocked = {p for p, s in support.items() if s.blocks}
+    llms = [(p, i) for p, i in models.items() if intent.applies(i) and p not in blocked]
+    ds = [(p, i) for p, i in models.items() if i.is_decision and p not in blocked]
+    return llms, ds
+
+
+def solo_plan(intent: Intent, info: ModelInfo, host: Host, cfg: Config,
+              calibration: Calibration | None = None,
+              support: ArchSupport | None = None) -> Plan:
+    """The plan a model would get alone; explains why a picked pair cannot fit.
+
+    Args:
+        intent: The intent to plan for.
+        info: Model metadata.
+        host: Host resource snapshot.
+        cfg: Config (default profile, headroom).
+        calibration: Measured corrections, or None.
+        support: The model's architecture check, or None.
+
+    Returns:
+        The solo plan.
+    """
+    return _plan(intent, info, host, cfg.default_profile, cfg, calibration, support)
+
+
+def evaluate(intent: Intent, llm: tuple[str, ModelInfo],
+             decision: tuple[str, ModelInfo] | None, cfg: Config, host: Host,
+             calibration: Calibration | None = None,
+             support: Mapping[str, ArchSupport] | None = None,
+             *, decision_intent: str | None = None) -> StackChoice | None:
+    """Plan one user-picked pair (or an LLM alone) for co-residency.
+
+    Args:
+        intent: The intent the LLM is tuned for.
+        llm: (path, info) of the generative model.
+        decision: (path, info) of the System One model, or None for an LLM-only stack.
+        cfg: Config (default profile, headroom).
+        host: Host resource snapshot.
+        calibration: Measured corrections, or None.
+        support: Architecture checks by path.
+        decision_intent: Force ``decision`` or ``decision-context``; None picks per pair.
+
+    Returns:
+        The pair carrying both members' co-resident plans, or None when they
+        cannot stay loaded together.
+    """
+    support = support or {}
+    if decision is None:
+        plan = solo_plan(intent, llm[1], host, cfg, calibration, support.get(llm[0]))
+        return (StackChoice(StackMember(llm[0], llm[1], intent, plan))
+                if plan.verdict in _FITS else None)
+    keys = (decision_intent,) if decision_intent else DECISION_INTENTS
+    pairs = [c for k in keys
+             if (c := _pair(intent, llm, (decision[0], decision[1], by_key[k]),
+                            cfg, host, calibration, support)) is not None]
+    return _decision_pick(pairs) if pairs else None
+
+
 def recommend(models: Mapping[str, ModelInfo], cfg: Config, host: Host,
               calibration: Calibration | None = None,
               support: Mapping[str, ArchSupport] | None = None,
@@ -230,11 +302,9 @@ def recommend(models: Mapping[str, ModelInfo], cfg: Config, host: Host,
         raise LookupError(f"'{decision_intent}' is not a decision intent "
                           f"({', '.join(DECISION_INTENTS)})")
     intent = by_key[llm_intent]
-    blocked = {p for p, s in support.items() if s.blocks}
-    llms = [(p, i) for p, i in models.items()
-            if intent.applies(i) and p not in blocked and (llm is None or p == llm)]
-    d_models = [(p, i) for p, i in models.items()
-                if i.is_decision and p not in blocked and (decision is None or p == decision)]
+    all_llms, all_ds = candidates(models, intent, support)
+    llms = [(p, i) for p, i in all_llms if llm is None or p == llm]
+    d_models = [(p, i) for p, i in all_ds if decision is None or p == decision]
     notes: list[str] = []
     if not llms:
         why = (f"{llm} is not usable as the stack LLM" if llm else

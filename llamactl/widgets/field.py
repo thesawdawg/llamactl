@@ -4,11 +4,12 @@ from __future__ import annotations
 from typing import Any
 
 from textual import events, on
+from textual.containers import Horizontal
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.validation import Integer, Number, ValidationResult, Validator
 from textual.widget import Widget
-from textual.widgets import Input, Label, Select, Switch
+from textual.widgets import Button, Input, Label, Select, Switch
 
 from .. import network, schema
 from ..gguf import ModelInfo
@@ -76,10 +77,24 @@ class SettingField(Widget):
     SettingField .impact.recommended { color: $success; text-style: bold; }
     SettingField .warning { color: $warning; }
     SettingField.invalid Input { border: round $error; }
+    SettingField .fieldhead { height: auto; }
+    SettingField .fieldhead Label { width: 1fr; }
+    SettingField .fieldhelp {
+        width: 3; min-width: 3; height: 1; border: none;
+        background: transparent; color: $text-muted;
+    }
+    SettingField .fieldhelp:hover, SettingField .fieldhelp:focus { color: $accent; }
     """
 
     class Changed(Message):
         """Posted when the field's input value changes."""
+
+        def __init__(self, field: "SettingField") -> None:
+            self.field = field
+            super().__init__()
+
+    class HelpRequested(Message):
+        """Posted when the field's 'what this affects' button is pressed."""
 
         def __init__(self, field: "SettingField") -> None:
             self.field = field
@@ -124,9 +139,13 @@ class SettingField(Widget):
             inp.disabled = mode != network.CUSTOM
 
     def compose(self):
-        """Label with flag, input, hint, empty impact line."""
+        """Label with flag (plus a help button for complex settings), input, hint."""
         s = self.setting
-        yield Label(f"{s.label} ({s.flag or 'extra'})")
+        with Horizontal(classes="fieldhead"):
+            yield Label(f"{s.label} ({s.flag or 'extra'})")
+            if s.details:
+                yield Button("?", classes="fieldhelp", compact=True,
+                             tooltip=f"What {s.label} affects")
         if self.mode is not None:
             yield self.mode
         yield self.input
@@ -234,6 +253,11 @@ class SettingField(Widget):
                 self._impact = (str(e), False)
                 self._paint()
         self.post_message(self.Changed(self))
+
+    @on(Button.Pressed, ".fieldhelp")
+    def _help_btn(self) -> None:
+        """The '?' button asks for the detailed help panel."""
+        self.post_message(self.HelpRequested(self))
 
     def _show_mode(self, host: str) -> None:
         """Point the bind picker at `host` and enable the address box only for Custom."""
