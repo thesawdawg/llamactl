@@ -86,16 +86,7 @@ def _coerce(key: str, value: Any) -> Any:
     s = schema.by_key[key]
     if key == "gpu_layers" and isinstance(value, int):
         return "all" if value == 99 else str(value)
-    try:
-        if s.kind == schema.Kind.INT:
-            return int(value)
-        if s.kind == schema.Kind.FLOAT:
-            return float(value)
-        if s.kind == schema.Kind.BOOL:
-            return value if isinstance(value, bool) else str(value).lower() in ("1", "true", "on", "yes")
-        return str(value)
-    except (TypeError, ValueError):
-        return s.default
+    return schema.coerce_value(s.kind, value, s.default)
 
 
 @dataclass
@@ -227,6 +218,8 @@ class Preset:
         source: "estimated", "tuned" or "edited".
         measured: Measurement of the tuned run, or None.
         goals: Preset-specific throughput floors, context ceiling and benchmark suite.
+        settings: Engine-scoped settings for non-llama.cpp presets (validated by
+            `engines.validate_settings`); written only when non-empty.
     """
 
     intent: str = CUSTOM
@@ -234,6 +227,7 @@ class Preset:
     source: str = "edited"
     measured: Measurement | None = None
     goals: TuningGoals = field(default_factory=TuningGoals)
+    settings: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict, name: str = CUSTOM) -> "Preset":
@@ -252,13 +246,16 @@ class Preset:
                    profile=Profile.from_dict(data.get("profile") or {}),
                    source=str(data.get("source") or "edited"), measured=measured,
                    goals=(TuningGoals.from_dict(data["goals"]) if "goals" in data else
-                          TuningGoals.for_intent(str(data.get("intent") or name))))
+                          TuningGoals.for_intent(str(data.get("intent") or name))),
+                   settings=(dict(data["settings"])
+                             if isinstance(data.get("settings"), dict) else {}))
 
     def to_dict(self) -> dict:
         """Serialise to a JSON-able dict."""
         return {"intent": self.intent, "profile": self.profile.to_dict(), "source": self.source,
                 "measured": self.measured.to_dict() if self.measured else None,
-                "goals": self.goals.to_dict()}
+                "goals": self.goals.to_dict()} | \
+            ({"settings": dict(self.settings)} if self.settings else {})
 
 
 @dataclass
@@ -269,11 +266,14 @@ class ModelEntry:
         alias: Name clients use for the model; unique across models, editable.
         active: Name of the preset served by default ("" when there is none).
         presets: Presets by name.
+        engine: Chosen engine for models several engines can serve ("" = the hub's default);
+            written only when non-empty.
     """
 
     alias: str = ""
     active: str = ""
     presets: dict[str, Preset] = field(default_factory=dict)
+    engine: str = ""
 
     @classmethod
     def from_dict(cls, data: dict) -> "ModelEntry":
@@ -289,12 +289,13 @@ class ModelEntry:
         presets = {str(k): Preset.from_dict(v, str(k)) for k, v in raw.items()
                    if isinstance(v, dict)} if isinstance(raw, dict) else {}
         return cls(alias=str(data.get("alias") or ""), active=str(data.get("active") or ""),
-                   presets=presets)
+                   presets=presets, engine=str(data.get("engine") or ""))
 
     def to_dict(self) -> dict:
         """Serialise to a JSON-able dict."""
         return {"alias": self.alias, "active": self.active,
-                "presets": {k: v.to_dict() for k, v in self.presets.items()}}
+                "presets": {k: v.to_dict() for k, v in self.presets.items()}} | \
+            ({"engine": self.engine} if self.engine else {})
 
 
 EVICT_MODES = ("owned", "any", "never")

@@ -13,10 +13,12 @@ from .. import onboarding
 from ..config import Config
 from ..credentials import get_key as _get_key
 from . import llamacpp
-from .base import CAPS, TIERS, Engine, EngineInfo, EngineModel, Residency, Upstream
+from .base import (CAPS, TIERS, Engine, EngineInfo, EngineModel, Residency, Upstream,
+                   validate_settings)
 
 __all__ = ["CAPS", "TIERS", "Engine", "EngineInfo", "EngineModel", "Residency", "Upstream",
-           "EngineStatus", "KNOWN", "IMPLEMENTED", "LATER_PHASE", "detect_all"]
+           "EngineStatus", "KNOWN", "IMPLEMENTED", "LATER_PHASE", "detect_all",
+           "validate_settings"]
 
 KNOWN: dict[str, str] = {
     "llamacpp": "llama.cpp",
@@ -53,6 +55,8 @@ class EngineStatus:
         info: What detection found; None for missing, disabled or unimplemented engines.
         key_set: An API key is stored in ``secrets.json``.
         problems: What needs fixing, one line each.
+        engine: The adapter instance detection ran on; set only when the engine was
+            detected (the hub calls its `models()`), None otherwise.
     """
 
     name: str
@@ -62,6 +66,7 @@ class EngineStatus:
     info: EngineInfo | None
     key_set: bool
     problems: tuple[str, ...] = ()
+    engine: Engine | None = None
 
 
 def _missing_problems(name: str) -> tuple[str, ...]:
@@ -103,7 +108,9 @@ def detect_all(cfg: Config, *,
             out.append(EngineStatus(name, KNOWN[name], True, False, None, key_set,
                                     (LATER_PHASE,)))
             continue
-        info = factory().detect(cfg)
+        engine = factory()
+        info = engine.detect(cfg)
         out.append(EngineStatus(name, KNOWN[name], True, True, info, key_set,
-                                info.problems if info is not None else _missing_problems(name)))
+                                info.problems if info is not None else _missing_problems(name),
+                                engine if info is not None else None))
     return out

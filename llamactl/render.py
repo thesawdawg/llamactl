@@ -210,32 +210,40 @@ def _preset_text(p: dict) -> str:
 
 
 def render_ls(rows: list[dict], style: Style) -> str:
-    """Text for ``llamactl ls``: one row per model; unreadable models carry their error."""
+    """Text for ``llamactl ls``: one row per model; unreadable models carry their error.
+
+    A hub entry held at more than one path gets an indented "same file content" line under
+    its row naming the other paths.
+    """
     if not rows:
         return "no models found; add a folder to model_dirs in the config"
     body: list[list] = []
     for r in rows:
-        size = gb(r["size"]) if r["size"] else "?"
+        kind, size = r.get("kind") or "-", gb(r["size"]) if r["size"] else "?"
         if r["error"]:
-            body.append([r["alias"], size, r["quant"], "", (f"unreadable: {r['error']}", "red"), ""])
-            continue
-        if sup := r.get("support"):
+            body.append([r["alias"], kind, size, r["quant"], "",
+                         (f"unreadable: {r['error']}", "red"), ""])
+        elif sup := r.get("support"):
             # every fit is the same unsupported verdict: one cell says why, with the arch
             plain = (f"{sup['label']} (architecture '{sup['arch']}')"
                      if sup["status"] != "not_llm" else f"{sup['label']} ({sup['arch']})")
             cell = _Painted(plain, style.verdict(plain)) if style.enabled else plain
-            body.append([r["alias"], size, r["quant"], r["params"], cell,
+            body.append([r["alias"], kind, size, r["quant"], r["params"], cell,
                          ", ".join(_preset_text(p) for p in r["presets"]) or "-"])
-            continue
-        fits = "  ".join(_fit_plain(f) for f in r["fits"])
-        cell: "str | tuple[str, str]" = fits
-        if style.enabled:
-            # colour the verdicts inside the joined cell; padding uses the plain width
-            cell = _Painted(fits, "  ".join(_fit_cell(f, style) for f in r["fits"]))
-        body.append([r["alias"], size, r["quant"], r["params"], cell,
-                     ", ".join(_preset_text(p) for p in r["presets"]) or "-"])
-    return table(["MODEL", "SIZE", "QUANT", "PARAMS", "FITS (plan per intent)", "PRESETS"],
-                 body, style, right=(1,))
+        else:
+            fits = "  ".join(_fit_plain(f) for f in r["fits"])
+            cell: "str | _Painted" = fits
+            if style.enabled:
+                # colour the verdicts inside the joined cell; padding uses the plain width
+                cell = _Painted(fits, "  ".join(_fit_cell(f, style) for f in r["fits"]))
+            body.append([r["alias"], kind, size, r["quant"], r["params"], cell,
+                         ", ".join(_preset_text(p) for p in r["presets"]) or "-"])
+        others = [p for p in r.get("paths", ()) if p != r["path"]]
+        if others:
+            body.append(["", "", "", "", "", "",
+                         f"same file content: {', '.join(others)}"])
+    return table(["MODEL", "KIND", "SIZE", "QUANT", "PARAMS", "FITS (plan per intent)",
+                  "PRESETS"], body, style, right=(2,))
 
 
 class _Painted(str):

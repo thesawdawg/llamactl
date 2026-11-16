@@ -662,6 +662,30 @@ SETTINGS: tuple[Setting, ...] = (
 by_key: dict[str, Setting] = {s.key: s for s in SETTINGS}
 
 
+def coerce_value(kind: Kind, value: Any, default: Any) -> Any:
+    """Coerce a raw JSON value to a setting kind, falling back to the default.
+
+    Args:
+        kind: The `Kind` of the setting the value belongs to.
+        value: Raw value from JSON (any type; config files are user-edited).
+        default: Returned when `value` cannot be coerced.
+
+    Returns:
+        The coerced value.
+    """
+    try:
+        if kind == Kind.INT:
+            return int(value)
+        if kind == Kind.FLOAT:
+            return float(value)
+        if kind == Kind.BOOL:
+            return value if isinstance(value, bool) else \
+                str(value).lower() in ("1", "true", "on", "yes")
+        return str(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def for_group(group: Group) -> list[Setting]:
     """Settings in one editor section, registry order.
 

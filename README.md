@@ -236,10 +236,10 @@ stem. Commands that print data accept `--json`. Exit codes: 0 success, 1 runtime
 | Command | Does |
 |---------|------|
 | `llamactl hw` | devices, RAM, CPU, calibration and the llama.cpp build |
-| `llamactl ls` | models with the plan per intent and their presets |
+| `llamactl ls [--kind K] [--engine E]` | models with the plan per intent and their presets (the model hub) |
 | `llamactl plan MODEL [--for INTENT] [--all] [--save [--force]]` | show the plan and reasons; changes nothing unless `--save` |
 | `llamactl tune MODEL [--for INTENT] [--trials N] [--cpu-only] [--force] [--min-effective-tps TPS] [--min-prompt-tps TPS] [--min-gen-tps TPS] [--max-context TOKENS] [--benchmark {quick,normal,full}] [--set KEY=VALUE] [--keep-cache] [--keep-placement] [--keep-threads] [--guide \| --no-guide] [--run] [--yes]` | measure and compare a candidate; save it after acceptance |
-| `llamactl serve MODEL [--for INTENT] [--standalone [--port P]] [--lan \| --host ADDR] [--no-wait] [--no-activate]` | create a preset if missing, then serve it |
+| `llamactl serve MODEL [--for INTENT] [--engine E] [--standalone [--port P]] [--lan \| --host ADDR] [--no-wait] [--no-activate]` | create a preset if missing, then serve it |
 | `llamactl up [--lan \| --host ADDR]` / `llamactl down` | start / stop the gateway |
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change the gateway and planning settings |
 | `llamactl ps` | gateway models and standalone servers with state, CPU, RAM and VRAM |

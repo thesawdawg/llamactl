@@ -10,8 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Protocol
 
+from .. import schema
+
 if TYPE_CHECKING:
     from ..config import Config, Preset
+    from ..gguf import ModelInfo  # noqa: F401   (referenced in docstrings only)
     from ..metrics import UsageSniffer
     from ..schema import Setting
 
@@ -148,3 +151,28 @@ class Engine(Protocol):
     def usage(self, content_type: str) -> UsageSniffer:
         """A fresh usage sniffer for one forwarded response."""
         ...
+
+    # Optional members an engine may add (accessed with `getattr`, never required):
+    #   fit(cfg, model, host) -> tuple[str, str] | None
+    #       a hub fit verdict and its one-line reason for `model`, or None to fall back
+    #       to the hub's size rule (SPEC 22.6).
+
+
+def validate_settings(engine: Engine, settings: dict) -> dict:
+    """Keep only preset settings the engine knows, coerced to each setting's kind.
+
+    Used for non-llama.cpp `Preset.settings`; a value that cannot be coerced takes the
+    setting's default, the same way `config._coerce` treats profile fields.
+
+    Args:
+        engine: The engine the preset belongs to.
+        settings: Raw settings dict (keys not in `engine.settings()` are dropped).
+
+    Returns:
+        A new dict of validated settings ("" or non-dict input yields {}).
+    """
+    if not isinstance(settings, dict):
+        return {}
+    known = {s.key: s for s in engine.settings()}
+    return {k: schema.coerce_value(known[k].kind, v, known[k].default)
+            for k, v in settings.items() if k in known}

@@ -378,8 +378,9 @@ def test_ls_rows_fits_presets_and_errors(world, capsys) -> None:
     world.cfg.set_preset(q, Preset("agent", Profile(), "estimated"), activate=False)
     r = world.run(capsys, "ls")
     assert r.code == 0
-    lines = {ln.split()[0]: ln for ln in r.out.splitlines()[1:]}
+    lines = {ln.split()[0]: ln for ln in r.out.splitlines()[1:] if not ln.startswith(" ")}
     assert set(lines) == {"broken", "junk", "llama-3-q8_0", "qwen3-8b-q4_k_m"}
+    assert "same file content" in r.out        # qwen and llama are byte-identical fixtures
     assert "chat GPU 8k" in lines["qwen3-8b-q4_k_m"] and "speed GPU" in lines["qwen3-8b-q4_k_m"]
     assert "Q4_K_M" in lines["qwen3-8b-q4_k_m"]
     assert "*chat (tuned, stale)" in lines["qwen3-8b-q4_k_m"]      # build differs from BUILD

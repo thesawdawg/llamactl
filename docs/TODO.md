@@ -332,7 +332,21 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Focused checks: registry/detect with fakes, config round trip with `engines`, secrets
   file mode and redaction
 
-## Phase 33 - Supervisor routing (SPEC 22.4)
+## Phase 33 - Model hub (SPEC 22.6)
+
+- [x] `hub.py` with `HubModel` (plus `paths` for duplicates) built from every detected
+  engine's `models()`; `Services.hub()`; existing GGUF callers of `library` keep working
+- [x] `"<engine>:<ref>"` model keys with derived unique aliases and `ModelEntry.engine`;
+  `Preset.settings` for non-llama.cpp engines validated by `Engine.settings()`
+- [x] Duplicates by `realpath`, then size + SHA-256 of the first 4 MiB ("same file content")
+- [x] Engine choice per model (`serve --engine`); other engines' presets kept
+- [x] Fit with its source (planner verdict for llama.cpp-family, optional `Engine.fit`,
+  size against VRAM/RAM) and a one-line reason
+- [x] `ls --kind --engine`; `--json` gains `kind`, `engines`, `engine`, `caps`, `fit`,
+  `fit_reason`, `served`; text `ls` gains a kind column
+- [x] Focused checks: duplicate detection, engine choice persistence, fit source selection
+
+## Phase 34 - Supervisor routing (SPEC 22.4)
 
 - [ ] Route table from config, rebuilt on the config-mtime refresh; `<engine>/<alias>`
   served names, llama.cpp names unchanged
@@ -348,24 +362,6 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [ ] Active stack restriction applies to every engine
 - [ ] Focused checks: routing by name, multipart model read, capability refusal, merged
   models, auth header replacement, idle stop with a fake clock
-
-## Phase 34 - Model hub (SPEC 22.6)
-
-- [ ] `hub.py` with `HubModel`; `library` callers moved to the hub; `resolve_model` over
-  hub entries
-- [ ] `"<engine>:<ref>"` model keys; engine-scoped `Preset.profile` validated by
-  `Engine.settings()`
-- [ ] Sources: GGUF, diffusion, whisper, audio.cpp, EXL3 dirs, engine stores, generic
-  `models_dir`
-- [ ] Verify kind detection against real sample files (diffusion GGUF, audio.cpp GGUF,
-  EXL3 dir) and update SPEC 22.6
-- [ ] Duplicates by `realpath`, then size + SHA-256 of the first 4 MiB ("same file content")
-- [ ] Engine choice per model (`serve --engine`, Models view picker); other engines'
-  presets kept
-- [ ] Fit with its source (planner, measured residency, engine rule, size) and one-line reason
-- [ ] Deletion per store (files, Ollama `DELETE /api/delete`, others print the command)
-- [ ] `ls --kind --engine`, `--json` fields; Models view grouped by kind with badges
-- [ ] Focused checks: duplicate detection, engine choice persistence, fit source selection
 
 ## Phase 35 - Shared memory budget (SPEC 22.5)
 
@@ -383,6 +379,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [ ] Verify `/api/tags`, `/api/show`, `/api/ps` fields and `keep_alive` load/unload against
   the installed version; record payloads as fixtures
 - [ ] `engines/ollama.py`: detect, models, load/unload, residency, usage sniffer
+- [ ] Ollama store in the hub; deletion through `DELETE /api/delete` after confirmation
 - [ ] AutoTrust decision models: check against `/v1/systemone` semantics; `decision` kind
   only if they match
 - [ ] Owner: list, serve and unload an Ollama model through the gateway; `stats` shows it
@@ -392,6 +389,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [ ] Verify the `--version` identifying string and router-mode support
 - [ ] Dialect overlay in `schema.py` (`engines={"ik"}`) so llama.cpp presets never emit ik flags
 - [ ] Router mode or one managed upstream per model, depending on the check
+- [ ] Models view engine picker (first engine that can serve the same file as llama.cpp)
 - [ ] Planner and tuner reuse for ik models; calibration kept separate per engine
 - [ ] Owner: tune a MoE model on ik_llama.cpp and compare with llama.cpp
 
@@ -400,6 +398,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [ ] `Intent.kind`; `image` intent
 - [ ] `engines/sdcpp.py`: one process per image preset, component flags, `offload_to_cpu`
   default when VRAM is short, `extra_args`
+- [ ] Verify diffusion GGUF/safetensors kind detection against real files; hub source
 - [ ] Hub bundles: image entry with component paths, editable in the Models view
 - [ ] Media measurement: load time, peak VRAM/RAM, one 512x512 request, stored as residency
 - [ ] Owner: generate an image through `/v1/images/generations` on the gateway from Open WebUI
@@ -409,6 +408,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [ ] `speech` and `transcribe` intents
 - [ ] `engines/whisper.py`: argv with `--inference-path /v1/audio/transcriptions`,
   `--convert` when ffmpeg is present, per-upstream queue
+- [ ] Verify whisper `ggml-*.bin` and audio.cpp GGUF kind detection; hub sources
 - [ ] `engines/audiocpp.py`: render the server JSON config from audio presets
 - [ ] Media measurement for a 10 s utterance and a 30 s clip
 - [ ] Owner: transcribe a WebM recording and synthesise speech through the gateway
@@ -432,6 +432,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 ## Phase 42 - TabbyAPI / ExLlamaV3 (SPEC 22.8)
 
 - [ ] Verify launch command, `config.yml` keys and admin load/unload paths
+- [ ] Verify EXL3 directory detection; hub source
 - [ ] `engines/tabby.py`: render config, launch from the user's checkout, admin key,
   EXL3 directory models
 - [ ] Owner: serve an EXL3 model on the 4060 Ti through the gateway

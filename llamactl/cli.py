@@ -23,15 +23,15 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence, TextIO
 
 from . import (actions, advisor, cfgedit, engines as engines_mod,
-               gateway as gateway_mod, hardware, intents, library,
-               metrics as metrics_mod, network, render, report, schema,
+               gateway as gateway_mod, hardware, hub as hub_mod, intents, library,
+               metrics as metrics_mod, network, planner, render, report, schema,
                credentials, stack, support as support_mod, tuner,
                update as update_mod, usage as usage_mod)
 from .usage import UsageProbe
 from .actions import ActionError
 from .calibration import Calibration
 from .command import effective_profile
-from .config import CONFIG_FILE, PRESET_SEP, Config, EngineSettings, Profile
+from .config import CONFIG_FILE, PRESET_SEP, Config, EngineSettings, ModelEntry, Profile
 from .gateway import Gateway, GatewayError
 from .gguf import GGUFError, ModelInfo, ModelInfoCache, read_model_info
 from .goals import TuningGoals, TuningPolicy
@@ -142,6 +142,7 @@ class Services:
         self._models: list[Path] | None = None
         self._build: str | None = None
         self._engine_statuses: list[engines_mod.EngineStatus] | None = None
+        self._hub: list[hub_mod.HubModel] | None = None
 
     # -- lazily created parts ----------------------------------------------------------
 
@@ -202,6 +203,24 @@ class Services:
         if self._engine_statuses is None:
             self._engine_statuses = self._detect_engines(self.cfg)
         return self._engine_statuses
+
+    def hub(self) -> list[hub_mod.HubModel]:
+        """The model hub over every detected enabled engine's models, built once."""
+        if self._hub is None:
+            detected = [s.engine for s in self.engine_statuses if s.engine is not None]
+            self._hub = hub_mod.build(self.cfg, detected, self.host(),
+                                      fit_gguf=self._fit_gguf)
+        return self._hub
+
+    def _fit_gguf(self, path: Path, intent_key: str) -> tuple[str, str]:
+        """(verdict, label) for a GGUF model under an intent, through the shared planner."""
+        info = self.info(path)
+        intent = intents.by_key.get(intent_key) or \
+            intents.by_key.get(self.cfg.default_intent) or intents.by_key["chat"]
+        plan = actions.plan_for(self.cfg, info, self.host(), intent, self.calibration,
+                                _support_check(self, info))
+        return plan.verdict, planner.verdict_label(plan.verdict, plan.profile, info,
+                                                   plan.support)
 
     # -- hardware and models -----------------------------------------------------------
 
@@ -547,7 +566,11 @@ def _maybe_refresh(sv: Services, checks: Iterable[support_mod.ArchSupport]) -> b
 
 
 def cmd_ls(args: argparse.Namespace, sv: Services) -> int:
-    """``llamactl ls``: every model with size, quant, plan per intent and presets."""
+    """``llamactl ls``: every model with size, quant, plan per intent and presets.
+
+    ``--kind``/``--engine`` filter against the model hub, which also supplies each row's
+    ``kind``/``engines``/``engine``/``caps``/``fit``/``served``/``paths`` fields.
+    """
     cfg, host = sv.cfg, sv.host()
     build = sv.build()                      # one --version call: presets staleness and the check
     aliases, rows = sv.aliases(), []
@@ -569,11 +592,34 @@ def cmd_ls(args: argparse.Namespace, sv: Services) -> int:
             s = checks[path] = _support_check(sv, info)
         rows.append(report.model_row(path, aliases[path], info, error, cfg, host,
                                      sv.calibration, build, s))
+    by_path = {str(p): m for m in sv.hub() for p in m.paths}
+    rows = [r | _hub_row(by_path.get(r["path"]), r["path"]) for r in rows
+            if _hub_match(args, by_path.get(r["path"]))]
     if args.json:
         sv.emit(True, {"models": rows}, lambda d, s: "")
     else:
         sv.say(render.render_ls(rows, sv.style))
     return EXIT_OK
+
+
+def _hub_match(args: argparse.Namespace, m: hub_mod.HubModel | None) -> bool:
+    """Whether a row's hub entry survives the ``--kind``/``--engine`` filters."""
+    if args.kind and (m is None or m.kind != args.kind):
+        return False
+    if args.engine and (m is None or args.engine not in m.engines):
+        return False
+    return True
+
+
+def _hub_row(m: hub_mod.HubModel | None, path: str) -> dict:
+    """The hub-derived fields of an ``ls`` row (defaults when no hub entry exists)."""
+    if m is None:
+        return {"kind": "", "engines": [], "engine": "", "caps": [], "fit": hub_mod.FIT_UNKNOWN,
+                "fit_source": "", "fit_reason": "", "served": "", "paths": [path]}
+    return {"kind": m.kind, "engines": list(m.engines), "engine": m.engine,
+            "caps": sorted(m.caps), "fit": m.fit, "fit_source": m.fit_source,
+            "fit_reason": m.fit_reason, "served": m.served,
+            "paths": [str(p) for p in m.paths]}
 
 
 def _guide_apply(sv: Services, base: Profile, goals: TuningGoals,
@@ -788,7 +834,13 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
 
 
 def cmd_serve(args: argparse.Namespace, sv: Services) -> int:
-    """``llamactl serve MODEL``: ensure a preset, then load it in the gateway or run standalone."""
+    """``llamactl serve MODEL``: ensure a preset, then load it in the gateway or run standalone.
+
+    ``--engine E`` picks the serving engine of a model several engines can serve; only
+    llama.cpp actually serves today.
+    """
+    if args.engine is not None:
+        _choose_engine(args, sv)
     path, alias, info = _model_and_info(args, sv)
     if (s := _support_check(sv, info)).blocks:
         raise CliError(f"cannot serve {alias}: {s.reason()}")
@@ -823,6 +875,29 @@ def cmd_serve(args: argparse.Namespace, sv: Services) -> int:
     _serve_hint(sv, actions.gateway_urls(sv.gateway, host), name, info, bool(cfg.gateway.api_key))
     _warn_exposed(sv, _gateway_host(sv), cfg.gateway.api_key)
     return EXIT_OK
+
+
+def _choose_engine(args: argparse.Namespace, sv: Services) -> None:
+    """``serve --engine E``: check E can serve the model, store it, then serve as usual.
+
+    Raises:
+        UsageError: E is not one of the model's engines (the message names them).
+        CliError: E is not llama.cpp — other engines serve in a later phase.
+    """
+    try:
+        m = hub_mod.resolve(args.model, sv.hub())
+    except LookupError as e:
+        raise UsageError(str(e)) from None
+    if args.engine not in m.engines:
+        raise UsageError(f"{args.engine} cannot serve {m.served} "
+                         f"(it can be served by: {', '.join(m.engines)})")
+    ent = sv.cfg.models.get(m.key)
+    if ent is None:
+        ent = sv.cfg.models[m.key] = ModelEntry(alias=m.alias)
+    ent.engine = args.engine
+    sv.cfg.save()
+    if args.engine != engines_mod.llamacpp.NAME:
+        raise CliError(f"serving through {args.engine} lands in a later phase")
 
 
 def _serve_standalone(args: argparse.Namespace, sv: Services, path: Path, preset: str,
@@ -1704,7 +1779,12 @@ def build_parser() -> argparse.ArgumentParser:
         return sp
 
     add("hw", cmd_hw, "show devices, RAM, CPU, calibration and the llama.cpp build", json_out=True)
-    add("ls", cmd_ls, "list models with plans per intent and presets", json_out=True)
+    sp = add("ls", cmd_ls, "list models with plans per intent and presets", json_out=True)
+    sp.add_argument("--kind", choices=("text", "embed", "decision", "image", "speech",
+                                       "transcribe"), metavar="K",
+                    help="only models of this kind")
+    sp.add_argument("--engine", choices=list(engines_mod.KNOWN), metavar="E",
+                    help="only models this engine can serve")
     sp = add("plan", cmd_plan, "show the plan for a model; changes nothing unless --save",
              json_out=True, model=True, intent=True)
     sp.add_argument("--all", action="store_true", help="compare every applicable intent")
@@ -1736,6 +1816,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--benchmark", choices=("quick", "normal", "full"), help="benchmark workload level")
     sp = add("serve", cmd_serve, "make sure a preset exists, then serve it",
              model=True, intent=True)
+    sp.add_argument("--engine", metavar="E",
+                    help=f"serve through this engine ({', '.join(engines_mod.KNOWN)}); "
+                         "only llamacpp serves today")
     sp.add_argument("--standalone", action="store_true",
                     help="run its own llama-server on its own port instead of the gateway")
     sp.add_argument("--port", type=_positive, help="with --standalone: listen port")

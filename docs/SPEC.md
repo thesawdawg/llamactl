@@ -1351,8 +1351,10 @@ Additive keys in config v3 (unknown keys are already ignored, so no version bump
   is never probed.
 - Hub entries for non-GGUF or attached models are stored under `models` with a key of
   `"<engine>:<ref>"` (paths stay absolute paths, so the two never collide). They carry `alias`,
-  `active` and `presets` like GGUF entries; `Preset.intent` may be a media intent (22.7) and
-  `Preset.profile` holds engine-scoped settings validated by `Engine.settings()`.
+  `active` and `presets` like GGUF entries, plus `engine` (the chosen engine, 22.6).
+  `Preset.intent` may be a media intent (22.7). llama.cpp-family presets keep `profile`;
+  other engines' presets hold `settings: dict` (written only when non-empty), validated by
+  `Engine.settings()`.
 - **Credentials** live in `secrets.json` in the state directory, written with the gateway's
   private-write helper (0600, atomic). Shape: `{"<engine>": {"api_key": "..."}}`. Keys are
   never written to `config.json`, logs, `requests.jsonl`, `--json` output or reports; `config`
@@ -1365,7 +1367,8 @@ Additive keys in config v3 (unknown keys are already ignored, so no version bump
 The supervisor (7.1) gains a route table rebuilt on the existing config-mtime refresh:
 
 - **Served names.** llama.cpp models keep their names (`alias`, `alias@preset`). Every other
-  engine's models are `<engine>/<alias>` (e.g. `ollama/gpt-oss-20b`, `sd/flux-klein`). Router
+  engine's models are `<engine>/<alias>`, the prefix being the engine's config key (e.g.
+  `ollama/gpt-oss-20b`, `sdcpp/flux-klein`). Router
   section names never contain `/`, so a `/` routes away from the private router.
 - **Request model.** `application/json` bodies are parsed as today. `multipart/form-data`
   bodies (`/v1/audio/transcriptions`, `/v1/images/edits`) are parsed with `email.parser`
@@ -1566,9 +1569,10 @@ with the sentence that fixes it (section 12.1 principle).
 
 32. **Engine core** - `engines/` package, llama.cpp as an engine, config `engines`,
     `secrets.json`, `llamactl engines`.
-33. **Supervisor routing** - route table, multipart model read, capability check, merged
+33. **Model hub** - `hub.py`, duplicates, engine choice, fit sources, `ls` filters, Models view.
+    Routing needs the hub's served names, so the hub lands first.
+34. **Supervisor routing** - route table, multipart model read, capability check, merged
     `/v1/models`, managed upstream start/idle stop, per-engine metrics.
-34. **Model hub** - `hub.py`, duplicates, engine choice, fit sources, `ls` filters, Models view.
 35. **Shared memory budget** - residency collection, eviction policy, 503 explanations.
 36. **Ollama** (attached).
 37. **ik_llama.cpp** (managed, llama.cpp dialect).
