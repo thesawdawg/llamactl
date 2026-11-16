@@ -1280,7 +1280,7 @@ def test_config_json_masks_the_key_too(world, capsys) -> None:
     assert d["gateway"] == {"host": "127.0.0.1", "mode": "local", "port": 8080,
                             "api_key": "********", "models_max": 1, "sleep_idle": 600,
                             "autostart": False, "metrics": True, "metrics_users": True,
-                            "metrics_exclude": "health"}
+                            "metrics_exclude": "health", "evict": "owned"}
     assert d["urls"] == ["http://127.0.0.1:8080"] and d["exposed"] is False
     assert d["warnings"] == [] and d["notes"] == [] and d["default_intent"] == "chat"
 

@@ -1,0 +1,109 @@
+"""Engine registry: the known engines, the implemented ones, and detection (SPEC 22.2).
+
+`detect_all` covers llama.cpp always plus every engine that has a config block, and is meant
+to be called once per `Services` (the caller caches it). Engine factories take no arguments;
+everything an engine needs beyond the config is injected through its constructor.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Mapping
+
+from .. import onboarding
+from ..config import Config
+from ..credentials import get_key as _get_key
+from . import llamacpp
+from .base import CAPS, TIERS, Engine, EngineInfo, EngineModel, Residency, Upstream
+
+__all__ = ["CAPS", "TIERS", "Engine", "EngineInfo", "EngineModel", "Residency", "Upstream",
+           "EngineStatus", "KNOWN", "IMPLEMENTED", "LATER_PHASE", "detect_all"]
+
+KNOWN: dict[str, str] = {
+    "llamacpp": "llama.cpp",
+    "ik_llamacpp": "ik_llama.cpp",
+    "ollama": "Ollama",
+    "lmstudio": "LM Studio",
+    "lemonade": "Lemonade",
+    "strata": "Strata",
+    "tabby": "TabbyAPI",
+    "koboldcpp": "KoboldCpp",
+    "sdcpp": "stable-diffusion.cpp",
+    "whisper": "whisper.cpp",
+    "audiocpp": "audio.cpp",
+}
+"""Every engine planned in SPEC 22.8, by config key (the generic adapter is not one)."""
+
+IMPLEMENTED: dict[str, Callable[[], Engine]] = {
+    "llamacpp": llamacpp.LlamaCpp,
+}
+"""Engines with a real adapter so far (phases 36-44 add the rest)."""
+
+LATER_PHASE = "support lands in a later phase"
+
+
+@dataclass(frozen=True)
+class EngineStatus:
+    """One row of ``llamactl engines``.
+
+    Attributes:
+        name: Engine key.
+        label: Display name.
+        enabled: The config block's flag (a disabled engine is never probed).
+        implemented: An adapter exists (else the status is "not supported yet").
+        info: What detection found; None for missing, disabled or unimplemented engines.
+        key_set: An API key is stored in ``secrets.json``.
+        problems: What needs fixing, one line each.
+    """
+
+    name: str
+    label: str
+    enabled: bool
+    implemented: bool
+    info: EngineInfo | None
+    key_set: bool
+    problems: tuple[str, ...] = ()
+
+
+def _missing_problems(name: str) -> tuple[str, ...]:
+    """Why a missing engine is missing, and the fix (llama.cpp reuses the onboarding text)."""
+    if name == "llamacpp":
+        return tuple(onboarding.llama_text(onboarding.LlamaLocation(), "").splitlines())
+    return (f"{KNOWN[name]} was not found",)
+
+
+def detect_all(cfg: Config, *,
+               implemented: Mapping[str, Callable[[], Engine]] | None = None,
+               get_key: Callable[[str], str] = _get_key) -> list[EngineStatus]:
+    """Probe llama.cpp and every configured engine.
+
+    An engine block with ``enabled: false`` is listed but never probed; an engine with a
+    config block but no adapter gets the `LATER_PHASE` problem. llama.cpp is always listed
+    (it needs no block and cannot be disabled through the CLI).
+
+    Args:
+        cfg: The config (``engines`` blocks pick what else is probed).
+        implemented: Engine factories by name (tests inject fakes); default `IMPLEMENTED`.
+        get_key: Reads an engine's stored API key ("" for none).
+
+    Returns:
+        One status per name, llama.cpp first, then the configured ones in `KNOWN` order.
+    """
+    impl = dict(IMPLEMENTED if implemented is None else implemented)
+    names = [n for n in KNOWN if n == "llamacpp" or n in cfg.engines]
+    out: list[EngineStatus] = []
+    for name in names:
+        block = cfg.engines.get(name)
+        enabled = block.enabled if block is not None else True
+        key_set = bool(get_key(name))
+        if not enabled:
+            out.append(EngineStatus(name, KNOWN[name], False, name in impl, None, key_set))
+            continue
+        factory = impl.get(name)
+        if factory is None:
+            out.append(EngineStatus(name, KNOWN[name], True, False, None, key_set,
+                                    (LATER_PHASE,)))
+            continue
+        info = factory().detect(cfg)
+        out.append(EngineStatus(name, KNOWN[name], True, True, info, key_set,
+                                info.problems if info is not None else _missing_problems(name)))
+    return out

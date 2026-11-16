@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import intents, metrics, network
-from .config import Config
+from .config import EVICT_MODES, Config
 
 TRUE, FALSE = ("1", "true", "on", "yes"), ("0", "false", "off", "no")
 
@@ -84,6 +84,18 @@ def _any(text: str) -> str:
     return text
 
 
+def _evict(text: str) -> str:
+    """Parse an eviction mode.
+
+    Raises:
+        ValueError: When it is not one of ``owned``, ``any`` or ``never``.
+    """
+    t = text.strip().lower()
+    if t not in EVICT_MODES:
+        raise ValueError(f"expected one of {', '.join(EVICT_MODES)}")
+    return t
+
+
 def _exclude(text: str) -> str:
     """Parse a metrics exclusion list: endpoint names or ``/path-prefixes``.
 
@@ -133,6 +145,7 @@ KEYS: dict[str, Key] = {k.name: k for k in (
     _gateway("metrics", _bool, restart=False),
     _gateway("metrics_users", _bool, restart=False),
     _gateway("metrics_exclude", _exclude, restart=False),
+    _gateway("evict", _evict, restart=False),
     Key("default_intent", _intent, lambda c: c.default_intent,
         lambda c, v: setattr(c, "default_intent", v)),
     Key("headroom_pct", _int(0, 50), lambda c: c.headroom_pct,
@@ -209,7 +222,7 @@ def show(cfg: Config) -> dict:
                     "api_key": network.mask_key(g.api_key), "models_max": g.models_max,
                     "sleep_idle": g.sleep_idle, "autostart": g.autostart,
                     "metrics": g.metrics, "metrics_users": g.metrics_users,
-                    "metrics_exclude": g.metrics_exclude},
+                    "metrics_exclude": g.metrics_exclude, "evict": g.evict},
         "default_intent": cfg.default_intent,
         "headroom_pct": cfg.headroom_pct,
         "guide": {"model": cfg.guide.model},

@@ -320,16 +320,16 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 32 - Engine core (SPEC 22.2, 22.3)
 
-- [ ] `engines/base.py`: `EngineInfo`, `EngineModel`, `Residency`, `Upstream`, `Engine`
+- [x] `engines/base.py`: `EngineInfo`, `EngineModel`, `Residency`, `Upstream`, `Engine`
   protocol, `CAPS`; `engines/__init__.py` registry with cached `detect_all`
-- [ ] `engines/llamacpp.py`: the router gateway wrapped as an engine, no behaviour change
-- [ ] Config: additive `engines` block and `gateway.evict`; `"<engine>:<ref>"` model keys;
-  engine-scoped `Preset.profile` validated by `Engine.settings()`
-- [ ] `secrets.json` (0600, atomic, private-write helper); keys never in config, logs,
+- [x] `engines/llamacpp.py`: the router gateway wrapped as an engine, no behaviour change
+- [x] Config: additive `engines` block (generic entries kept verbatim until phase 44) and
+  `gateway.evict`
+- [x] `secrets.json` (0600, atomic, private-write helper); keys never in config, logs,
   metrics, `--json` or reports
-- [ ] CLI: `llamactl engines [--json]`, `engines enable|disable NAME`,
+- [x] CLI: `llamactl engines [--json]`, `engines enable|disable NAME`,
   `engines key NAME [--clear]` (getpass, stdin when not a TTY)
-- [ ] Focused checks: registry/detect with fakes, config round trip with `engines`, secrets
+- [x] Focused checks: registry/detect with fakes, config round trip with `engines`, secrets
   file mode and redaction
 
 ## Phase 33 - Supervisor routing (SPEC 22.4)
@@ -353,6 +353,8 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 - [ ] `hub.py` with `HubModel`; `library` callers moved to the hub; `resolve_model` over
   hub entries
+- [ ] `"<engine>:<ref>"` model keys; engine-scoped `Preset.profile` validated by
+  `Engine.settings()`
 - [ ] Sources: GGUF, diffusion, whisper, audio.cpp, EXL3 dirs, engine stores, generic
   `models_dir`
 - [ ] Verify kind detection against real sample files (diffusion GGUF, audio.cpp GGUF,

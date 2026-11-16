@@ -17,8 +17,8 @@ import pytest
 SESSION_HOME = Path(tempfile.mkdtemp(prefix="llamactl-test-home-"))
 os.environ["LLAMACTL_HOME"] = str(SESSION_HOME)
 
-from llamactl import (calibration, config, gateway, gguf, hardware, metrics, network,  # noqa: E402
-                      sessions, tuner)
+from llamactl import (calibration, config, credentials, gateway, gguf, hardware, metrics,  # noqa: E402
+                      network, sessions, tuner)
 from llamactl.hardware import Device, Host  # noqa: E402
 
 _U32, _F32, _STR, _ARR, _I32 = 4, 6, 8, 9, 5
@@ -170,6 +170,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
         (gateway, {"CONFIG_DIR": cfg_dir, "STATE_FILE": cfg_dir / "gateway.json",
                    "PRESETS_FILE": cfg_dir / "gateway.ini", "LOG_DIR": cfg_dir / "logs"}),
         (metrics, {"REQUESTS_FILE": cfg_dir / "requests.jsonl"}),
+        (credentials, {"SECRETS_FILE": cfg_dir / "secrets.json"}),
         (tuner, {"LOG_DIR": cfg_dir / "logs"}),
     ):
         for name, val in attrs.items():

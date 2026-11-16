@@ -244,6 +244,7 @@ stem. Commands that print data accept `--json`. Exit codes: 0 success, 1 runtime
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change the gateway and planning settings |
 | `llamactl ps` | gateway models and standalone servers with state, CPU, RAM and VRAM |
 | `llamactl stats [--since DAYS] [--by user\|model\|day\|endpoint]` | request usage the gateway recorded (tokens per user, model, day or endpoint) |
+| `llamactl engines [--json]` / `engines enable\|disable NAME` / `engines key NAME [--clear]` | detected inference engines and their stored API keys |
 | `llamactl stack [--model M] [--decision M] [--intent I] [--decision-intent I] [--trials N] [--benchmark L] [--save NAME] [--use NAME \| --off \| --presets] [--run \| --yes]` | pick an LLM and a System One model that stay loaded together; save and run them as stack presets |
 | `llamactl load NAME` / `llamactl unload NAME` | load / unload a model in the gateway |
 | `llamactl stop [NAME \| --all]` | stop standalone servers (never the gateway) |

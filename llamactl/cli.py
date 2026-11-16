@@ -12,6 +12,7 @@ Exit codes: 0 success, 1 runtime failure, 2 usage error (including unknown or am
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import subprocess
 import sys
@@ -21,14 +22,16 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence, TextIO
 
-from . import (actions, advisor, cfgedit, gateway as gateway_mod, hardware, intents,
-               library, metrics as metrics_mod, network, render, report, schema, stack,
-               support as support_mod, tuner, update as update_mod, usage as usage_mod)
+from . import (actions, advisor, cfgedit, engines as engines_mod,
+               gateway as gateway_mod, hardware, intents, library,
+               metrics as metrics_mod, network, render, report, schema,
+               credentials, stack, support as support_mod, tuner,
+               update as update_mod, usage as usage_mod)
 from .usage import UsageProbe
 from .actions import ActionError
 from .calibration import Calibration
 from .command import effective_profile
-from .config import CONFIG_FILE, PRESET_SEP, Config, Profile
+from .config import CONFIG_FILE, PRESET_SEP, Config, EngineSettings, Profile
 from .gateway import Gateway, GatewayError
 from .gguf import GGUFError, ModelInfo, ModelInfoCache, read_model_info
 from .goals import TuningGoals, TuningPolicy
@@ -81,6 +84,7 @@ class Services:
         health: Returns "ready", "loading" or "down" for a server URL.
         support: Architecture support checker for the configured build.
         probe: Process usage probe (for ``ps``).
+        detect_engines: Runs engine detection for a config (``engines.detect_all``).
         run: ``subprocess.run`` compatible command runner (``update``).
         stream: Runs a command with output on the terminal, returns the exit code (the
             long build of ``update``).
@@ -103,6 +107,7 @@ class Services:
                  health: Callable[[str], str] = http_health,
                  support: support_mod.SupportChecker | None = None,
                  probe: UsageProbe | None = None,
+                 detect_engines: Callable[[Config], list[engines_mod.EngineStatus]] | None = None,
                  run: Callable[..., Any] = subprocess.run,
                  stream: Callable[[list[str]], int] | None = None,
                  confirm: Callable[[str], bool] | None = None,
@@ -132,9 +137,11 @@ class Services:
         self._cache, self._calibration = cache, calibration
         self._gateway, self._store, self._probe = gateway, store, probe
         self._support = support
+        self._detect_engines = detect_engines or engines_mod.detect_all
         self._host: Host | None = None
         self._models: list[Path] | None = None
         self._build: str | None = None
+        self._engine_statuses: list[engines_mod.EngineStatus] | None = None
 
     # -- lazily created parts ----------------------------------------------------------
 
@@ -188,6 +195,13 @@ class Services:
         if self._runner_factory is None:
             return ServerRunner(self.cfg, support=self.support)
         return self._runner_factory()
+
+    @property
+    def engine_statuses(self) -> list[engines_mod.EngineStatus]:
+        """Detected engines, probed once per Services (never call this on the TUI thread)."""
+        if self._engine_statuses is None:
+            self._engine_statuses = self._detect_engines(self.cfg)
+        return self._engine_statuses
 
     # -- hardware and models -----------------------------------------------------------
 
@@ -904,6 +918,57 @@ def cmd_config(args: argparse.Namespace, sv: Services) -> int:
     if new_key:
         sv.say("")
         sv.say(f"new API key (saved; shown only now): {new_key}")
+    return EXIT_OK
+
+
+def _engine_name(args: argparse.Namespace) -> str:
+    """The NAME argument of an ``engines`` action, checked against `engines.KNOWN`.
+
+    Raises:
+        UsageError: When NAME is missing or not a known engine.
+    """
+    name = getattr(args, "name", None)
+    if not name:
+        raise UsageError(f"engines {args.action} needs a NAME")
+    if name not in engines_mod.KNOWN:
+        raise UsageError(f"unknown engine '{name}' "
+                         f"(known: {', '.join(engines_mod.KNOWN)})")
+    return name
+
+
+def _engine_key(args: argparse.Namespace, name: str, sv: Services) -> int:
+    """``engines key NAME [--clear]``: store or remove an engine API key, never echoing it."""
+    if args.clear:
+        sv.say(f"key cleared for {name}" if credentials.clear_key(name)
+               else f"no key for {name}")
+        return EXIT_OK
+    key = (getpass.getpass(f"API key for {name}: ") if sv.tty()
+           else sys.stdin.readline()).strip()
+    if not key:
+        raise UsageError("no key given")
+    credentials.set_key(name, key)
+    sv.say(f"key stored for {name}")
+    return EXIT_OK
+
+
+def cmd_engines(args: argparse.Namespace, sv: Services) -> int:
+    """``llamactl engines``: detected engines, or enable/disable/key for one."""
+    if args.action is None:
+        if args.clear:
+            raise UsageError("--clear only applies to `engines key`")
+        sv.emit(args.json, report.engines_data(sv.engine_statuses), render.render_engines)
+        return EXIT_OK
+    name = _engine_name(args)
+    if args.action == "key":
+        return _engine_key(args, name, sv)
+    if args.clear:
+        raise UsageError("--clear only applies to `engines key`")
+    if args.action == "disable" and name == engines_mod.llamacpp.NAME:
+        raise UsageError("llama.cpp is always enabled")
+    sv.cfg.engines.setdefault(name, EngineSettings()).enabled = \
+        args.action == "enable"
+    sv.cfg.save()
+    sv.say(f"{name} {args.action}d")
     return EXIT_OK
 
 
@@ -1694,6 +1759,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="days of history to include (0 = all; default 7)")
     sp.add_argument("--by", choices=("user", "model", "day", "endpoint"), default="user",
                     help="group rows by (default: user)")
+    sp = add("engines", cmd_engines, "detected inference engines; "
+             "enable/disable them and manage their API keys", json_out=True)
+    sp.add_argument("action", nargs="?", choices=("enable", "disable", "key"),
+                    help="toggle an engine or manage its key; without one, list engines")
+    sp.add_argument("name", nargs="?", metavar="NAME", help="an engine name (see the list)")
+    sp.add_argument("--clear", action="store_true", help="with `key`: remove the stored key")
     sp = add("stack", cmd_stack, "pick an LLM and a System One model that stay loaded "
              "together; --run/--yes tune both", json_out=True)
     sp.add_argument("--model", metavar="MODEL",
@@ -1752,7 +1823,8 @@ def is_read_only(args: argparse.Namespace) -> bool:
         args.command == "plan" and not args.save) or (
         args.command == "stack" and not (args.run or args.yes or args.use or args.off
                                          or args.save)) or (
-        args.command == "config" and not args.pairs and not args.new_api_key)
+        args.command == "config" and not args.pairs and not args.new_api_key) or (
+        args.command == "engines" and not args.action)
 
 
 def launch_tui() -> int:

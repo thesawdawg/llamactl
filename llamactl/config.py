@@ -51,6 +51,28 @@ PRESET_SEP = "@"         # joins alias and preset name: "qwen3-8b@agent" (":" is
 SHARD_SUFFIX_RE = re.compile(r"-\d{5}-of-\d{5}$")
 
 
+def write_private_json(path: Path, data: dict[str, Any]) -> None:
+    """Atomically save runtime credentials or secrets with owner-only permissions.
+
+    Args:
+        path: JSON destination.
+        data: JSON-serializable content.
+
+    Raises:
+        OSError: If the file cannot be saved.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".json.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(json.dumps(data, indent=2))
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _coerce(key: str, value: Any) -> Any:
     """Coerce a config value to the type its schema setting expects.
 
@@ -275,6 +297,9 @@ class ModelEntry:
                 "presets": {k: v.to_dict() for k, v in self.presets.items()}}
 
 
+EVICT_MODES = ("owned", "any", "never")
+
+
 @dataclass
 class GatewaySettings:
     """Settings of the router-mode gateway server.
@@ -292,6 +317,8 @@ class GatewaySettings:
         metrics_exclude: Comma-separated endpoint names (``health``, ``models``,
             ``chat``, ``completion``, ``embeddings``, ``rerank``, ``other``) or
             ``/path-prefixes`` never recorded.
+        evict: Which loaded models a load may push out when memory is short:
+            ``owned`` (only ones llamactl loaded), ``any`` or ``never``.
     """
 
     host: str = "127.0.0.1"
@@ -303,6 +330,7 @@ class GatewaySettings:
     metrics: bool = True
     metrics_users: bool = True
     metrics_exclude: str = "health"
+    evict: str = "owned"
 
     @classmethod
     def from_dict(cls, data: dict) -> "GatewaySettings":
@@ -314,6 +342,56 @@ class GatewaySettings:
         Returns:
             The settings.
         """
+        base = cls()
+        out: dict[str, Any] = {}
+        for f in fields(cls):
+            if f.name not in data:
+                continue
+            want, v = type(getattr(base, f.name)), data[f.name]
+            try:
+                out[f.name] = (_parse_bool(v, getattr(base, f.name)) if want is bool
+                               else want(v))
+            except (TypeError, ValueError):
+                pass
+        if out.get("evict") not in EVICT_MODES:
+            out.pop("evict", None)
+        return cls(**out)
+
+    def to_dict(self) -> dict:
+        """Serialise to a JSON-able dict."""
+        return asdict(self)
+
+
+@dataclass
+class EngineSettings:
+    """One engine's block under ``engines`` in the config (SPEC 22.3).
+
+    Attributes:
+        enabled: The engine is probed and routed (a disabled block is never probed).
+        url: Base URL of an attached engine's daemon.
+        bin: Binary path of a managed engine.
+        bin_dir: Folder holding a managed engine's binaries.
+        models_dir: Folder the engine stores or loads models in.
+    """
+
+    enabled: bool = True
+    url: str = ""
+    bin: str = ""
+    bin_dir: str = ""
+    models_dir: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "EngineSettings":
+        """Build settings from JSON, ignoring unknown keys and falling back on bad values.
+
+        Args:
+            data: Raw dict from the config file.
+
+        Returns:
+            The settings; anything not a dict yields the defaults.
+        """
+        if not isinstance(data, dict):
+            return cls()
         base = cls()
         out: dict[str, Any] = {}
         for f in fields(cls):
@@ -431,6 +509,8 @@ class Config:
     stacks: dict[str, StackSelection] = field(default_factory=dict)  # saved stack presets
     active_stack: str = ""                   # preset the gateway is restricted to ("" = all models)
     guide: GuideSettings = field(default_factory=GuideSettings)
+    engines: dict[str, EngineSettings] = field(default_factory=dict)   # named engine blocks
+    generic_engines: list[dict] = field(default_factory=list)          # verbatim, phase 44
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Config":
@@ -449,6 +529,8 @@ class Config:
         """
         version = raw.get("version", 0)
         saved_stacks = raw.get("stacks") if isinstance(raw.get("stacks"), dict) else {}
+        raw_engines = raw.get("engines") if isinstance(raw.get("engines"), dict) else {}
+        generic = raw_engines.get("generic")
         cfg = cls(
             bin_dir=raw.get("bin_dir", str(DEFAULT_BIN_DIR)),
             model_dirs=list(raw.get("model_dirs", DEFAULT_MODEL_DIRS)),
@@ -466,6 +548,10 @@ class Config:
                     and (s := StackSelection.from_dict(d)) is not None},
             active_stack=str(raw.get("active_stack", "")),
             guide=GuideSettings.from_dict(raw.get("guide") or {}),
+            engines={n: EngineSettings.from_dict(v) for n, v in raw_engines.items()
+                     if n != "generic" and isinstance(n, str) and isinstance(v, dict)},
+            generic_engines=[e for e in generic
+                             if isinstance(e, dict)] if isinstance(generic, list) else [],
         )
         if cfg.stack is not None and cfg.stack not in cfg.stacks.values():
             # A pre-presets stack becomes the "default" preset so it can be run.
@@ -515,7 +601,15 @@ class Config:
             "guide": self.guide.to_dict(),
         } | ({"stack": self.stack.to_dict()} if self.stack else {}) \
           | ({"stacks": {n: s.to_dict() for n, s in self.stacks.items()}} if self.stacks else {}) \
-          | ({"active_stack": self.active_stack} if self.active_stack else {})
+          | ({"active_stack": self.active_stack} if self.active_stack else {}) \
+          | ({"engines": self._engines_dict()} if self.engines or self.generic_engines else {})
+
+    def _engines_dict(self) -> dict:
+        """The ``engines`` block: named blocks plus verbatim generic entries."""
+        out = {n: e.to_dict() for n, e in self.engines.items()}
+        if self.generic_engines:
+            out["generic"] = self.generic_engines
+        return out
 
     def stack_models(self) -> "list[Path] | None":
         """The model files the gateway may serve while a stack preset is active.

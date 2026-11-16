@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import actions, hardware, hf, metrics, network, planner, stack
 from .calibration import Calibration
@@ -26,6 +26,9 @@ from .sessions import BASE_PORT, Session
 from .support import ArchSupport
 from .tuner import TrialEvent, TuneResult
 from .usage import Usage
+
+if TYPE_CHECKING:
+    from .engines import EngineStatus
 
 
 def hw_data(host: Host, calibration: Calibration, bin_dir: str, found: bool, build: str,
@@ -365,6 +368,36 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
                       "usage": u_dict(f"s:{s.id}")}
                      for s in sessions],
     }
+
+
+def engines_data(statuses: "list[EngineStatus]") -> dict:
+    """Engine statuses for ``llamactl engines`` (also what ``--json`` prints).
+
+    Args:
+        statuses: Result of `engines.detect_all`.
+
+    Returns:
+        ``{"engines": [...]}`` with name, label, enabled, state (``found`` / ``missing`` /
+        ``disabled`` / ``not supported yet``), version, location, tier, caps,
+        ``key`` (``set``|``unset`` — never the key itself) and problems per engine.
+    """
+    out = []
+    for s in statuses:
+        state = ("disabled" if not s.enabled else
+                 "not supported yet" if not s.implemented else
+                 "found" if s.info is not None else "missing")
+        info = s.info
+        out.append({
+            "name": s.name, "label": s.label, "enabled": s.enabled,
+            "implemented": s.implemented, "state": state,
+            "version": info.version if info else "",
+            "location": info.location if info else "",
+            "tier": info.tier if info else "",
+            "caps": sorted(info.caps) if info else [],
+            "key": "set" if s.key_set else "unset",
+            "problems": list(s.problems),
+        })
+    return {"engines": out}
 
 
 def stats_data(records: list[metrics.RequestRecord], by: str = "user", days: int = 7) -> dict:

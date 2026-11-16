@@ -420,6 +420,33 @@ def render_ps(d: dict, style: Style) -> str:
     return "\n".join(lines)
 
 
+def render_engines(d: dict, style: Style) -> str:
+    """Text for ``llamactl engines``: one row per engine, problems indented under it.
+
+    Args:
+        d: Result of `report.engines_data`.
+        style: Colour settings.
+
+    Returns:
+        An aligned table; each row's problems follow it indented by two spaces.
+    """
+    engines = d["engines"]
+    rows = []
+    for e in engines:
+        rows.append([e["name"], e["label"], "yes" if e["enabled"] else "no",
+                     e["state"], e["version"] or "-", e["location"] or "-",
+                     e["tier"] or "-", ", ".join(e["caps"]) or "-", f"key: {e['key']}"])
+    if not rows:
+        return "no engines"
+    body = table(("name", "engine", "enabled", "state", "version", "location", "tier",
+                  "caps", "key"), rows, style).splitlines()
+    lines = [body[0]]
+    for e, line in zip(engines, body[1:]):
+        lines.append(line)
+        lines += [f"  {sub}" for p in e["problems"] for sub in p.splitlines()]
+    return "\n".join(lines)
+
+
 def render_stats(d: dict, style: Style) -> str:
     """Text for ``llamactl stats``: requests and tokens grouped by the chosen key.
 
@@ -546,6 +573,7 @@ def render_config(d: dict, style: Style) -> str:
             ("gateway.metrics", "true" if g["metrics"] else "false"),
             ("gateway.metrics_users", "true" if g["metrics_users"] else "false"),
             ("gateway.metrics_exclude", g["metrics_exclude"] or "(none)"),
+            ("gateway.evict", g["evict"]),
             ("default_intent", d["default_intent"]), ("headroom_pct", str(d["headroom_pct"])),
             ("guide.model", d.get("guide", {}).get("model") or "(off)")]
     lines = [kv(rows), "", heading("Clients connect to", style)]

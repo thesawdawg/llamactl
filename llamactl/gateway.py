@@ -26,7 +26,8 @@ import httpx
 
 from . import network
 from .command import check_ini_value, preset_items
-from .config import CONFIG_DIR, LOG_DIR, PRESET_SEP, Config, derive_alias
+from .config import (CONFIG_DIR, LOG_DIR, PRESET_SEP, Config, derive_alias,
+                     write_private_json)
 from .sessions import pid_alive, port_free
 
 STATE_FILE = CONFIG_DIR / "gateway.json"
@@ -91,28 +92,6 @@ def _serialized(method: Callable[_P, _R]) -> Callable[_P, _R]:
 
 class GatewayError(RuntimeError):
     """The gateway could not be started, stopped or reached, or it refused a request."""
-
-
-def _write_private_json(path: Path, data: dict[str, Any]) -> None:
-    """Atomically save runtime credentials with owner-only permissions.
-
-    Args:
-        path: Runtime JSON destination.
-        data: JSON-serializable runtime state.
-
-    Raises:
-        OSError: If the state cannot be saved.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".json.tmp")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(descriptor, "w") as handle:
-            os.fchmod(handle.fileno(), 0o600)
-            handle.write(json.dumps(data, indent=2))
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 # --------------------------------------------------------------------------- INI rendering
@@ -312,7 +291,7 @@ class GatewayState:
 
     def save(self) -> None:
         """Write the state file, creating the config directory."""
-        _write_private_json(STATE_FILE, asdict(self))
+        write_private_json(STATE_FILE, asdict(self))
 
     @staticmethod
     def clear() -> None:
@@ -640,7 +619,7 @@ class Gateway:
         launch = STATE_FILE.with_name("gateway-launch.json")
         control_token = secrets.token_urlsafe(32) if self.supervised else ""
         if self.supervised:
-            _write_private_json(launch, {"argv": argv, "config": self.cfg.to_dict(),
+            write_private_json(launch, {"argv": argv, "config": self.cfg.to_dict(),
                                       "host": self.host, "port": g.port,
                                       "control_token": control_token})
             argv = [sys.executable, "-m", "llamactl.gateway_supervisor", str(launch)]
