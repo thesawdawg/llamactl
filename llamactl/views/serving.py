@@ -19,6 +19,7 @@ from ..guidance import launch_guidance, measurement_guidance, named_preset, runt
 from ..screens.confirm import ConfirmScreen
 from ..screens.log import LogScreen
 from ..screens.prompt import PromptScreen
+from ..render import gb
 from ..serving import GW_STOPPED, ServingSnapshot, uptime
 from ..sessions import Session, probe
 from ..usage import Usage, format_cpu, format_mem
@@ -26,7 +27,8 @@ from .base import BaseView
 from .home import MODEL_STYLE
 
 COLUMNS = (("Name", "name"), ("State", "state"), ("Kind", "kind"), ("CPU", "cpu"),
-           ("RAM", "ram"), ("VRAM", "vram"), ("URL", "url"), ("Uptime", "uptime"))
+           ("RAM", "ram"), ("VRAM", "vram"), ("Footprint", "footprint"),
+           ("URL", "url"), ("Uptime", "uptime"))
 KIND_GATEWAY, KIND_STANDALONE, KIND_ATTACHED = "gateway", "standalone", "attached"
 TAIL_LINES = 80
 DETAIL_INTERVAL = 1.0           # seconds between log tail checks while the view is shown
@@ -46,6 +48,11 @@ def _usage_cells(u: Usage | None) -> tuple[str, str, str]:
     if u is None:
         return "-", "-", "-"
     return format_cpu(u.cpu_pct), format_mem(u.rss), format_mem(u.vram, u.vram_source)
+
+
+def _residency_cell(r: dict | None) -> str:
+    """``9.1 GB measured`` for a resident model's footprint, ``-`` when unknown."""
+    return f"{gb(r['vram'])} {r['source']}" if r else "-"
 
 
 class ServingView(BaseView):
@@ -128,18 +135,19 @@ class ServingView(BaseView):
             snap: Gateway and sessions now.
 
         Returns:
-            Key -> cells (name, state, kind, cpu, ram, vram, url, uptime).
+            Key -> cells (name, state, kind, cpu, ram, vram, footprint, url, uptime).
         """
         out: dict[str, tuple] = {}
         for m in snap.models or ():
             out[f"gw:{m.name}"] = (m.name, model_state_text(m), KIND_GATEWAY,
                                    *_usage_cells(snap.usage.get(f"gw:{m.name}")),
+                                   _residency_cell(snap.residency.get(m.name)),
                                    self.app.gateway_url(), "-")
         for s in snap.sessions:
             state = snap.health.get(s.id, "down")
             out[f"s:{s.id}"] = (s.name, Text(state, style=MODEL_STYLE.get(state, "")),
                                 KIND_ATTACHED if s.external else KIND_STANDALONE,
-                                *_usage_cells(snap.usage.get(f"s:{s.id}")),
+                                *_usage_cells(snap.usage.get(f"s:{s.id}")), "-",
                                 network.primary_url(s.urls) if not s.external else s.url,
                                 uptime(s.started, snap.at))
         return out

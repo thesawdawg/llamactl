@@ -1410,7 +1410,13 @@ everything resident on the machine, not only the router's models.
 - `gateway.evict`: `"owned"` (default) evicts only models llamactl loaded, `"any"` may also
   unload models an attached engine loaded on its own, `"never"` evicts nothing. When the load
   still cannot fit, the request gets 503 with a sentence naming what holds the memory
-  ("ollama/qwen3-14b holds 9.1 GB; set gateway.evict=any or unload it").
+  ("ollama/qwen3-14b holds 9.1 GB; set gateway.evict=any or unload it"). This refusal applies
+  only to managed non-router engines, which cannot adapt their placement. llama.cpp-family
+  loads (which `--fit` and the planner can spill to CPU) and attached engines (which place
+  their own models) still evict what policy allows, then proceed when it still does not fit,
+  with the same sentence written to the gateway log as a warning. Memory held by processes
+  llamactl does not know about (for instance a hand-started llama-server) is never a reason
+  to refuse a llama.cpp load.
 - Every residency is shown with its source in `ps` and Serving, so estimates are never shown
   as measurements.
 

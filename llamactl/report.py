@@ -324,7 +324,8 @@ def event_line(e: TrialEvent) -> str:
 
 def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str,
             sessions: list[Session], states: dict[str, str], now: float,
-            started: float = 0.0, usage: dict[str, Usage] | None = None) -> dict:
+            started: float = 0.0, usage: dict[str, Usage] | None = None,
+            residency: dict[str, dict] | None = None) -> dict:
     """Gateway and standalone/attached servers.
 
     Args:
@@ -336,6 +337,8 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
         now: Current Unix time.
         started: Gateway start time (Unix), 0 when unknown.
         usage: Per-process usage by row key ("gw:<model>", "s:<session id>"), or None.
+        residency: The supervisor's resident footprints by served name
+            (``{"vram", "ram", "source"}``), or None when not supervised.
 
     Returns:
         Dict with "gateway" and "sessions"; each has ``url`` (what llamactl connects to) and
@@ -343,6 +346,7 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
         session gets ``usage`` (pid, cpu_pct, rss, vram, vram_source) or None.
     """
     used = usage or {}
+    res = residency or {}
 
     def u_dict(key: str) -> dict | None:
         u = used.get(key)
@@ -358,7 +362,8 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
                     "error": error,
                     "models": None if models is None else [
                         {"name": m.name, "state": m.state, "exit_code": m.exit_code,
-                         "usage": u_dict(f"gw:{m.name}")}
+                         "usage": u_dict(f"gw:{m.name}"),
+                         "residency": res.get(m.name)}
                         for m in models]},
         "sessions": [{"id": s.id, "name": s.name, "url": s.url,
                       "urls": [s.url] if s.external else s.urls, "pid": s.pid,

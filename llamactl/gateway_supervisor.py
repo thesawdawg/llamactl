@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -22,9 +23,12 @@ from urllib.parse import SplitResult, parse_qs, urlsplit
 
 import httpx
 
-from . import config, gateway, hub as hub_mod, routing
-from .config import Config
+from . import budget as budget_mod, config, gateway, hardware, hub as hub_mod, routing
+from .calibration import Calibration
+from .config import PRESET_SEP, Config
+from .engines.base import Residency
 from .gateway import FAILED, LOADED, LOADING, SLEEPING, UNLOADED, Gateway, GatewayError
+from .gguf import ModelInfoCache, read_model_info
 from .metrics import MetricsLog, RequestRecord, UsageSniffer, excluded, new_record
 
 HOP_HEADERS = frozenset({"connection", "keep-alive", "proxy-authenticate",
@@ -110,6 +114,12 @@ class AdmissionController:
         self._clock, self._sleep = clock, sleep
         self._config_mtime = self._mtime()
         self.backend.desired_text = initial
+        self.last_used: dict[str, float] = {}
+        """Last finished lease (or load completion) per served name, on `self._clock`."""
+        self.admit: Callable[[str], None] | None = None
+        """Budget hook run just before an actual router load (wired in `run` only)."""
+        self.residency: Callable[[], list[Residency]] | None = None
+        """Residents snapshot behind the `residency` control action (wired in `run`)."""
 
     def _mtime(self) -> int:
         """Return the current config revision, or zero when absent.
@@ -149,35 +159,53 @@ class AdmissionController:
         """Perform a management operation inside the admission boundary.
 
         Args:
-            action: Sync, reload, load or unload.
+            action: Sync, reload, load, unload or residency.
             model: Served name for model operations.
             presets: Explicit desired definitions for reload.
 
         Returns:
-            Native router model list after the operation.
+            Native router model list after the operation (the residency snapshot for
+            ``residency``).
 
         Raises:
             GatewayError: On invalid operations or router errors.
         """
+        # Residency reads live state and may probe engines; it must not queue behind
+        # the admission lock that leases wait on.
+        if action == "residency":
+            report = self.residency() if self.residency is not None else []
+            return {"residents": [asdict(r) for r in report]}
+        if action == "load" and model:
+            # `_prepare` synchronizes itself; keeping it outside the lock lets budget
+            # admission (which can wait for driver settle) run without holding it.
+            self._prepare(model)
+            with self.lock:
+                return self.backend._call("GET", "/models")
         with self.lock:
             self.refresh(presets)
             if action == "reload":
                 self.backend.reload()
             elif action == "sync":
                 self.backend.synchronize()
-            elif action == "load" and model:
-                self._prepare(model)
             elif action == "unload" and model:
                 self.backend.unload(model)
             else:
                 raise GatewayError("invalid gateway control action")
             return self.backend._call("GET", "/models")
 
-    def _prepare(self, model: str | None) -> str:
+    def _ready(self, model: str, reserve: bool) -> str:
+        """Lease bookkeeping for a ready model (called under the condition lock)."""
+        if reserve:
+            self.active[model] = self.active.get(model, 0) + 1
+        return model
+
+    def _prepare(self, model: str | None, reserve: bool = False) -> str:
         """Apply pending definitions before admitting an on-demand model load.
 
         Args:
             model: Requested served name, or None for router default selection.
+            reserve: Count an active lease on the returned model, atomically with the
+                loaded check (control actions pass False and never hold a lease).
 
         Returns:
             Resolved served name with its model loaded.
@@ -196,7 +224,7 @@ class AdmissionController:
             if item is None:
                 raise GatewayError(f"unknown model '{model}'")
             if item.state in (LOADED, SLEEPING):
-                return model
+                return self._ready(model, reserve)
             deadline = self._clock() + 1800
             # Reserving a loaded model before forwarding closes the admission/HTTP gap.
             # A cold load could evict it, so defer cold loads until leased work finishes.
@@ -208,17 +236,24 @@ class AdmissionController:
                 models = self.backend.synchronize()
                 item = next((item for item in models if item.name == model), None)
                 if item is not None and item.state in (LOADED, SLEEPING):
-                    return model
+                    return self._ready(model, reserve)
             self.refresh()
             models = self.backend.synchronize()
             item = next((item for item in models if item.name == model), None)
             if item is None:
                 raise GatewayError(f"unknown model '{model}'")
             if item.state in (LOADED, SLEEPING):
-                return model
+                return self._ready(model, reserve)
+            do_load = item.state != LOADING
             self.loading.add(model)
-            try:
-                if item.state != LOADING:
+        try:
+            # The budget may evict idle residents and wait for the driver to settle;
+            # it must run outside the condition lock that other leases queue on, but
+            # after `self.loading` reserved this load so no other _prepare slips in.
+            if do_load and self.admit is not None:
+                self.admit(model)
+            with self.condition:
+                if do_load:
                     self.backend.load(model)
                 while self._clock() < deadline:
                     snapshot = self.backend._parse(self.backend._call("GET", "/models"))
@@ -226,10 +261,12 @@ class AdmissionController:
                     if item is None or item.state == FAILED:
                         raise GatewayError(f"model '{model}' failed to load")
                     if item.state in (LOADED, SLEEPING):
-                        return model
+                        self.last_used[model] = self._clock()
+                        return self._ready(model, reserve)
                     self.condition.wait(timeout=0.05)
                 raise GatewayError(f"model '{model}' did not load within 1800 seconds")
-            finally:
+        finally:
+            with self.condition:
                 self.loading.discard(model)
                 self.condition.notify_all()
 
@@ -247,9 +284,9 @@ class AdmissionController:
         Raises:
             GatewayError: If the requested model cannot be admitted.
         """
-        with self.condition:
-            name = self._prepare(model)
-            self.active[name] = self.active.get(name, 0) + 1
+        # `_prepare` reserves the lease itself, atomically with the loaded check;
+        # calling it outside `self.condition` lets budget admission run unlocked.
+        name = self._prepare(model, reserve=True)
         try:
             yield name
         finally:
@@ -257,6 +294,7 @@ class AdmissionController:
                 self.active[name] -= 1
                 if not self.active[name]:
                     del self.active[name]
+                self.last_used[name] = self._clock()
                 self.condition.notify_all()
 
 
@@ -649,6 +687,152 @@ class SupervisorHandler(BaseHTTPRequestHandler):
     do_HEAD = _handle
 
 
+def _replaced(controller: AdmissionController) -> list[str]:
+    """The router model a `models_max` load will drop itself: the LRU loaded one."""
+    cfg_now = controller.backend.cfg
+    if not cfg_now.gateway.models_max:
+        return []
+    try:
+        loaded = [m for m in controller.backend.models()
+                  if m.state in (LOADED, SLEEPING)]
+    except GatewayError:
+        return []
+    if len(loaded) < cfg_now.gateway.models_max:
+        return []
+    lru = min(loaded, key=lambda m: controller.last_used.get(m.name, 0.0))
+    return [lru.name]
+
+
+def _hub_model(server: "SupervisorServer", cfg_now: Config,
+               served: str) -> "hub_mod.HubModel | None":
+    """The hub entry for a served name (the alias part of ``alias@preset``), or None."""
+    try:
+        table = server.routes.current(cfg_now)
+    except Exception:
+        return None
+    alias = served.partition(PRESET_SEP)[0]
+    return next((m for m in table.models if m.served in (served, alias)), None)
+
+
+def _residents(server: "SupervisorServer", store: budget_mod.ResidencyStore,
+               plan_footprint: Callable[[str, str], tuple[int, int]]) -> list[Residency]:
+    """Everything holding GPU memory: router models plus every engine's residents.
+
+    Router models come from the router's own list (loaded or sleeping, owned by
+    llamactl); other engines report `resident` themselves, with `owned` set when an
+    `Upstreams` slot loaded or started the name. `idle_s` is seconds since the last
+    finished lease (0 for in-flight residents, large for never-used ones).
+    """
+    controller = server.controller
+    cfg_now = controller.backend.cfg
+    now = time.monotonic()
+    ups = server.routes.upstreams
+    out: list[Residency] = []
+    try:
+        models = controller.backend.models()
+    except GatewayError:
+        models = []
+    for m in models:
+        if m.state not in (LOADED, SLEEPING):
+            continue
+        fp = budget_mod.need(cfg_now, m.name, _hub_model(server, cfg_now, m.name),
+                             store, plan_footprint)
+        busy = controller.active.get(m.name, 0) > 0
+        idle = 0.0 if busy else now - controller.last_used.get(m.name, 0.0)
+        out.append(Residency("llamacpp", m.name, fp.vram, fp.ram, fp.source, idle, True))
+    for name, eng in ups.engines.items():
+        if name in hub_mod._PATH_KEYED:
+            continue
+        try:
+            theirs = eng.resident(cfg_now)
+        except Exception:
+            continue                    # an unanswering engine hides its residents
+        for r in theirs:
+            slot = ups.slot(r.served)
+            idle = r.idle_s if slot is None else (0.0 if slot[0] else now - slot[1])
+            out.append(Residency(r.engine, r.served, r.vram, r.ram, r.source, idle,
+                                 r.owned or slot is not None))
+    return out
+
+
+def _unload(server: "SupervisorServer", resident: Residency) -> bool:
+    """Drop one resident for the budget: router unload, upstream stop, engine unload.
+
+    Admission runs outside the admission lock, so a lease may have started since the
+    candidate list was read; residents that went busy are re-checked here and skipped.
+
+    Args:
+        server: The supervisor whose controller and upstreams own the resident.
+        resident: The resident `Budget.admit` picked for eviction.
+
+    Returns:
+        True when the resident was actually dropped, False when it went busy.
+    """
+    controller = server.controller
+    if resident.engine in hub_mod._PATH_KEYED:
+        with controller.condition:
+            if controller.active.get(resident.served, 0):
+                return False            # a lease started while candidates were picked
+        controller.backend.unload(resident.served)
+        return True
+    ups = server.routes.upstreams
+    outcome = ups.stop(resident.served)
+    if outcome == "busy":
+        return False                    # an upstream request is in flight
+    if outcome != "stopped":            # "attached" or None: engine.unload frees it
+        engine = ups.engines.get(resident.engine)
+        if engine is not None:
+            engine.unload(controller.backend.cfg, resident.served)
+    return True
+
+
+def _wire_budget(server: "SupervisorServer") -> None:
+    """Attach the shared memory budget to the controller and the upstreams.
+
+    Wired only from `run`: a controller or `Upstreams` built without it admits
+    nothing, exactly as before. `residents`/`unload` become the `residency` control
+    action's source too.
+    """
+    controller = server.controller
+    store = budget_mod.ResidencyStore()
+    probe = budget_mod.vram_probe(controller.backend.cfg.bin_dir)
+    host = hardware.detect(controller.backend.cfg.bin_dir)
+    info_cache = ModelInfoCache(writable=False)
+    calibration = Calibration.load()
+    ups = server.routes.upstreams
+
+    def plan_footprint(path: str, preset_name: str) -> tuple[int, int]:
+        """Planned (vram, ram) split of a llama.cpp launch under its preset's profile."""
+        info = info_cache.get(Path(path))
+        if info is None:
+            info = read_model_info(Path(path))
+            info_cache.put(info)
+        cfg_now = controller.backend.cfg
+        preset = cfg_now.preset(path, preset_name or None)
+        prof = preset.profile if preset is not None else cfg_now.default_profile
+        return budget_mod.split_footprint(info, prof, host, calibration,
+                                          cfg_now.headroom_pct)
+
+    def residents() -> list[Residency]:
+        return _residents(server, store, plan_footprint)
+
+    def admit_load(model: str) -> None:
+        """Budget check before a real `backend.load`: evict idle residents."""
+        cfg_now = controller.backend.cfg
+        footprint = budget_mod.need(cfg_now, model,
+                                    _hub_model(server, cfg_now, model),
+                                    store, plan_footprint)
+        # llama.cpp's own fit/spill may still manage whatever foreign processes left
+        # free, so router loads warn rather than refuse.
+        shared.admit(cfg_now, model, footprint, replaced=_replaced(controller),
+                     strict=False)
+
+    shared = budget_mod.Budget(probe, residents, lambda r: _unload(server, r))
+    controller.admit = admit_load
+    controller.residency = residents
+    ups.budget, ups.store, ups.plan_footprint = shared, store, plan_footprint
+
+
 def run(launch_file: Path) -> int:
     """Run the detached public supervisor and its private llama.cpp router.
 
@@ -673,6 +857,7 @@ def run(launch_file: Path) -> int:
     server = SupervisorServer((launch["host"], int(launch["port"])), controller,
                               cfg.gateway.api_key, launch["control_token"], backend_url,
                               MetricsLog())
+    _wire_budget(server)
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
     except OSError:

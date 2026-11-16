@@ -903,8 +903,10 @@ def test_ps_lists_gateway_models_and_sessions(world, capsys) -> None:
     assert "attached" in r.out
     d = json.loads(world.run(capsys, "ps", "--json").out)
     assert d["gateway"]["models"] == [
-        {"name": "qwen3-8b-q4_k_m", "state": "loaded", "exit_code": None, "usage": None},
-        {"name": "qwen3-8b-q4_k_m@agent", "state": "unloaded", "exit_code": None, "usage": None}]
+        {"name": "qwen3-8b-q4_k_m", "state": "loaded", "exit_code": None, "usage": None,
+         "residency": None},
+        {"name": "qwen3-8b-q4_k_m@agent", "state": "unloaded", "exit_code": None,
+         "usage": None, "residency": None}]
     assert [s["state"] for s in d["sessions"]] == ["ready", "ready"]
     assert d["sessions"][0]["uptime_s"] == 7560 and d["sessions"][1]["uptime_s"] is None
 

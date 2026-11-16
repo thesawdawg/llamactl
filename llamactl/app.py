@@ -752,7 +752,8 @@ class LlamaCtl(App):
                           usage=lambda st, models, sessions: usage_mod.served_usage(
                               self.probe, st, models, sessions, estimate),
                           activity=lambda: metrics_mod.today_summary(
-                              metrics_mod.REQUESTS_FILE))
+                              metrics_mod.REQUESTS_FILE),
+                          residency=getattr(self.gateway, "residency", None))
             self.post_message(ServingChanged(snap))
 
         self.run_bg(work, label="Checking the gateway", group="serving", exclusive=True,

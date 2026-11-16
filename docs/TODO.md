@@ -365,12 +365,12 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 35 - Shared memory budget (SPEC 22.5)
 
-- [ ] `budget.resident()` across engines with `measured|reported|estimated` sources
-- [ ] Admission need from plan, measured residency or estimate; LRU eviction of idle models
+- [x] `budget.resident()` across engines with `measured|reported|estimated` sources
+- [x] Admission need from plan, measured residency or estimate; LRU eviction of idle models
   outside the active stack per `gateway.evict` (`owned` default, `any`, `never`)
-- [ ] 503 sentence naming what holds the memory and the setting that would free it
-- [ ] Residency and source in `ps` and the Serving view
-- [ ] Focused checks: eviction order and policy, no eviction of stack members, 503 text
+- [x] 503 sentence naming what holds the memory and the setting that would free it
+- [x] Residency and source in `ps` and the Serving view
+- [x] Focused checks: eviction order and policy, no eviction of stack members, 503 text
 - [ ] Owner: Ollama model loaded, then a llama.cpp load that needs its memory; confirm the
   eviction or the explanation matches `gateway.evict`
 

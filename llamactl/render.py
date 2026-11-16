@@ -388,6 +388,11 @@ def _usage_cells(u: dict | None) -> list[str]:
             format_mem(u["vram"], u["vram_source"])]
 
 
+def _residency_cell(r: dict | None) -> str:
+    """``9.1 GB measured`` for a residency dict, ``-`` when unsupervised."""
+    return f"{gb(r['vram'])} {r['source']}" if r else "-"
+
+
 def render_ps(d: dict, style: Style) -> str:
     """Text for ``llamactl ps``."""
     g = d["gateway"]
@@ -400,9 +405,10 @@ def render_ps(d: dict, style: Style) -> str:
         if g["models"] is None:
             lines.append(f"  models unavailable: {g['error']}")
         elif g["models"]:
-            lines.append(table(["MODEL", "STATE", "CPU", "RAM", "VRAM"],
+            lines.append(table(["MODEL", "STATE", "CPU", "RAM", "VRAM", "FOOTPRINT"],
                                [[m["name"], (m["state"], _STATE_COLOUR.get(m["state"], "")),
-                                 *_usage_cells(m.get("usage"))]
+                                 *_usage_cells(m.get("usage")),
+                                 _residency_cell(m.get("residency"))]
                                 for m in g["models"]], style, indent="  "))
         else:
             lines.append("  no models configured")

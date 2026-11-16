@@ -1052,11 +1052,19 @@ def cmd_ps(args: argparse.Namespace, sv: Services) -> int:
     gw = sv.gateway
     status = gw.status()
     models, error = None, ""
+    residents: dict[str, dict] = {}
     if status.running:
         try:
             models = gw.models()
         except GatewayError as e:
             error = str(e)
+        if models is not None:
+            read_residency = getattr(gw, "residency", None)
+            if read_residency is not None:
+                try:
+                    residents = {r["served"]: r for r in read_residency()}
+                except GatewayError:
+                    pass                    # residency is best-effort display data
     state = gw.state
     sessions = list(sv.store.sessions)
     states = {s.id: sv.health(s.url) for s in sessions}
@@ -1067,7 +1075,8 @@ def cmd_ps(args: argparse.Namespace, sv: Services) -> int:
         sv.sleep(usage_mod.CPU_SAMPLE)
         used = usage_mod.served_usage(probe, status, models, sessions, estimate)
     data = report.ps_data(status, models, error, sessions, states, sv.now(),
-                          state.started if state else 0.0, usage=used)
+                          state.started if state else 0.0, usage=used,
+                          residency=residents)
     sv.emit(args.json, data, render.render_ps)
     return EXIT_OK
 

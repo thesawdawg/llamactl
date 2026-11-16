@@ -19,7 +19,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 
-from . import credentials, engines as engines_mod, hub
+from . import budget, credentials, engines as engines_mod, hub
 from .config import Config, Preset
 from .engines import EngineStatus
 from .engines.base import Engine, Upstream
@@ -210,13 +210,23 @@ class Upstreams:
         cfg: Live config (replaced when the route table rebuilds).
         engines: Detected engines by name (replaced likewise).
         clock: Monotonic timer, injectable for tests.
+        budget: The shared memory `Budget`, or None for no admission control.
+        store: Measured footprints recorded at managed upstream starts.
+        plan_footprint: (model path, preset name) -> (vram, ram) planner split.
     """
 
     def __init__(self, cfg: Config, engines: Mapping[str, Engine],
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 budget: "Budget | None" = None,
+                 store: "ResidencyStore | None" = None,
+                 plan_footprint: Callable[[str, str], tuple[int, int]] | None = None
+                 ) -> None:
         self.cfg = cfg
         self.engines = dict(engines)
         self._clock = clock
+        self.budget = budget
+        self.store = store
+        self.plan_footprint = plan_footprint
         self._lock = threading.Lock()
         self._slots: dict[str, _Slot] = {}
 
@@ -249,13 +259,31 @@ class Upstreams:
         preset = self.cfg.preset(route.model.key) or Preset()
         upstream = engine.upstream(self.cfg, route.model.engine_model, preset)
         managed = engine.tier == "managed"
+        if self.budget is not None:
+            footprint = budget.need(self.cfg, route.served, route.model,
+                                    self.store, self.plan_footprint)
+            # Managed upstreams place the model themselves, so they are strict;
+            # attached engines place their own and get the warning instead.
+            self.budget.admit(self.cfg, route.served, footprint,
+                              strict=managed)
+        before = self.budget.free_vram() \
+            if managed and self.budget is not None else None
         if managed:
             upstream.start()
+            self._record_delta(route.served, before)
         elif route.served not in {r.served for r in engine.resident(self.cfg)}:
             engine.load(self.cfg, route.served)
         sem = threading.Semaphore(upstream.max_concurrent) \
             if upstream.max_concurrent > 0 else None
         return _Slot(upstream, route, managed, sem)
+
+    def _record_delta(self, served: str, before: int | None) -> None:
+        """Persist the VRAM a managed start actually used, when both reads ran."""
+        if before is None or self.budget is None or self.store is None:
+            return
+        after = self.budget.free_vram()
+        if after is not None:
+            self.store.record(served, max(0, before - after), 0)
 
     def release(self, route: Route) -> None:
         """End a lease: refresh the idle clock and free the concurrency slot.
@@ -271,6 +299,45 @@ class Upstreams:
             slot.last_used = self._clock()
         if slot.sem is not None:
             slot.sem.release()
+
+    def slot(self, served: str) -> tuple[int, float] | None:
+        """(in-flight count, last-used time) of a live upstream, or None.
+
+        The budget's residents view uses this to mark in-flight upstreams busy and to
+        report idle time, and to flag upstreams llamactl itself opened as owned.
+        """
+        with self._lock:
+            slot = self._slots.get(served)
+            return (slot.inflight, slot.last_used) if slot is not None else None
+
+    def stop(self, served: str) -> str | None:
+        """Drop one upstream's slot; stop it when it is a managed process.
+
+        The inflight check runs under the same lock as `acquire`, so a slot that took
+        a lease since the caller picked it is reported "busy" and kept.
+
+        Args:
+            served: The served name to unload.
+
+        Returns:
+            "stopped" for a managed stop, "attached" for a dropped attached slot (the
+            caller runs the engine's `unload`), "busy" when a request is in flight
+            (slot kept), None when there was no slot at all.
+        """
+        with self._lock:
+            slot = self._slots.get(served)
+            if slot is None:
+                return None
+            if slot.inflight:
+                return "busy"
+            self._slots.pop(served)
+        if slot.managed:
+            try:
+                slot.upstream.stop()
+            except Exception:
+                pass
+            return "stopped"
+        return "attached"
 
     def reap(self, now: float) -> list[str]:
         """Stop managed upstreams idle longer than `gateway.sleep_idle` (0 = never).

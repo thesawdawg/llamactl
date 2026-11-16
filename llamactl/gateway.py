@@ -786,6 +786,24 @@ class Gateway:
             return self._parse(self._call("GET", "/models"))
         return self.synchronize()
 
+    def residency(self) -> list[dict[str, Any]]:
+        """Resident models and their footprints from a supervised gateway.
+
+        Returns:
+            ``{"engine", "served", "vram", "ram", "source", "idle_s", "owned"}`` dicts;
+            [] on an unsupervised gateway or one that cannot be asked.
+
+        Raises:
+            GatewayError: Only when the gateway is not running at all.
+        """
+        if self.state is None:
+            raise GatewayError("the gateway is not running")
+        try:
+            data = self._call("POST", "/__llamactl/control", json={"action": "residency"})
+        except GatewayError:
+            return []                       # unsupervised routers have no control API
+        return data.get("residents") or []
+
     def synchronize(self) -> list[GatewayModel]:
         """Promote pending definitions after observing a model actually stopped.
 
