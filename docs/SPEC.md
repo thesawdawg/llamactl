@@ -38,10 +38,11 @@ Decisions taken with the owner:
 | Engines (2026-11-16) | llama.cpp stays the planned engine; other homelab engines, images and audio join behind the same gateway (section 22) |
 | Credentials (2026-11-16) | llamactl may store API keys for other engines (owner-only file) |
 | Model hub (2026-11-16) | llamactl lists every model on the machine, whatever engine or store holds it |
+| Engine installs (2026-11-16) | llamactl installs, updates, pins and removes engines in its own data directory: prebuilt release assets by default, source builds for the llama.cpp family on request, a venv per Python engine (22.12). Models are not part of it |
 
-Non-goals: chat UI, web UI, building or updating llama.cpp, a hard-coded "best models" list,
-remote/multi-host management, installing or downloading inference engines, engines that only
-pay off on data-centre hardware.
+Non-goals: chat UI, web UI, a hard-coded "best models" list, remote/multi-host management,
+vendor install scripts, `sudo` or system package managers, downloading models for non-GGUF
+engines, engines that only pay off on data-centre hardware.
 
 ## 2. Architecture
 
@@ -1265,9 +1266,10 @@ mismatch is fixed in this section first.
 - **One endpoint.** Every engine is reached through the existing supervisor (7.1). Managed
   engines listen on loopback only; LAN exposure, the API key and request metrics stay the
   gateway's job.
-- **No installs.** llamactl finds engines the user installed (configured path, then `PATH`,
-  then the engine's default URL) and says what is missing. It never downloads engines or runs
-  install scripts. `llamactl update` keeps covering llama.cpp only.
+- **Installs stay inside llamactl's data directory (22.12).** Detection order is the
+  configured path, then llamactl's own install (`engines/<name>/current`), then `PATH`, then
+  the engine's default URL. llamactl never runs vendor install scripts, `sudo` or a system
+  package manager, and never modifies an install it did not make.
 - **Planner stays llama.cpp-family.** GGUF planning, placement, calibration and preset INI
   apply to llama.cpp and dialects of it (ik_llama.cpp). Other engines get engine defaults,
   editable settings and measured tuning where their API allows it.
@@ -1597,6 +1599,8 @@ with the sentence that fixes it (section 12.1 principle).
 43. **KoboldCpp** (managed).
 44. **Generic adapter and Lemonade**.
 45. **`connect`**.
+48. **Engine installs** (22.12) - lands right after 36; every later engine phase adds its
+    recipe.
 46. **`bakeoff`** and the leaderboard.
 47. **Game mode, household stacks, "what this box can run"**.
 
@@ -1604,3 +1608,133 @@ Each engine phase starts by resolving its **(verify)** items against the real to
 updating 22.8, and ends with an owner check on the reference machine (RTX 4060 Ti 16 GB,
 24 GB RAM). Engines that cannot run there (Basalt, hipfire, Strata Flash-Next) are checked
 against recorded payloads and flagged for an owner with suitable hardware.
+
+### 22.12 Engine installs (`installer.py`, `engines/recipes.py`)
+
+llamactl installs engines so a new user never leaves the TUI/CLI to get one. Everything it
+installs lives in its own data directory and carries a manifest; anything without one is a
+user install and is only ever detected, never changed.
+
+**Layout.** `data_dir()` in `config.py`: `$LLAMACTL_HOME/data` when `LLAMACTL_HOME` is set
+(tests and scratch runs), else `$XDG_DATA_HOME/llamactl`, else `~/.local/share/llamactl`.
+
+```
+<data>/engines/<name>/
+  <version>/               one installed version (release tag or short commit)
+    install.json           manifest: engine, version, method (release|source|venv), backend,
+                           assets [{name, url, sha256}], source {url, ref, commit},
+                           cmake flags, installed_at, bin (path relative to the version dir)
+    ...                    extracted asset / src+build / venv
+  current -> <version>     symlink; config and detection point through it
+  .partial/                downloads and builds in progress; removed on success or failure
+```
+
+Two versions are kept: `current` and the previous one (rollback). A successful install
+prunes older ones and says which. Pinned versions (`--version`) are never pruned implicitly.
+
+**Methods**, in this order unless the user overrides:
+
+1. **release** (default) - a GitHub release asset matching OS, arch and backend.
+   - Tag resolution lists `/repos/{repo}/releases` (never `/releases/latest`: llama.cpp's
+     "latest" is not its newest build, verified 2026-11-16) and takes the newest
+     non-draft, non-prerelease release that carries every asset the recipe needs (new
+     llama.cpp builds upload assets over several minutes).
+   - Integrity: every asset's sha256 comes from the API's `digest` field (present on all
+     surveyed repos) or the release's `SHA256SUMS`/`sha256sum.txt`; no checksum means the
+     install is refused. Downloads stream through `httpx` to `.partial/` with progress.
+   - Extraction: `tarfile` with `filter="data"`, `zipfile` with a path-traversal check,
+     `.tar.zst` through `compression.zstd` (Python 3.14) else `tar --zstd`; one top-level
+     folder is stripped; executables keep or get their exec bit.
+   - Companion assets (llama.cpp's `cudart-...` runtime tarball next to a CUDA build) are
+     extracted into the same folder **(verify that the pair runs without a system CUDA
+     toolkit)**.
+   - `GITHUB_TOKEN`, when set in the environment, is sent to the API only (rate limit); it
+     is never stored or logged.
+2. **source** (`--from-source`; llama.cpp family, and engines with no matching release asset)
+   - `git clone --depth 1 --branch <tag>` (or a commit) into `<version>/src`, then
+     `cmake -B build` with backend flags (`-DGGML_CUDA=ON`, `-DGGML_HIP=ON`,
+     `-DGGML_VULKAN=ON`, none for CPU) plus recipe flags, then
+     `cmake --build build --config Release -j` streamed to the terminal / log.
+   - Prerequisites are checked before anything runs: `git`, `cmake`, a C/C++ compiler,
+     and `nvcc` (CUDA, also looked for in `/usr/local/cuda/bin`), `hipcc` (ROCm) or `glslc`
+     (Vulkan). Missing ones are listed with the package that provides them; llamactl does
+     not install them.
+3. **venv** (Python engines: TabbyAPI, and any recipe marked `python`) - `python -m venv
+   <version>/venv`, then `pip install` from the recipe's pinned git tag or package version;
+   the CUDA/ROCm wheel index is chosen from the backend. Lands with phase 42.
+
+**Backend choice.** From the detected host: NVIDIA -> `cuda` with the highest asset CUDA
+version not above the driver's (`nvidia-smi` "CUDA Version"); AMD -> `rocm`, then `vulkan`;
+Apple -> `metal`; otherwise `vulkan` when a Vulkan device is listed, else `cpu`.
+`--backend` overrides. When the chosen backend has no release asset the plan says so in one
+sentence and offers both ways out (another backend's build, or `--from-source` with the
+tools it needs); it never silently degrades.
+
+**Recipes** (`engines/recipes.py`, data only): repo, tag pattern, asset patterns per
+(os, arch, backend), companions, binary path inside the asset, source cmake flags and build
+targets, smoke command. Surveyed 2026-11-16:
+
+| Engine | release assets (Linux x86_64) | source | notes |
+|---|---|---|---|
+| llama.cpp | `llama-bN-bin-ubuntu-{cuda-12.8,cuda-13.5,rocm-10.0,vulkan,}-x64.tar.gz` (+ `cudart-` companion for CUDA); macOS arm64/x64 | yes | tags `bNNNNN` |
+| ik_llama.cpp | none | yes (only method) | tags `t000N`; default = newest tag |
+| whisper.cpp | `whisper-bin-ubuntu-x64.tar.gz` (CPU only) | yes (CUDA/Vulkan) | phase 39 |
+| stable-diffusion.cpp | `sd-master-*-bin-Linux-Ubuntu-*-x86_64{-vulkan,-rocm-*,}.zip` | yes (CUDA) | tags `master-N-sha`; phase 38 |
+| audio.cpp | `audio-vX-bin-ubuntu-x64-{cpu,vulkan,cuda*}.tar.gz` (+ `cudart-` companion) | - | phase 39 **(verify cuda asset naming)** |
+| KoboldCpp | single binary `koboldcpp-linux-x64{,-nocuda,-oldpc}` | - | phase 43 |
+| Strata | AppImage / `strata-*` tarballs | - | phase 40 **(verify which artifact runs headless)** |
+| Lemonade | `lemonade-embeddable-*-ubuntu-x64.tar.gz` | - | phase 44 |
+| TabbyAPI | none | - | venv; phase 42 |
+
+Ollama is not installed by llamactl in this round: it is an attached daemon normally run as
+a system service, and starting daemons is outside the attached tier (22.1).
+
+**Every operation is plan -> confirm -> run** (the `update.py` pattern: a list of steps,
+injected `run`/`stream`/`http`, a `[y/N]` question, `--yes` to skip it):
+
+1. Plan: engine, version, method, backend, asset names and sizes, disk space needed vs free
+   in the data directory, prerequisites missing, what `current` and the config will point
+   at afterwards, what gets pruned.
+2. Run into `.partial/`, verify checksums, extract or build, then move to `<version>/`.
+3. Smoke check: the recipe's command (`llama-server --version`, `--help` for others) must
+   exit 0 from the new folder; on failure the version is removed and `current` is unchanged.
+4. Flip `current` atomically (new symlink + `os.replace`).
+5. Config: when the engine's configured location is empty, it is pointed at `current`.
+   When it points at a user install, the plan asks separately whether to switch it (default
+   no); the user's own install is left as it was either way.
+
+Refusals: switching `current`, rollback and uninstall are refused while the engine is
+serving (gateway running with that engine's models, or a standalone session on it), as
+`update` does; downloading and building a new version is allowed meanwhile and activation is
+then left to `engines use`.
+
+**Update.** `llamactl update` gains a third part: each llamactl-installed engine is compared
+with its recipe's newest release (or upstream commit for source installs) and offers the
+install of the new version as above. Pinned engines are reported but not offered. The
+existing parts (llamactl, the user's llama.cpp checkout) are unchanged.
+
+**Uninstall** removes one version or the whole `<name>` folder after a confirmation that
+lists the paths and sizes; only folders with a manifest are touched. A config location that
+pointed into it is cleared (detection then falls back to `PATH`), and the plan says so.
+
+**CLI.**
+
+| Command | Does |
+|---|---|
+| `llamactl engines install NAME [--version V] [--backend B] [--from-source] [--yes]` | plan, confirm, install, activate |
+| `llamactl engines versions NAME [--json]` | installed versions (current, pinned) and the newest available |
+| `llamactl engines use NAME VERSION` | switch `current` (rollback / pin) |
+| `llamactl engines uninstall NAME [--version V] [--yes]` | remove after confirmation |
+| `llamactl engines` | adds `source: llamactl vX \| user \| system` per engine |
+
+**TUI.** An Engines screen (from Home's Engines card and Settings) lists every known engine
+with its installed version, source and the newest available; `i` install, `u` update,
+`r` roll back, `x` uninstall. Each opens the plan in a confirmation modal and runs in a
+worker with the log streamed into a pane; the UI thread only renders. Onboarding's
+"llama.cpp not found" step offers "Install llama.cpp" with the planned backend.
+
+**Tests** script `http` (release listings and assets recorded under
+`tests/fixtures/engines/releases/`, tiny tarballs built in the test) and `run`; nothing is
+downloaded or built. Focused checks: tag/asset/backend selection, checksum mismatch refusal,
+traversal-safe extraction, failed smoke check leaves `current` alone, uninstall never touches
+a folder without a manifest.
