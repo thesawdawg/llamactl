@@ -463,7 +463,7 @@ class SupervisorHandler(BaseHTTPRequestHandler):
                             rec.model = served
                         self._forward(body, rec)
                 else:
-                    self._route_forward(route, table, parsed.path, body, rec)
+                    self._route_forward(route, table, parsed.path, body, rec, content_type)
             else:
                 self._forward(body, rec)
         except routing.RouteNotFound as exc:
@@ -535,7 +535,8 @@ class SupervisorHandler(BaseHTTPRequestHandler):
         return {}
 
     def _route_forward(self, route: routing.Route, table: routing.RouteTable,
-                       path: str, body: bytes, rec: RequestRecord | None) -> None:
+                       path: str, body: bytes, rec: RequestRecord | None,
+                       content_type: str = "") -> None:
         """Forward a ``<engine>/<alias>`` request to its engine's upstream.
 
         Args:
@@ -544,6 +545,7 @@ class SupervisorHandler(BaseHTTPRequestHandler):
             path: Request path without the query.
             body: Decoded HTTP request body.
             rec: The request's metrics record.
+            content_type: The request's Content-Type (model-rewrite decisions).
 
         Raises:
             ValueError: When the path is beyond the model's capabilities (400).
@@ -551,6 +553,9 @@ class SupervisorHandler(BaseHTTPRequestHandler):
             httpx.HTTPError, OSError: Forwarding failures (the existing 502 path).
         """
         table.check_capability(route, path)
+        ref = route.model.engine_model.ref
+        if ref != route.served:
+            body = routing.rewrite_model(content_type, body, ref)
         upstreams = self.server.routes.upstreams
         try:
             upstream = upstreams.acquire(route)
@@ -816,6 +821,16 @@ def _wire_budget(server: "SupervisorServer") -> None:
     def residents() -> list[Residency]:
         return _residents(server, store, plan_footprint)
 
+    def residency_report() -> list[Residency]:
+        """`residents` behind the control action, route table refreshed first.
+
+        `upstreams.engines` fills lazily on the first prefixed request; a `ps`
+        query is the other place engines are probed, so it forces a build.
+        Admission keeps the cheaper `residents`, which uses what is cached.
+        """
+        server.routes.current(controller.backend.cfg)
+        return residents()
+
     def admit_load(model: str) -> None:
         """Budget check before a real `backend.load`: evict idle residents."""
         cfg_now = controller.backend.cfg
@@ -829,7 +844,7 @@ def _wire_budget(server: "SupervisorServer") -> None:
 
     shared = budget_mod.Budget(probe, residents, lambda r: _unload(server, r))
     controller.admit = admit_load
-    controller.residency = residents
+    controller.residency = residency_report
     ups.budget, ups.store, ups.plan_footprint = shared, store, plan_footprint
 
 

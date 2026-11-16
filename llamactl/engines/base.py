@@ -159,6 +159,9 @@ class Engine(Protocol):
     #   fit(cfg, model, host) -> tuple[str, str] | None
     #       a hub fit verdict and its one-line reason for `model`, or None to fall back
     #       to the hub's size rule (SPEC 22.6).
+    #   delete(cfg, ref) -> None
+    #       remove `ref` from the engine's store, through `deletion.StoreDeletion`'s
+    #       confirmation flow (attached stores only; SPEC 22.6).
 
 
 def validate_settings(engine: Engine, settings: dict) -> dict:

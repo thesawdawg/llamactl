@@ -592,9 +592,16 @@ def cmd_ls(args: argparse.Namespace, sv: Services) -> int:
             s = checks[path] = _support_check(sv, info)
         rows.append(report.model_row(path, aliases[path], info, error, cfg, host,
                                      sv.calibration, build, s))
-    by_path = {str(p): m for m in sv.hub() for p in m.paths}
+    hub_models = sv.hub()
+    by_path = {str(p): m for m in hub_models for p in m.paths}
     rows = [r | _hub_row(by_path.get(r["path"]), r["path"]) for r in rows
             if _hub_match(args, by_path.get(r["path"]))]
+    for m in hub_models:                        # attached-store models have no files
+        if not m.paths and _hub_match(args, m):
+            rows.append(_hub_row(m, m.key) | {"alias": m.served, "size": m.size,
+                                              "quant": "", "params": "", "error": "",
+                                              "fits": [], "support": None,
+                                              "presets": []})
     if args.json:
         sv.emit(True, {"models": rows}, lambda d, s: "")
     else:

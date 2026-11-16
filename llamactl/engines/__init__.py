@@ -12,7 +12,7 @@ from typing import Callable, Mapping
 from .. import onboarding
 from ..config import Config
 from ..credentials import get_key as _get_key
-from . import llamacpp
+from . import llamacpp, ollama
 from .base import (CAPS, TIERS, Engine, EngineInfo, EngineModel, Residency, Upstream,
                    validate_settings)
 
@@ -37,6 +37,7 @@ KNOWN: dict[str, str] = {
 
 IMPLEMENTED: dict[str, Callable[[], Engine]] = {
     "llamacpp": llamacpp.LlamaCpp,
+    "ollama": ollama.Ollama,
 }
 """Engines with a real adapter so far (phases 36-44 add the rest)."""
 
@@ -69,10 +70,15 @@ class EngineStatus:
     engine: Engine | None = None
 
 
-def _missing_problems(name: str) -> tuple[str, ...]:
+def _missing_problems(name: str, cfg: Config) -> tuple[str, ...]:
     """Why a missing engine is missing, and the fix (llama.cpp reuses the onboarding text)."""
     if name == "llamacpp":
         return tuple(onboarding.llama_text(onboarding.LlamaLocation(), "").splitlines())
+    if name == ollama.NAME:
+        url = cfg.engines.get(name)
+        return (f"Ollama is not answering at "
+                f"{url.url if url is not None and url.url else ollama.DEFAULT_URL}; "
+                "start it with `ollama serve`",)
     return (f"{KNOWN[name]} was not found",)
 
 
@@ -111,6 +117,7 @@ def detect_all(cfg: Config, *,
         engine = factory()
         info = engine.detect(cfg)
         out.append(EngineStatus(name, KNOWN[name], True, True, info, key_set,
-                                info.problems if info is not None else _missing_problems(name),
+                                info.problems if info is not None else
+                                _missing_problems(name, cfg),
                                 engine if info is not None else None))
     return out

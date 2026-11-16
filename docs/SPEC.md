@@ -1432,7 +1432,7 @@ against hub entries. One catalog over:
 | `model_dirs` whisper `ggml-*.bin` | same scan | file name + header magic | whisper-server |
 | audio.cpp GGUF | same scan | GGUF metadata **(verify)** | audio.cpp |
 | EXL3 directories | directory with `config.json` and EXL3 quantization config **(verify)** | text | TabbyAPI |
-| Ollama store | `GET /api/tags` | `/api/show` capabilities **(verify)** | Ollama |
+| Ollama store | `GET /api/tags` | `/api/tags`/`/api/show` capabilities | Ollama |
 | LM Studio | `lms ls` **(verify)**; its folder holds plain GGUF | as GGUF | LM Studio, or llama.cpp directly |
 | Strata packs | `strata` models folder / `--model-path` **(verify)** | text | Strata |
 | Generic engines | their `models_dir` listing | from config `caps` | that engine |
@@ -1492,10 +1492,17 @@ Each engine lists its control surface, what llamactl does with it, and what must
   adds its flags (`-rtr`, `-amb`, `-ooae`, `-cuda offload-batch-size`) with `engines={"ik"}`
   so llama.cpp presets never emit them. Router mode support **(verify)**: if absent, each ik
   model runs as its own managed upstream behind the supervisor.
-- **Ollama** (attached, `:11434`). Models from `/api/tags`; load by a request with
-  `keep_alive`, unload with `keep_alive: 0`; residency from `/api/ps`; routes the OpenAI
-  `/v1` paths. AutoTrust decision models are listed with kind `decision` only after their
-  API is checked against `/v1/systemone` semantics **(verify)**; until then they are `text`.
+- **Ollama** (attached, `:11434`; verified on 0.40.15). Models from `/api/tags` (each
+  entry already carries `capabilities`; `/api/show` confirms them and is cached per
+  name+digest); load and unload through `POST /api/embed` with an empty input — the
+  only endpoint that warms every kind, since `/api/generate` refuses models without
+  the `completion` capability — with `keep_alive` (seconds or a duration string,
+  `-1` pins, `0` unloads); residency from `/api/ps` (`size`, `size_vram`,
+  `expires_at`). Routes every mapped `/v1` path except the two image endpoints
+  (verified: chat completions, completions, embeddings, responses, messages,
+  systemone, speech, transcriptions). AutoTrust decision models are verified:
+  `/v1/systemone` answers `{state, questions}` with `answers` + `usage` exactly like
+  llama.cpp's, so models advertising the `decision` capability list kind `decision`.
 - **LM Studio / llmster** (attached, `:1234`). `lms ls`, `lms ps`, `lms load`, `lms unload`
   (machine-readable output **(verify)**); stored API token when the server requires one. MLX
   models are listed on macOS only.

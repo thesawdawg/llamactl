@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -108,6 +109,17 @@ def test_request_model_json_multipart_and_other() -> None:
     assert routing.request_model("text/plain", body) is None
 
 
+def test_rewrite_model_json_and_passthrough() -> None:
+    """JSON objects get ``model`` replaced; any other body comes back unchanged."""
+    body = json.dumps({"model": "fake/whis", "messages": [1], "n": 2}).encode()
+    out = json.loads(routing.rewrite_model("application/json", body, "ref-x"))
+    assert out == {"model": "ref-x", "messages": [1], "n": 2}
+    ct, mp = _multipart([("model", b"fake/whis", "")])
+    assert routing.rewrite_model(ct, mp, "ref-x") == mp      # deferred to the audio phase
+    assert routing.rewrite_model("application/json", b"{not json", "ref-x") == b"{not json"
+    assert routing.rewrite_model("application/json", b"[1]", "ref-x") == b"[1]"
+
+
 # ------------------------------------------------------------------------- RouteTable
 
 def test_route_table_passthrough_unknown_capability_and_stack() -> None:
@@ -199,6 +211,28 @@ def test_upstreams_max_concurrent_serialises() -> None:
         second.result(timeout=5)
     assert events == [("acquire", "a"), ("release", "a"),
                       ("acquire", "b"), ("release", "b")]
+
+
+def test_acquire_lets_budget_probe_slots() -> None:
+    """`budget.admit` runs under the upstreams lock; a `slot` probe must re-enter it."""
+    ups = routing.Upstreams(Config(), {"fake": _Engine()})
+    seen: list[tuple[int, float] | None] = []
+
+    class ProbingBudget:
+        """A budget whose admission consults `Upstreams.slot` (as `_residents` does)."""
+
+        def admit(self, cfg: Config, served: str, footprint: Any, **kw: Any) -> list:
+            seen.append(ups.slot(served))
+            return []
+
+    ups.budget = ProbingBudget()                # type: ignore[assignment]
+    done: list[Any] = []
+    t = threading.Thread(target=lambda: done.append(
+        ups.acquire(_route(_hub_model("fake/whis")))), daemon=True)
+    t.start()
+    t.join(10)
+    assert done, "acquire deadlocked when the budget probed upstream slots"
+    assert seen == [None]                       # the slot is not registered until open
 
 
 def test_route_cache_keeps_previous_table_on_failure(tmp_path: Path) -> None:
@@ -313,6 +347,24 @@ def test_supervisor_forwards_prefixed_model_with_engine_key(
     assert len(records) == 1
     assert (records[0].model, records[0].engine, records[0].status) == \
         ("fake/whis", "fake", 200)
+
+
+def test_supervisor_rewrites_model_to_engine_ref(
+        routed: SimpleNamespace, tmp_path: Path) -> None:
+    """A ``<engine>/<alias>`` JSON request reaches the engine with ``model`` = its ref."""
+    engine_srv = ThreadingHTTPServer(("127.0.0.1", 0), _Echo)
+    with running_server(engine_srv) as engine_url:
+        routed.engine._upstream = Upstream(engine_url, "", lambda: None, lambda: None)
+        public = SupervisorServer(("127.0.0.1", 0), routed.controller,
+                                  "api-secret", "control-secret", "http://unused",
+                                  MetricsLog(tmp_path / "requests.jsonl"), routed.routes)
+        with running_server(public) as url:
+            with httpx.Client(base_url=url) as client:
+                response = client.post("/v1/audio/transcriptions",
+                                       json={"model": "fake/whis", "keep": 1},
+                                       headers={"Authorization": "Bearer api-secret"})
+                assert response.status_code == 200
+    assert json.loads(_Echo.last_body) == {"model": "ref-fake/whis", "keep": 1}
 
 
 def test_supervisor_merges_v1_models(routed: SimpleNamespace) -> None:

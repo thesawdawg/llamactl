@@ -89,6 +89,36 @@ def request_model(content_type: str, body: bytes) -> str | None:
     return None
 
 
+def rewrite_model(content_type: str, body: bytes, name: str) -> bytes:
+    """`body` with its ``model`` field replaced by `name`.
+
+    Engines take their own ref (``gpt-oss:20b``) while clients send the public served
+    name (``ollama/gpt-oss-20b``); the supervisor rewrites the request before
+    forwarding. Only JSON object bodies are rewritten — re-serialised with every other
+    field kept; multipart and any other body come back unchanged (the multipart
+    form-field rewrite is deferred to the audio phase).
+
+    Args:
+        content_type: The request's Content-Type header ("" when absent).
+        body: Raw request bytes.
+        name: The engine-native model name.
+
+    Returns:
+        The rewritten body, or `body` unchanged.
+    """
+    ct = (content_type or "").lower()
+    if "application/json" not in ct and ct.split(";", 1)[0].strip():
+        return body
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(data, dict):
+        return body
+    data["model"] = name
+    return json.dumps(data).encode()
+
+
 def auth_header(route: "Route", upstream: Upstream,
                 get_key: Callable[[str], str] = credentials.get_key) -> str:
     """The ``Authorization`` value for a non-router upstream ("" for none).
@@ -227,7 +257,9 @@ class Upstreams:
         self.budget = budget
         self.store = store
         self.plan_footprint = plan_footprint
-        self._lock = threading.Lock()
+        # Reentrant: `budget.admit` inside `_open` probes `residents()`/`stop()`,
+        # which re-enter this lock on the same thread.
+        self._lock = threading.RLock()
         self._slots: dict[str, _Slot] = {}
 
     def acquire(self, route: Route) -> Upstream:

@@ -9,8 +9,10 @@ import pytest
 from fakes import FakeGateway, FakeStore
 from llamactl.actions import ActionError
 from llamactl.config import Config, Preset, Profile
-from llamactl.deletion import ModelDeletion
+from llamactl.deletion import ModelDeletion, StoreDeletion
+from llamactl.engines.base import EngineModel
 from llamactl.gateway import LOADED, GatewayError, GatewayModel
+from llamactl.hub import HubModel
 from llamactl.sessions import Session
 
 
@@ -154,3 +156,48 @@ def test_symlink_deletion_retains_target_and_outside_paths_are_refused(tmp_path:
     cfg.model_dirs = [str(tmp_path / "different")]
     with pytest.raises(ActionError, match="configured model folders"):
         removal.prepare(path)
+
+
+def _hub_store_model(engine: str = "ollama") -> HubModel:
+    """A pathless hub entry as an attached-store model produces."""
+    ref = "clef-flash:latest"
+    em = EngineModel(engine, ref, "decision", 10, (), frozenset({"systemone"}))
+    return HubModel(key=f"{engine}:{ref}", alias="clef-flash-latest",
+                    served=f"{engine}/clef-flash-latest", kind="decision", size=10,
+                    format="", paths=(), engines=(engine,), engine=engine,
+                    caps=em.caps, fit="unknown", fit_source="", fit_reason="",
+                    present=True, engine_model=em)
+
+
+def test_store_deletion_prepares_review_then_deletes() -> None:
+    """`prepare` builds the confirmation manifest without touching the store;
+    `execute` makes the engine's delete call only afterwards."""
+    calls: list[str] = []
+
+    class FakeEngine:
+        """An attached engine recording delete calls."""
+
+        name, tier = "ollama", "attached"
+
+        def delete(self, cfg: Config, ref: str) -> None:
+            calls.append(ref)
+
+    store = StoreDeletion(Config(), {"ollama": FakeEngine()})
+    plan = store.prepare(_hub_store_model())
+    assert (plan.engine, plan.ref, plan.served) == \
+        ("ollama", "clef-flash:latest", "ollama/clef-flash-latest")
+    assert calls == []                                # review never deletes
+    store.execute(plan)
+    assert calls == ["clef-flash:latest"]
+
+
+def test_store_deletion_names_the_engines_own_command() -> None:
+    """Attached stores without a delete hook refuse, naming their own command."""
+    class BareEngine:
+        """An attached engine with no deletion API."""
+
+        name, tier = "lmstudio", "attached"
+
+    store = StoreDeletion(Config(), {"lmstudio": BareEngine()})
+    with pytest.raises(ActionError, match="lms rm"):
+        store.prepare(_hub_store_model("lmstudio"))

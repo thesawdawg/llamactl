@@ -376,11 +376,11 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 36 - Ollama (SPEC 22.8)
 
-- [ ] Verify `/api/tags`, `/api/show`, `/api/ps` fields and `keep_alive` load/unload against
+- [x] Verify `/api/tags`, `/api/show`, `/api/ps` fields and `keep_alive` load/unload against
   the installed version; record payloads as fixtures
-- [ ] `engines/ollama.py`: detect, models, load/unload, residency, usage sniffer
-- [ ] Ollama store in the hub; deletion through `DELETE /api/delete` after confirmation
-- [ ] AutoTrust decision models: check against `/v1/systemone` semantics; `decision` kind
+- [x] `engines/ollama.py`: detect, models, load/unload, residency, usage sniffer
+- [x] Ollama store in the hub; deletion through `DELETE /api/delete` after confirmation
+- [x] AutoTrust decision models: check against `/v1/systemone` semantics; `decision` kind
   only if they match
 - [ ] Owner: list, serve and unload an Ollama model through the gateway; `stats` shows it
 
@@ -410,6 +410,8 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
   `--convert` when ffmpeg is present, per-upstream queue
 - [ ] Verify whisper `ggml-*.bin` and audio.cpp GGUF kind detection; hub sources
 - [ ] `engines/audiocpp.py`: render the server JSON config from audio presets
+- [ ] Multipart model-name rewrite: `routing.rewrite_model` only handles JSON bodies;
+  `multipart/form-data` `model` form fields still pass through unchanged
 - [ ] Media measurement for a 10 s utterance and a 30 s clip
 - [ ] Owner: transcribe a WebM recording and synthesise speech through the gateway
 

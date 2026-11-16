@@ -5,14 +5,20 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Mapping
 from uuid import uuid4
 
 from .actions import ActionError
 from .command import extra_args_items, model_arguments
 from .config import Config, Profile
-from .gateway import FAILED, UNLOADED, Gateway
+from .engines import KNOWN
+from .gateway import FAILED, UNLOADED, Gateway, GatewayError
 from .gguf import SHARD_RE
 from .sessions import SessionStore
+
+if TYPE_CHECKING:
+    from .engines.base import Engine
+    from .hub import HubModel
 
 
 @dataclass(frozen=True)
@@ -238,3 +244,94 @@ class ModelDeletion:
                 detail += "Recovery needs attention: " + "; ".join(problems) + ". "
             raise ActionError(detail + str(error)) from error
         return removed
+
+
+@dataclass(frozen=True)
+class StoreDeletionPlan:
+    """One attached-store model removal, for the same confirmation review.
+
+    Attributes:
+        engine: Engine key (``ollama``).
+        ref: Engine-native model name (``gpt-oss:20b``).
+        served: Public served name clients call.
+        size: Bytes the store reports for the model.
+    """
+
+    engine: str
+    ref: str
+    served: str
+    size: int
+
+
+STORE_COMMANDS: dict[str, str] = {
+    "ollama": "ollama rm {ref}",
+    "lmstudio": "lms rm {ref}",
+}
+"""The manual command named for an attached store without a deletion API here."""
+
+
+class StoreDeletion:
+    """Attached-store deletion through the engine's own API (SPEC 22.6).
+
+    `prepare` builds the review the confirmation screen shows and touches nothing;
+    `execute` runs only after the user confirms. Stores without a `delete` engine
+    hook refuse in `prepare`, naming the engine's own command to run by hand.
+
+    Args:
+        cfg: Config (engine blocks hold the daemon URL; `models` cleanup is the
+            caller's step).
+        engines: Detected engines by name.
+    """
+
+    def __init__(self, cfg: Config, engines: Mapping[str, "Engine"]) -> None:
+        self.cfg, self.engines = cfg, dict(engines)
+
+    def _engine(self, name: str) -> "Engine":
+        """The detected engine for `name`.
+
+        Raises:
+            ActionError: It is not detected or has no deletion API — the message
+                names the store's own command to run instead.
+        """
+        engine = self.engines.get(name)
+        if engine is not None and callable(getattr(engine, "delete", None)):
+            return engine
+        label = KNOWN.get(name, name)
+        template = STORE_COMMANDS.get(name)
+        hint = (f"delete it inside {label} with `{template.format(ref='<model>')}`"
+                if template else f"delete it inside {label}'s own UI")
+        raise ActionError(f"{label} cannot be deleted through llamactl; {hint}")
+
+    def prepare(self, model: "HubModel") -> StoreDeletionPlan:
+        """The review manifest for an attached-store hub entry.
+
+        Args:
+            model: Hub entry whose chosen engine holds the model (no local files).
+
+        Returns:
+            The plan `execute` runs after confirmation.
+
+        Raises:
+            ActionError: The model is file-backed (use `ModelDeletion`) or its store
+                has no deletion API here — the message names the engine's command.
+        """
+        if model.paths:
+            raise ActionError("file-backed models are deleted through the file review")
+        engine = self._engine(model.engine)
+        return StoreDeletionPlan(engine.name, model.engine_model.ref,
+                                 model.served, model.size)
+
+    def execute(self, plan: StoreDeletionPlan) -> None:
+        """Delete `plan.ref` through the store's API after confirmation.
+
+        Args:
+            plan: The accepted manifest.
+
+        Raises:
+            ActionError: The engine is gone or refuses; the API error is its message.
+        """
+        engine = self._engine(plan.engine)
+        try:
+            engine.delete(self.cfg, plan.ref)
+        except GatewayError as exc:
+            raise ActionError(str(exc)) from exc

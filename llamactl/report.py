@@ -354,17 +354,22 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
             "pid": u.pid, "cpu_pct": u.cpu_pct, "rss": u.rss,
             "vram": u.vram, "vram_source": u.vram_source}
 
+    model_rows = None if models is None else [
+        {"name": m.name, "state": m.state, "exit_code": m.exit_code,
+         "usage": u_dict(f"gw:{m.name}"),
+         "residency": res.get(m.name)}
+        for m in models]
+    if model_rows is not None:                  # non-router residents have no router row
+        known = {m["name"] for m in model_rows}
+        model_rows += [{"name": s, "state": "loaded", "exit_code": None, "usage": None,
+                        "residency": res[s]} for s in res if s not in known]
     return {
         "gateway": {"running": status.running, "url": status.url,
                     "urls": network.client_urls_for(status.url, status.host),
                     "healthy": status.healthy,
                     "pid": status.pid, "uptime_s": int(now - started) if started else None,
                     "error": error,
-                    "models": None if models is None else [
-                        {"name": m.name, "state": m.state, "exit_code": m.exit_code,
-                         "usage": u_dict(f"gw:{m.name}"),
-                         "residency": res.get(m.name)}
-                        for m in models]},
+                    "models": model_rows},
         "sessions": [{"id": s.id, "name": s.name, "url": s.url,
                       "urls": [s.url] if s.external else s.urls, "pid": s.pid,
                       "external": s.external, "log": s.log,

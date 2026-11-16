@@ -16,7 +16,7 @@ import threading
 import time
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from textual import on
 from textual.app import App, ComposeResult
@@ -55,6 +55,10 @@ from .widgets import layout
 from .theme import SIGNAL
 from .widgets.gauges import ResourceGauges
 from .widgets.navbar import NavBar
+
+if TYPE_CHECKING:
+    from . import hub
+    from .engines.base import Engine
 
 VIEWS = (("home", "Home"), ("models", "Models"), ("serving", "Serving"),
          ("usage", "Usage"), ("discover", "Discover"), ("settings", "Settings"))
@@ -501,6 +505,15 @@ class LlamaCtl(App):
         self.run_bg(work, label="Scanning models", group="scan", exclusive=True,
                     always=partial(self._scan_ended, gen))
 
+    def _deletion_busy(self) -> bool:
+        """Refuse file changes while local model launches or tuning are in flight.
+
+        Returns:
+            Whether the user must wait for another operation first.
+        """
+        return bool(self._deleting_models or self.cancel_flags or self.gw_busy or
+                    any(worker.group == "serve" and worker.is_running for worker in self.workers))
+
     def delete_model(self, path: str) -> None:
         """Review exact model files and delete them only after explicit confirmation.
 
@@ -513,15 +526,7 @@ class LlamaCtl(App):
         from .deletion import DeletionPlan, ModelDeletion
         from .screens.delete_model import DeleteModelScreen
 
-        def busy() -> bool:
-            """Refuse file changes while local model launches or tuning are in flight.
-
-            Returns:
-                Whether the user must wait for another operation first.
-            """
-            return bool(self._deleting_models or self.cancel_flags or self.gw_busy or
-                        any(worker.group == "serve" and worker.is_running for worker in self.workers))
-
+        busy = self._deletion_busy
         if busy():
             return self.say("Wait for tuning or server operations to finish before deleting a model.")
         if Path(path) not in self.models:
@@ -615,6 +620,86 @@ class LlamaCtl(App):
             self.push_screen(DeleteModelScreen(alias, plan), confirmed)
 
         self.run_bg(lambda: removal.prepare(path), label=f"Reviewing deletion of {alias}",
+                    group="delete-review", exclusive=True, done=reviewed)
+
+    def delete_store_model(self, model: "hub.HubModel",
+                           engines: "Mapping[str, Engine]") -> None:
+        """Review an attached-store model and delete it through the engine's API.
+
+        The same confirmation flow as file deletion; only the review and the actual
+        removal differ (`deletion.StoreDeletion`). Callers supply the detected
+        engines the hub was built against.
+
+        Args:
+            model: Hub entry with no local files (its engine's store holds it).
+            engines: Detected engines by name.
+
+        Returns:
+            None.
+        """
+        from .deletion import StoreDeletion, StoreDeletionPlan
+        from .screens.delete_model import DeleteModelScreen
+
+        busy = self._deletion_busy
+        if busy():
+            return self.say("Wait for tuning or server operations to finish before deleting a model.")
+        removal = StoreDeletion(self.cfg, engines)
+        alias = model.served
+
+        def reviewed(plan: StoreDeletionPlan) -> None:
+            """Show the store manifest produced by the review worker.
+
+            Args:
+                plan: The deletion awaiting confirmation.
+
+            Returns:
+                None.
+            """
+            def confirmed(yes: bool) -> None:
+                """Delete through the store's API only on explicit confirmation.
+
+                Args:
+                    yes: Explicit deletion confirmation.
+
+                Returns:
+                    None.
+                """
+                if not yes:
+                    return
+                if busy():
+                    return self.say("Wait for tuning or server operations to finish, then review deletion again.")
+                self._deleting_models = True
+
+                def work() -> None:
+                    """Run the store's deletion API call off the UI thread.
+
+                    Returns:
+                        None.
+                    """
+                    removal.execute(plan)
+
+                def done(_: None) -> None:
+                    """Drop the model's config entry on the UI thread after deletion."""
+                    self.cfg.models.pop(model.key, None)
+                    try:
+                        self.cfg.save()
+                    except OSError as error:
+                        self.fail(f"Model deleted, but config cleanup failed: {error}")
+                    self.say(f"Deleted {alias} from its store.")
+                    self.notify(f"Deleted {alias} from its store.", markup=False)
+
+                def finished() -> None:
+                    """Unlock file operations and refresh views after deletion."""
+                    self._deleting_models = False
+                    self.rescan()
+                    self.refresh_serving()
+
+                self.run_bg(work, label=f"Deleting {alias}", group="delete-model",
+                            done=done, always=finished)
+
+            self.push_screen(DeleteModelScreen(alias, plan), confirmed)
+
+        self.run_bg(lambda: removal.prepare(model), label=f"Reviewing deletion of {alias}",
                     group="delete-review", exclusive=True, done=reviewed)
 
     def read_header(self, path: Path) -> ModelInfo | None:
