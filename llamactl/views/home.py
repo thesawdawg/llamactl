@@ -258,6 +258,7 @@ class HomeView(BaseView):
         Binding("c", "copy_snippet", "Copy curl"),
         Binding("h", "hardware_details", "Hardware details"),
         Binding("a", "agent_stack", "Agent stack"),
+        Binding("e", "engines", "Engines"),
         Binding("w", "copy_wslconfig", "Copy .wslconfig", show=False),
     ]
     # The -narrow / -wide.-short rules key off classes of the screen (an ancestor), so this
@@ -576,6 +577,11 @@ class HomeView(BaseView):
     def action_agent_stack(self) -> None:
         """Open the agent stack recommendation and tune flow."""
         self.app.open_stack()
+
+    def action_engines(self) -> None:
+        """Open the engines screen (install, update, roll back, remove)."""
+        from ..screens.engines import EnginesScreen
+        self.app.push_screen(EnginesScreen())
 
     @on(Button.Pressed, "#hardware_details")
     def action_hardware_details(self) -> None:

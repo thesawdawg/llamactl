@@ -479,14 +479,14 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 48 - Engine installs (SPEC 22.12; lands after 36)
 
-- [ ] `config.data_dir()`; `engines/recipes.py` with the llama.cpp and ik_llama.cpp recipes
-- [ ] `installer.py`: release resolution, backend choice, checksum, safe extraction,
+- [x] `config.data_dir()`; `engines/recipes.py` with the llama.cpp and ik_llama.cpp recipes
+- [x] `installer.py`: release resolution, backend choice, checksum, safe extraction,
   source builds with prerequisite check, smoke check, atomic `current`, prune to two
-- [ ] Detection order adds llamactl's own install; `engines` shows the source
-- [ ] CLI `engines install|versions|use|uninstall`; config location set or offered
-- [ ] `llamactl update` third part for llamactl-installed engines
-- [ ] TUI Engines screen with streamed log; onboarding "Install llama.cpp"
-- [ ] Focused checks per 22.12
+- [x] Detection order adds llamactl's own install; `engines` shows the source
+- [x] CLI `engines install|versions|use|uninstall`; config location set or offered
+- [x] `llamactl update` third part for llamactl-installed engines
+- [x] TUI Engines screen with streamed log; onboarding "Install llama.cpp"
+- [x] Focused checks per 22.12
 - [ ] Owner: `engines install llamacpp` (CUDA release) into a scratch `LLAMACTL_HOME` and serve
   a model through it; `--from-source` ik_llama.cpp build; roll back; uninstall
 - [ ] Later phases add their recipes: sd.cpp (38), whisper.cpp/audio.cpp (39), Strata (40),

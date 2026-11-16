@@ -1,0 +1,124 @@
+[
+ {
+  "tag_name": "b12444",
+  "draft": false,
+  "prerelease": true,
+  "assets": [
+   {
+    "name": "cudart-llama-b12444-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "size": 594377003,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12444/cudart-llama-b12444-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "digest": "sha256:48b0497b96db4cec7590fd119e37c662766bd753e61f46f06c094ce3d9827f20"
+   },
+   {
+    "name": "cudart-llama-b12444-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "size": 444078988,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12444/cudart-llama-b12444-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "digest": "sha256:c15c3e7a98897c78a2e8fc80e75de94411babf296cbf63310b3eddefd24f660a"
+   },
+   {
+    "name": "llama-b12444-bin-macos-arm64.tar.gz",
+    "size": 17011663,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12444/llama-b12444-bin-macos-arm64.tar.gz",
+    "digest": "sha256:e1c00b152caa8c76680a0fbf3029b28b679f904b8fc2d8be9401f74cf41c46e1"
+   },
+   {
+    "name": "llama-b12444-bin-ubuntu-arm64.tar.gz",
+    "size": 19096283,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12444/llama-b12444-bin-ubuntu-arm64.tar.gz",
+    "digest": "sha256:bf2fbd41b0743c3a3a4ca78011a5f34697b7dce2db44914d538881ff4490c21c"
+   },
+   {
+    "name": "llama-b12444-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "size": 200104808,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12444/llama-b12444-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "digest": "sha256:07b7cb4a0878fa629bd0c3df3647a1cc19eb5b166be544c7104e5613a5e6ac8a"
+   },
+   {
+    "name": "llama-b12444-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "size": 202490991,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12444/llama-b12444-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "digest": "sha256:65061a1d719fdee5c664e23080ab00595236aa44392f2129767ccc121109fefb"
+   },
+   {
+    "name": "llama-b12444-bin-ubuntu-rocm-10.0-x64.tar.gz",
+    "size": 272913937,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12444/llama-b12444-bin-ubuntu-rocm-10.0-x64.tar.gz",
+    "digest": "sha256:773c459821717f5f5b592109982d99852c1564b37220b90c477655074ea19f6d"
+   },
+   {
+    "name": "llama-b12444-bin-ubuntu-vulkan-x64.tar.gz",
+    "size": 36399341,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12444/llama-b12444-bin-ubuntu-vulkan-x64.tar.gz",
+    "digest": "sha256:a687150bdb0566aec113e529252c969ab4969fe4b92c2e1164e7f9a5e2dee371"
+   },
+   {
+    "name": "llama-b12444-bin-ubuntu-x64.tar.gz",
+    "size": 23465780,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12444/llama-b12444-bin-ubuntu-x64.tar.gz",
+    "digest": "sha256:0c95d7980612331f0ea472efd43b7697739e884f077fe0d5e6bc69f377d4753b"
+   }
+  ]
+ },
+ {
+  "tag_name": "b12443",
+  "draft": false,
+  "prerelease": true,
+  "assets": [
+   {
+    "name": "cudart-llama-b12443-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "size": 594376850,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12443/cudart-llama-b12443-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "digest": "sha256:51ce4e82dda64223bfec66bd8e0954f8869e2a426cd6c7648cf2aa932e825e1b"
+   },
+   {
+    "name": "cudart-llama-b12443-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "size": 444078781,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12443/cudart-llama-b12443-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "digest": "sha256:7bd499ad3a2a3f8f92dd411420ffff3be399a3a675ac55e8793337ce482742ba"
+   },
+   {
+    "name": "llama-b12443-bin-macos-arm64.tar.gz",
+    "size": 17012290,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12443/llama-b12443-bin-macos-arm64.tar.gz",
+    "digest": "sha256:26969784c53c85878444e27bc58dc8ff7036a645a32b73e78bb53306db8eb154"
+   },
+   {
+    "name": "llama-b12443-bin-ubuntu-arm64.tar.gz",
+    "size": 19096333,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12443/llama-b12443-bin-ubuntu-arm64.tar.gz",
+    "digest": "sha256:60ebd79559d275e5a7989740030438bf46b684b8f187297eeed2061ac6cae4e1"
+   },
+   {
+    "name": "llama-b12443-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "size": 200105130,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12443/llama-b12443-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "digest": "sha256:43c1dff710f81b8af8c2ec3bc04b0e9bc2ef2a57465302a1594cb5053d8a8a87"
+   },
+   {
+    "name": "llama-b12443-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "size": 202490674,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12443/llama-b12443-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "digest": "sha256:9009abc52e5ba384910ef701756e7b8550fa2e1069821dcbba8831aeb2075f5b"
+   },
+   {
+    "name": "llama-b12443-bin-ubuntu-rocm-10.0-x64.tar.gz",
+    "size": 272864379,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12443/llama-b12443-bin-ubuntu-rocm-10.0-x64.tar.gz",
+    "digest": "sha256:bcf4e42e8904d60e7b94c4f31407304dff7c40ef60451a17691d6829b6b66185"
+   },
+   {
+    "name": "llama-b12443-bin-ubuntu-vulkan-x64.tar.gz",
+    "size": 36401069,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12443/llama-b12443-bin-ubuntu-vulkan-x64.tar.gz",
+    "digest": "sha256:27270552d72ed568ac66dee7454af75811a7e743b4a7207056241f3a43c633a2"
+   },
+   {
+    "name": "llama-b12443-bin-ubuntu-x64.tar.gz",
+    "size": 23466309,
+    "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12443/llama-b12443-bin-ubuntu-x64.tar.gz",
+    "digest": "sha256:0d2aae32fd7a1fdb22f31ae376445f9cfcfeb3f09fe6dba226f5282e31e4c5a0"
+   }
+  ]
+ }
+]

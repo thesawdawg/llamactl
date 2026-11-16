@@ -1637,24 +1637,38 @@ prunes older ones and says which. Pinned versions (`--version`) are never pruned
 1. **release** (default) - a GitHub release asset matching OS, arch and backend.
    - Tag resolution lists `/repos/{repo}/releases` (never `/releases/latest`: llama.cpp's
      "latest" is not its newest build, verified 2026-11-16) and takes the newest
-     non-draft, non-prerelease release that carries every asset the recipe needs (new
-     llama.cpp builds upload assets over several minutes).
+     non-draft release that carries every asset the recipe needs (new llama.cpp builds
+     upload assets over several minutes). Every llama.cpp release is marked a prerelease
+     (verified 2026-11-16), so the flag is ignored, not filtered.
    - Integrity: every asset's sha256 comes from the API's `digest` field (present on all
      surveyed repos) or the release's `SHA256SUMS`/`sha256sum.txt`; no checksum means the
      install is refused. Downloads stream through `httpx` to `.partial/` with progress.
-   - Extraction: `tarfile` with `filter="data"`, `zipfile` with a path-traversal check,
-     `.tar.zst` through `compression.zstd` (Python 3.14) else `tar --zstd`; one top-level
-     folder is stripped; executables keep or get their exec bit.
+   - Extraction: `tarfile` with `filter="data"` (auto-detects `.tar.zst` through
+     `compression.zstd` on Python 3.14, else `tar --zstd`), `zipfile` with a
+     path-traversal check; one top-level folder is stripped; executables keep or get
+     their exec bit. llama.cpp release tarballs are flat inside their top folder
+     (`llama-server` at the root, no `bin/`, verified on b12444), so `bin` is
+     `llama-server` and the configured location is the version dir itself.
    - Companion assets (llama.cpp's `cudart-...` runtime tarball next to a CUDA build) are
      extracted into the same folder **(verify that the pair runs without a system CUDA
      toolkit)**.
    - `GITHUB_TOKEN`, when set in the environment, is sent to the API only (rate limit); it
      is never stored or logged.
 2. **source** (`--from-source`; llama.cpp family, and engines with no matching release asset)
-   - `git clone --depth 1 --branch <tag>` (or a commit) into `<version>/src`, then
-     `cmake -B build` with backend flags (`-DGGML_CUDA=ON`, `-DGGML_HIP=ON`,
-     `-DGGML_VULKAN=ON`, none for CPU) plus recipe flags, then
-     `cmake --build build --config Release -j` streamed to the terminal / log.
+   - `--version` accepts a tag, a branch or a commit sha; the default comes from the
+     recipe's `track` (`release` = newest release tag, `tag` = newest matching git tag,
+     `branch:<name>` = that branch's head). Whatever is chosen is resolved to a commit
+     sha through `/repos/{repo}/commits/{ref}` and fetched pinned, so a moving tag or
+     branch cannot drift between plan and run; the version dir is the tag when the
+     resolved target is one, else the sha's first 12 chars.
+   - Fetch: `git init <version>/src`, `git fetch --depth 1 <url> <sha>`,
+     `git checkout --detach FETCH_HEAD`, then record `rev-parse HEAD` as the manifest's
+     `source.commit`. Then `cmake -B build` with backend flags (`-DGGML_CUDA=ON`,
+     `-DGGML_HIP=ON`, `-DGGML_VULKAN=ON`, none for CPU) plus recipe flags — always
+     `-DBUILD_SHARED_LIBS=OFF` so the copied binary is self-contained — and
+     `cmake --build build --config Release -j` streamed to the terminal / log. The
+     binary lands at the recipe's `bin` path and `<version>/src` is then removed, so a
+     version dir holds only the binary and its manifest.
    - Prerequisites are checked before anything runs: `git`, `cmake`, a C/C++ compiler,
      and `nvcc` (CUDA, also looked for in `/usr/local/cuda/bin`), `hipcc` (ROCm) or `glslc`
      (Vulkan). Missing ones are listed with the package that provides them; llamactl does
@@ -1670,14 +1684,15 @@ Apple -> `metal`; otherwise `vulkan` when a Vulkan device is listed, else `cpu`.
 sentence and offers both ways out (another backend's build, or `--from-source` with the
 tools it needs); it never silently degrades.
 
-**Recipes** (`engines/recipes.py`, data only): repo, tag pattern, asset patterns per
+**Recipes** (`engines/recipes.py`, data only): repo, tag pattern, `track` (what
+"newest" means: `release` / `tag` / `branch:<name>`), asset patterns per
 (os, arch, backend), companions, binary path inside the asset, source cmake flags and build
 targets, smoke command. Surveyed 2026-11-16:
 
 | Engine | release assets (Linux x86_64) | source | notes |
 |---|---|---|---|
 | llama.cpp | `llama-bN-bin-ubuntu-{cuda-12.8,cuda-13.5,rocm-10.0,vulkan,}-x64.tar.gz` (+ `cudart-` companion for CUDA); macOS arm64/x64 | yes | tags `bNNNNN` |
-| ik_llama.cpp | none | yes (only method) | tags `t000N`; default = newest tag |
+| ik_llama.cpp | none | yes (only method) | tracks `main` (`t000N` tags lag ~16 months, verified 2026-11-16) |
 | whisper.cpp | `whisper-bin-ubuntu-x64.tar.gz` (CPU only) | yes (CUDA/Vulkan) | phase 39 |
 | stable-diffusion.cpp | `sd-master-*-bin-Linux-Ubuntu-*-x86_64{-vulkan,-rocm-*,}.zip` | yes (CUDA) | tags `master-N-sha`; phase 38 |
 | audio.cpp | `audio-vX-bin-ubuntu-x64-{cpu,vulkan,cuda*}.tar.gz` (+ `cudart-` companion) | - | phase 39 **(verify cuda asset naming)** |

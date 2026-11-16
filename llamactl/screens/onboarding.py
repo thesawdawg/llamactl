@@ -87,6 +87,7 @@ class OnboardingScreen(Screen[Dismissal]):
     def __init__(self, which: Callable[[str], str | None] = shutil.which) -> None:
         super().__init__()
         self.which = which
+        self._install_lines: list[str] = []
         self.flow: ob.Flow | None = None
         self.was_onboarded = False
         self.loc = ob.LlamaLocation()
@@ -119,6 +120,7 @@ class OnboardingScreen(Screen[Dismissal]):
                         yield Label("llama.cpp folder")
                         yield Input(id="ob_bin", compact=True)
                     yield Static("", id="ob_bin_msg")
+                    yield Button("Install llama.cpp", id="ob_install", variant="primary")
                 with VerticalScroll(id=ob.STEP_HARDWARE, classes="step"):
                     yield Static("", id="ob_hw")
                     yield Static("", id="ob_sentence")
@@ -309,6 +311,27 @@ class OnboardingScreen(Screen[Dismissal]):
         problem = ob.check_bin_dir(d.bin_dir)
         self.query_one("#ob_bin_msg", Static).update(
             Text("folder ok", style="green") if not problem else Text(problem, style="yellow"))
+        self.query_one("#ob_install", Button).display = bool(problem)
+
+    @on(Button.Pressed, "#ob_install")
+    def _install_llama(self) -> None:
+        """Let llamactl install llama.cpp into its own data directory (SPEC 22.12)."""
+        from .engines import RECIPES, install_flow
+        self._install_lines = []
+        install_flow(self.app, RECIPES["llamacpp"], log=self._install_log,
+                     done=self._llama_installed)
+
+    def _install_log(self, line: str) -> None:
+        """Show the installer's progress on the llama step (UI thread)."""
+        self._install_lines = (self._install_lines + [line])[-4:]
+        self.query_one("#ob_bin_msg", Static).update("\n".join(self._install_lines))
+
+    def _llama_installed(self, ok: bool) -> None:
+        """An install finished: re-run the location check so the step turns green."""
+        if ok:
+            d = self.draft
+            self.app.run_bg(lambda: ob.locate_llama(d.bin_dir, self.which),
+                            label="Looking for llama.cpp", done=self._located, quiet=True)
 
     @on(Input.Changed, "#ob_bin")
     def _bin_typed(self, event: Input.Changed) -> None:

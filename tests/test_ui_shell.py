@@ -571,3 +571,41 @@ async def test_ini_rendering_error_while_reloading_is_a_message(ui_env: SimpleNa
         assert await wait_for(pilot, lambda: app.snapshot is not None)
         app.presets_changed()
         assert await wait_for(pilot, lambda: "bare token" in plain(app._status))
+
+
+async def test_engines_screen_install_flow(ui_env: SimpleNamespace,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """`e` on Home opens Engines; `i` plans and asks to confirm — all faked."""
+    from llamactl import engines as engines_mod, installer
+    from llamactl.engines import EngineStatus
+    from llamactl.engines.recipes import RECIPES
+    from llamactl.screens.engines import EnginesScreen
+
+    st = EngineStatus("llamacpp", "llama.cpp", True, True,
+                      SimpleNamespace(version="b12443"), False, ())
+    monkeypatch.setattr(engines_mod, "detect_all", lambda cfg: [st])
+    monkeypatch.setattr(installer, "installed_versions", lambda name: [])
+    monkeypatch.setattr(installer, "engine_source", lambda name, cfg: "user")
+    monkeypatch.setattr(installer, "newest_version", lambda *a: "b12444")
+    monkeypatch.setattr(installer, "default_backend", lambda *a: "cpu")
+    plan = installer.InstallPlan(RECIPES["llamacpp"], "b12444", "release", "cpu")
+    monkeypatch.setattr(installer, "plan_install",
+                        lambda *a, **kw: plan)
+    ran: list[bool] = []
+    monkeypatch.setattr(installer, "execute",
+                        lambda *a, **kw: ran.append(True))
+
+    app = make_app(ui_env)
+    async with app.run_test(size=SIZE) as pilot:
+        assert await wait_for(pilot, lambda: app.snapshot is not None)
+        app.views["home"].focus()
+        await pilot.press("e")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, EnginesScreen))
+        assert await wait_for(
+            pilot, lambda: "llama.cpp" in str(
+                app.screen.query_one(DataTable).get_row_at(0)[0]))
+        await pilot.press("i")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert "b12444" in app.screen.prompt
+        await pilot.press("y")
+        assert await wait_for(pilot, lambda: ran == [True])

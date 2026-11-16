@@ -161,7 +161,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
     model_dir.mkdir()
     for mod, attrs in (
         (config, {"CONFIG_DIR": cfg_dir, "CONFIG_FILE": cfg_dir / "config.json",
-                  "LOG_DIR": cfg_dir / "logs",
+                  "LOG_DIR": cfg_dir / "logs", "DATA_DIR": tmp_path / "data",
                   "DEFAULT_MODEL_DIRS": [str(model_dir)]}),
         (sessions, {"CONFIG_DIR": cfg_dir, "STATE_FILE": cfg_dir / "sessions.json",
                     "LOG_DIR": cfg_dir / "logs"}),

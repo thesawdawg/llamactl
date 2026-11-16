@@ -23,10 +23,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence, TextIO
 
 from . import (actions, advisor, cfgedit, engines as engines_mod,
-               gateway as gateway_mod, hardware, hub as hub_mod, intents, library,
-               metrics as metrics_mod, network, planner, render, report, schema,
-               credentials, stack, support as support_mod, tuner,
+               gateway as gateway_mod, hardware, hub as hub_mod, installer, intents,
+               library, metrics as metrics_mod, network, planner, render, report,
+               schema, credentials, stack, support as support_mod, tuner,
                update as update_mod, usage as usage_mod)
+from .engines import recipes
 from .usage import UsageProbe
 from .actions import ActionError
 from .calibration import Calibration
@@ -88,6 +89,8 @@ class Services:
         run: ``subprocess.run`` compatible command runner (``update``).
         stream: Runs a command with output on the terminal, returns the exit code (the
             long build of ``update``).
+        http: ``httpx.Client`` compatible object for engine install plans (None makes
+            a real client when needed).
         confirm: Asks a [y/N] question, returns the answer (``update``).
         ask: Reads one interactive answer line (``stack`` selection prompts).
         tty: True when stdin is interactive (``update`` only asks then).
@@ -110,6 +113,7 @@ class Services:
                  detect_engines: Callable[[Config], list[engines_mod.EngineStatus]] | None = None,
                  run: Callable[..., Any] = subprocess.run,
                  stream: Callable[[list[str]], int] | None = None,
+                 http: Any = None,
                  confirm: Callable[[str], bool] | None = None,
                  ask: Callable[[str], str] | None = None,
                  tty: Callable[[], bool] = sys.stdin.isatty,
@@ -124,6 +128,7 @@ class Services:
         self.health = health
         self.run = run
         self.stream = stream or _stream
+        self.http = http
         self.confirm = confirm or _confirm
         self.ask = ask or _ask
         self.tty = tty
@@ -1033,18 +1038,117 @@ def _engine_key(args: argparse.Namespace, name: str, sv: Services) -> int:
     return EXIT_OK
 
 
+def _engines_install(args: argparse.Namespace, sv: Services,
+                     recipe: recipes.Recipe, serving: bool) -> int:
+    """``engines install``: plan, confirm, download/build, activate."""
+    try:
+        plan = installer.plan_install(
+            sv.cfg, recipe, version=args.version or "", backend=args.backend or "",
+            from_source=args.from_source, serving=serving, http=sv.http, host=sv.host(),
+            run=sv.run)
+    except installer.InstallError as e:
+        raise CliError(str(e)) from None
+    for line in plan.lines():
+        sv.say(line)
+    if not args.yes and not sv.tty():
+        sv.note("stdin is not a terminal; pass --yes to install")
+        return EXIT_FAILURE
+    if not args.yes and not sv.confirm(f"Install {recipe.name} {plan.version}?"):
+        sv.say("  skipped")
+        return EXIT_OK
+    change = plan.config_change
+    accept = args.yes or bool(
+        change and change.ask and sv.tty()
+        and sv.confirm(f"Point {change.field} at the llamactl install?"))
+    try:
+        done = installer.execute(plan, sv.cfg, http=sv.http, run=sv.run,
+                                 stream=sv.stream, progress=sv.say, accept_config=accept)
+    except installer.InstallError as e:
+        raise CliError(str(e)) from None
+    sv.say(f"{recipe.name} {done.version} installed"
+           + ("" if done.current else f"; activate it with "
+              f"`llamactl engines use {recipe.name} {done.version}`"))
+    return EXIT_OK
+
+
+def _engines_versions(args: argparse.Namespace, sv: Services,
+                      recipe: recipes.Recipe) -> int:
+    """``engines versions``: installed versions plus the newest available tag."""
+    installed = installer.installed_versions(recipe.name)
+    backend = installer.default_backend(recipe, sv.host(), sv.run)
+    newest = installer.newest_version(sv.http, recipe, backend=backend)
+    data = {"name": recipe.name, "newest": newest,
+            "installed": [{"version": v.version, "method": v.method, "backend": v.backend,
+                           "path": str(v.path), "current": v.current, "pinned": v.pinned}
+                          for v in installed]}
+    if args.json:
+        sv.emit(True, data, lambda d, s: "")
+        return EXIT_OK
+    for v in installed:
+        marks = [m for m, on in (("current", v.current), ("pinned", v.pinned)) if on]
+        sv.say(f"  {v.version} ({v.method}, {v.backend})"
+               + (f"  [{', '.join(marks)}]" if marks else ""))
+    sv.say(f"newest available: {newest}" if newest else
+           "newest available: could not check (github unreachable)")
+    if not installed:
+        sv.say(f"  nothing installed; `llamactl engines install {recipe.name}` installs one")
+    return EXIT_OK
+
+
+def _engines_manage(args: argparse.Namespace, name: str, sv: Services) -> int:
+    """The install/versions/use/uninstall engines actions (SPEC 22.12)."""
+    recipe = recipes.RECIPES.get(name)
+    if recipe is None:
+        raise CliError(f"cannot install {name} with llamactl "
+                       f"(installable: {', '.join(recipes.RECIPES)})")
+    if args.action != "install" and (args.backend or args.from_source):
+        raise UsageError("--backend/--from-source only apply to `engines install`")
+    if args.action not in ("install", "uninstall") and args.version:
+        raise UsageError("--version only applies to `engines install` and `uninstall`")
+    serving = sv.gateway.running or any(s.alive for s in sv.store.sessions)
+    if args.action == "install":
+        return _engines_install(args, sv, recipe, serving)
+    if args.action == "versions":
+        return _engines_versions(args, sv, recipe)
+    try:
+        if args.action == "use":
+            version = args.target
+            if not version:
+                raise UsageError("engines use NAME VERSION needs a version")
+            done = installer.use_version(name, version, serving)
+            sv.say(f"{name} {done.version} is now current")
+            return EXIT_OK
+        plan = installer.plan_uninstall(name, sv.cfg, args.version or "")
+        for line in plan.lines():
+            sv.say(line)
+        if not args.yes and not sv.tty():
+            sv.note("stdin is not a terminal; pass --yes to uninstall")
+            return EXIT_FAILURE
+        if not args.yes and not sv.confirm(f"Remove {name}? "):
+            sv.say("  skipped")
+            return EXIT_OK
+        installer.uninstall(plan, sv.cfg, serving=serving)
+        sv.say(f"{name} removed")
+        return EXIT_OK
+    except installer.InstallError as e:
+        raise CliError(str(e)) from None
+
+
 def cmd_engines(args: argparse.Namespace, sv: Services) -> int:
-    """``llamactl engines``: detected engines, or enable/disable/key for one."""
+    """``llamactl engines``: detected engines, or enable/disable/key/install for one."""
     if args.action is None:
         if args.clear:
             raise UsageError("--clear only applies to `engines key`")
-        sv.emit(args.json, report.engines_data(sv.engine_statuses), render.render_engines)
+        sv.emit(args.json, report.engines_data(sv.engine_statuses, sv.cfg),
+                render.render_engines)
         return EXIT_OK
     name = _engine_name(args)
     if args.action == "key":
         return _engine_key(args, name, sv)
     if args.clear:
         raise UsageError("--clear only applies to `engines key`")
+    if args.action in ("install", "versions", "use", "uninstall"):
+        return _engines_manage(args, name, sv)
     if args.action == "disable" and name == engines_mod.llamacpp.NAME:
         raise UsageError("llama.cpp is always enabled")
     sv.cfg.engines.setdefault(name, EngineSettings()).enabled = \
@@ -1705,9 +1809,55 @@ def _update_part(args: argparse.Namespace, sv: Services, lines: list[str],
     return "ok" if update_mod.apply_steps(sv.run, sv.stream, steps, sv.say, sv.note) else "failed"
 
 
+def _update_engines(args: argparse.Namespace, sv: Services) -> str:
+    """The engines part of ``llamactl update``: llamactl-installed engines only.
+
+    One report line per installed recipe; an offered update plans with the current
+    manifest's method and backend and runs through `installer.execute`.
+
+    Args:
+        args: Parsed arguments (``--check``, ``--yes``).
+        sv: Services.
+
+    Returns:
+        ``ok``, ``failed`` or ``skipped`` like `_update_part`.
+    """
+    try:
+        updates = installer.plan_engine_updates(
+            sv.cfg, http=sv.http, run=sv.run, host=sv.host(),
+            serving=sv.gateway.running or any(s.alive for s in sv.store.sessions))
+    except installer.InstallError as e:
+        sv.note(str(e))
+        return "failed"
+    failed = False
+    ran = False
+    for u in updates:
+        sv.say(u.line)
+        if u.plan is None:
+            continue
+        for line in u.plan.lines():
+            sv.say(f"  {line}")
+        if args.check:
+            continue
+        if not args.yes and not sv.tty():
+            sv.note("stdin is not a terminal; pass --yes to install updates")
+            continue
+        if not args.yes and not sv.confirm(f"Update {u.name}?"):
+            sv.say("  skipped")
+            continue
+        ran = True
+        try:
+            installer.execute(u.plan, sv.cfg, http=sv.http, run=sv.run,
+                              stream=sv.stream, progress=sv.say, accept_config=True)
+        except installer.InstallError as e:
+            sv.note(f"  failed: {e}")
+            failed = True
+    return "failed" if failed else ("ok" if ran else "skipped")
+
+
 def cmd_update(args: argparse.Namespace, sv: Services) -> int:
     """``llamactl update``: report what is pending, then pull and rebuild (asks first)."""
-    parts = {args.only} if args.only else {"llamactl", "llama.cpp"}
+    parts = {args.only} if args.only else {"llamactl", "llama.cpp", "engines"}
     failed = False
     if "llamactl" in parts:
         src, by_uv = update_mod.llamactl_source(sv.run)
@@ -1734,6 +1884,8 @@ def cmd_update(args: argparse.Namespace, sv: Services) -> int:
                 sv.say("tuned presets are now stale; Home suggests re-tuning; architecture "
                        "checks pick up the new build automatically")
             failed |= outcome == "failed"
+    if "engines" in parts:
+        failed |= _update_engines(args, sv) == "failed"
     return EXIT_FAILURE if failed else EXIT_OK
 
 
@@ -1860,10 +2012,26 @@ def build_parser() -> argparse.ArgumentParser:
                     default="user",
                     help="group rows by (default: user)")
     sp = add("engines", cmd_engines, "detected inference engines; "
-             "enable/disable them and manage their API keys", json_out=True)
-    sp.add_argument("action", nargs="?", choices=("enable", "disable", "key"),
-                    help="toggle an engine or manage its key; without one, list engines")
+             "enable/disable them, manage their API keys and install engine builds",
+             json_out=True)
+    sp.add_argument("action", nargs="?",
+                    choices=("enable", "disable", "key", "install", "versions", "use",
+                             "uninstall"),
+                    help="enable/disable/key manage an engine; install/versions/use/"
+                         "uninstall manage llamactl's own installs; without one, list")
     sp.add_argument("name", nargs="?", metavar="NAME", help="an engine name (see the list)")
+    sp.add_argument("target", nargs="?", metavar="VERSION",
+                    help="with `use`: the installed version to switch to")
+    sp.add_argument("--version", metavar="V",
+                    help="with `install`/`uninstall`: this exact version")
+    sp.add_argument("--backend", choices=("cuda", "rocm", "vulkan", "metal", "cpu"),
+                    metavar="B", help="with `install`: this backend instead of the "
+                    "detected one")
+    sp.add_argument("--from-source", action="store_true",
+                    help="with `install`: build from source instead of a release download")
+    sp.add_argument("--yes", "-y", action="store_true",
+                    help="confirm the action; for install also accepts the offered "
+                    "config location change")
     sp.add_argument("--clear", action="store_true", help="with `key`: remove the stored key")
     sp = add("stack", cmd_stack, "pick an LLM and a System One model that stay loaded "
              "together; --run/--yes tune both", json_out=True)
@@ -1912,7 +2080,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("update", cmd_update, "pull and rebuild llamactl and llama.cpp (asks before changing anything)")
     sp.add_argument("--check", action="store_true", help="only report what is pending")
     sp.add_argument("-y", "--yes", action="store_true", help="apply without asking")
-    sp.add_argument("--only", choices=["llamactl", "llama.cpp"], metavar="PART",
+    sp.add_argument("--only", choices=["llamactl", "llama.cpp", "engines"], metavar="PART",
                     help="update only this part")
     return p
 
@@ -1924,7 +2092,7 @@ def is_read_only(args: argparse.Namespace) -> bool:
         args.command == "stack" and not (args.run or args.yes or args.use or args.off
                                          or args.save)) or (
         args.command == "config" and not args.pairs and not args.new_api_key) or (
-        args.command == "engines" and not args.action)
+        args.command == "engines" and (not args.action or args.action == "versions"))
 
 
 def launch_tui() -> int:

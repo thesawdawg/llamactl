@@ -38,7 +38,30 @@ def state_dir(env: Mapping[str, str] | None = None, home: Path | None = None) ->
     return (home or Path.home()) / ".config" / "llamactl"
 
 
+def data_dir(env: Mapping[str, str] | None = None, home: Path | None = None) -> Path:
+    """Where llamactl keeps data it installs: engines it builds or downloads (22.12).
+
+    ``LLAMACTL_HOME`` wins (as ``$LLAMACTL_HOME/data``, so tests and scratch runs stay
+    self-contained), then ``$XDG_DATA_HOME/llamactl``, then ``~/.local/share/llamactl``.
+    Empty variables count as unset; a leading ``~`` is expanded.
+
+    Args:
+        env: Environment to read (default: ``os.environ``).
+        home: Home directory for the last fallback (default: the user's).
+
+    Returns:
+        The directory (it may not exist yet).
+    """
+    env = os.environ if env is None else env
+    if explicit := env.get(STATE_ENV, "").strip():
+        return Path(explicit).expanduser() / "data"
+    if xdg := env.get("XDG_DATA_HOME", "").strip():
+        return Path(xdg).expanduser() / "llamactl"
+    return (home or Path.home()) / ".local" / "share" / "llamactl"
+
+
 CONFIG_DIR = state_dir()
+DATA_DIR = data_dir()
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LOG_DIR = CONFIG_DIR / "logs"
 DEFAULT_BIN_DIR = Path.home() / "llama.cpp" / "build" / "bin"

@@ -449,11 +449,12 @@ def render_engines(d: dict, style: Style) -> str:
     for e in engines:
         rows.append([e["name"], e["label"], "yes" if e["enabled"] else "no",
                      e["state"], e["version"] or "-", e["location"] or "-",
-                     e["tier"] or "-", ", ".join(e["caps"]) or "-", f"key: {e['key']}"])
+                     e["tier"] or "-", ", ".join(e["caps"]) or "-", f"key: {e['key']}",
+                     e.get("source") or "-"])
     if not rows:
         return "no engines"
     body = table(("name", "engine", "enabled", "state", "version", "location", "tier",
-                  "caps", "key"), rows, style).splitlines()
+                  "caps", "key", "source"), rows, style).splitlines()
     lines = [body[0]]
     for e, line in zip(engines, body[1:]):
         lines.append(line)

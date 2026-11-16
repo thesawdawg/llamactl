@@ -380,17 +380,22 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
     }
 
 
-def engines_data(statuses: "list[EngineStatus]") -> dict:
+def engines_data(statuses: "list[EngineStatus]",
+                 cfg: "Config | None" = None) -> dict:
     """Engine statuses for ``llamactl engines`` (also what ``--json`` prints).
 
     Args:
         statuses: Result of `engines.detect_all`.
+        cfg: The config; given, each row gets ``source`` — ``llamactl <version>`` for
+            llamactl's own install, ``user`` for a configured path, ``system`` for PATH.
 
     Returns:
         ``{"engines": [...]}`` with name, label, enabled, state (``found`` / ``missing`` /
         ``disabled`` / ``not supported yet``), version, location, tier, caps,
-        ``key`` (``set``|``unset`` — never the key itself) and problems per engine.
+        ``key`` (``set``|``unset`` — never the key itself), ``source`` and problems
+        per engine.
     """
+    from . import installer
     out = []
     for s in statuses:
         state = ("disabled" if not s.enabled else
@@ -405,6 +410,7 @@ def engines_data(statuses: "list[EngineStatus]") -> dict:
             "tier": info.tier if info else "",
             "caps": sorted(info.caps) if info else [],
             "key": "set" if s.key_set else "unset",
+            "source": installer.engine_source(s.name, cfg) if cfg is not None else "",
             "problems": list(s.problems),
         })
     return {"engines": out}
