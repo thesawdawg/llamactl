@@ -317,3 +317,157 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
   config round trip
 - [ ] Owner: walk the TTY pick/compare, save a preset, run it and confirm the
   API answers only the stack's models
+
+## Phase 32 - Engine core (SPEC 22.2, 22.3)
+
+- [ ] `engines/base.py`: `EngineInfo`, `EngineModel`, `Residency`, `Upstream`, `Engine`
+  protocol, `CAPS`; `engines/__init__.py` registry with cached `detect_all`
+- [ ] `engines/llamacpp.py`: the router gateway wrapped as an engine, no behaviour change
+- [ ] Config: additive `engines` block and `gateway.evict`; `"<engine>:<ref>"` model keys;
+  engine-scoped `Preset.profile` validated by `Engine.settings()`
+- [ ] `secrets.json` (0600, atomic, private-write helper); keys never in config, logs,
+  metrics, `--json` or reports
+- [ ] CLI: `llamactl engines [--json]`, `engines enable|disable NAME`,
+  `engines key NAME [--clear]` (getpass, stdin when not a TTY)
+- [ ] Focused checks: registry/detect with fakes, config round trip with `engines`, secrets
+  file mode and redaction
+
+## Phase 33 - Supervisor routing (SPEC 22.4)
+
+- [ ] Route table from config, rebuilt on the config-mtime refresh; `<engine>/<alias>`
+  served names, llama.cpp names unchanged
+- [ ] Request model from JSON or `multipart/form-data` (`email.parser`, bytes forwarded
+  unchanged); other bodies go to the default route instead of 400
+- [ ] Path-to-capability map; 400 naming the endpoints a model does serve
+- [ ] Merged `GET /v1/models` with `llamactl: {engine, kind, caps}`; router `GET /models`
+  unchanged
+- [ ] Managed upstream start on first lease, health wait, idle stop after
+  `gateway.sleep_idle`; per-upstream queue for single-request engines
+- [ ] Upstream auth header from `secrets.json`; never echoed
+- [ ] `RequestRecord.engine`, per-engine usage sniffers, `stats --by engine`
+- [ ] Active stack restriction applies to every engine
+- [ ] Focused checks: routing by name, multipart model read, capability refusal, merged
+  models, auth header replacement, idle stop with a fake clock
+
+## Phase 34 - Model hub (SPEC 22.6)
+
+- [ ] `hub.py` with `HubModel`; `library` callers moved to the hub; `resolve_model` over
+  hub entries
+- [ ] Sources: GGUF, diffusion, whisper, audio.cpp, EXL3 dirs, engine stores, generic
+  `models_dir`
+- [ ] Verify kind detection against real sample files (diffusion GGUF, audio.cpp GGUF,
+  EXL3 dir) and update SPEC 22.6
+- [ ] Duplicates by `realpath`, then size + SHA-256 of the first 4 MiB ("same file content")
+- [ ] Engine choice per model (`serve --engine`, Models view picker); other engines'
+  presets kept
+- [ ] Fit with its source (planner, measured residency, engine rule, size) and one-line reason
+- [ ] Deletion per store (files, Ollama `DELETE /api/delete`, others print the command)
+- [ ] `ls --kind --engine`, `--json` fields; Models view grouped by kind with badges
+- [ ] Focused checks: duplicate detection, engine choice persistence, fit source selection
+
+## Phase 35 - Shared memory budget (SPEC 22.5)
+
+- [ ] `budget.resident()` across engines with `measured|reported|estimated` sources
+- [ ] Admission need from plan, measured residency or estimate; LRU eviction of idle models
+  outside the active stack per `gateway.evict` (`owned` default, `any`, `never`)
+- [ ] 503 sentence naming what holds the memory and the setting that would free it
+- [ ] Residency and source in `ps` and the Serving view
+- [ ] Focused checks: eviction order and policy, no eviction of stack members, 503 text
+- [ ] Owner: Ollama model loaded, then a llama.cpp load that needs its memory; confirm the
+  eviction or the explanation matches `gateway.evict`
+
+## Phase 36 - Ollama (SPEC 22.8)
+
+- [ ] Verify `/api/tags`, `/api/show`, `/api/ps` fields and `keep_alive` load/unload against
+  the installed version; record payloads as fixtures
+- [ ] `engines/ollama.py`: detect, models, load/unload, residency, usage sniffer
+- [ ] AutoTrust decision models: check against `/v1/systemone` semantics; `decision` kind
+  only if they match
+- [ ] Owner: list, serve and unload an Ollama model through the gateway; `stats` shows it
+
+## Phase 37 - ik_llama.cpp (SPEC 22.8)
+
+- [ ] Verify the `--version` identifying string and router-mode support
+- [ ] Dialect overlay in `schema.py` (`engines={"ik"}`) so llama.cpp presets never emit ik flags
+- [ ] Router mode or one managed upstream per model, depending on the check
+- [ ] Planner and tuner reuse for ik models; calibration kept separate per engine
+- [ ] Owner: tune a MoE model on ik_llama.cpp and compare with llama.cpp
+
+## Phase 38 - Images (SPEC 22.7, 22.8)
+
+- [ ] `Intent.kind`; `image` intent
+- [ ] `engines/sdcpp.py`: one process per image preset, component flags, `offload_to_cpu`
+  default when VRAM is short, `extra_args`
+- [ ] Hub bundles: image entry with component paths, editable in the Models view
+- [ ] Media measurement: load time, peak VRAM/RAM, one 512x512 request, stored as residency
+- [ ] Owner: generate an image through `/v1/images/generations` on the gateway from Open WebUI
+
+## Phase 39 - Audio (SPEC 22.7, 22.8)
+
+- [ ] `speech` and `transcribe` intents
+- [ ] `engines/whisper.py`: argv with `--inference-path /v1/audio/transcriptions`,
+  `--convert` when ffmpeg is present, per-upstream queue
+- [ ] `engines/audiocpp.py`: render the server JSON config from audio presets
+- [ ] Media measurement for a 10 s utterance and a 30 s clip
+- [ ] Owner: transcribe a WebM recording and synthesise speech through the gateway
+
+## Phase 40 - Strata (SPEC 22.8)
+
+- [ ] Verify `strata launch` foreground/background behaviour, `--status`/`--stop` output,
+  pack locations and the RAM table
+- [ ] `engines/strata.py`: launch with `--access local` and a llamactl port, settings
+  (context, parallel, vision, family/pack), caps chat/responses/messages
+- [ ] RAM-rule fit in the hub with the RAM needed for packs that do not fit
+- [ ] Owner (needs 32 GB+ RAM for Flash-Next; Qwen3.6-35B-A3B on the reference machine):
+  serve through the gateway
+
+## Phase 41 - LM Studio / llmster (SPEC 22.8)
+
+- [ ] Verify `lms ls`/`lms ps` machine-readable output and load/unload behaviour
+- [ ] `engines/lmstudio.py`: detect daemon, models, load/unload, residency, token from secrets
+- [ ] Owner: serve an LM Studio model through the gateway
+
+## Phase 42 - TabbyAPI / ExLlamaV3 (SPEC 22.8)
+
+- [ ] Verify launch command, `config.yml` keys and admin load/unload paths
+- [ ] `engines/tabby.py`: render config, launch from the user's checkout, admin key,
+  EXL3 directory models
+- [ ] Owner: serve an EXL3 model on the 4060 Ti through the gateway
+
+## Phase 43 - KoboldCpp (SPEC 22.8)
+
+- [ ] Verify flag names for text, image, whisper and TTS models against `--help`
+- [ ] `engines/koboldcpp.py`: one process per preset, caps from the attached models
+- [ ] Owner: one KoboldCpp preset serving text and images through the gateway
+
+## Phase 44 - Generic adapter and Lemonade (SPEC 22.8)
+
+- [ ] `engines/generic.py`: argv templates with `{model}`/`{port}`/`{host}` validated,
+  health path, caps, `models_dir`, `env`; no shell strings
+- [ ] `engines/lemonade.py` (attached): verify HTTP list/status endpoints, then models and
+  routing
+- [ ] Focused checks: template validation and argv rendering
+
+## Phase 45 - connect (SPEC 22.10)
+
+- [ ] `llamactl connect opencode|claude-code|codex|open-webui` printing the config
+- [ ] `--write` with diff, backup and confirmation; `--check` prompt + tool-call probe
+- [ ] Refusal naming models that serve `messages`/`responses` when the chosen one does not
+- [ ] Owner: connect OpenCode and Claude Code to the gateway and run one task each
+
+## Phase 46 - bakeoff (SPEC 22.10)
+
+- [ ] `llamactl bakeoff MODEL [--engines]`: Quick workloads per engine, fresh process,
+  greedy; decode, prefill, TTFT, peak VRAM table
+- [ ] Results stored as residency/calibration evidence, never as presets
+- [ ] Models view leaderboard
+- [ ] Owner: bake off one GGUF on llama.cpp vs ik_llama.cpp and judge the report
+
+## Phase 47 - Game mode, household stacks, box card (SPEC 22.10)
+
+- [ ] `llamactl pause` / `resume` and `p` on Home: unload owned models, stop managed
+  upstreams, restore the same set
+- [ ] Stack roles `voice` and `creative` with media residency in the reservation
+- [ ] Home "what this box can run" card from hub fit verdicts and detected engines
+- [ ] Capability badges in `ls` and Home
+- [ ] Owner: pause before a game and resume after; run a voice stack end to end

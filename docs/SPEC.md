@@ -35,9 +35,13 @@ Decisions taken with the owner:
 | Surfaces | TUI and a headless CLI over the same core |
 | Onboarding | Guided first run |
 | Chat | **Removed.** llamactl is a server-only tool. No chat screen, no `llama-cli` mode |
+| Engines (2026-11-16) | llama.cpp stays the planned engine; other homelab engines, images and audio join behind the same gateway (section 22) |
+| Credentials (2026-11-16) | llamactl may store API keys for other engines (owner-only file) |
+| Model hub (2026-11-16) | llamactl lists every model on the machine, whatever engine or store holds it |
 
 Non-goals: chat UI, web UI, building or updating llama.cpp, a hard-coded "best models" list,
-remote/multi-host management.
+remote/multi-host management, installing or downloading inference engines, engines that only
+pay off on data-centre hardware.
 
 ## 2. Architecture
 
@@ -725,6 +729,9 @@ Each phase lands as Conventional Commits on the `redesign-v2` branch. No pushing
 Every phase from 12 on ships the UI that explains its result (section 12.1): a core change
 without its guidance is not done.
 
+Later phases are defined in the sections that introduce them; engines, the model hub, images
+and audio are phases 32-47 (section 22.11).
+
 ## 12. MoE models on limited hardware
 
 Mixture-of-experts models read only a few experts per token, so their expert weights can live
@@ -1239,3 +1246,344 @@ stack's models (with a `;` marker), so the API serves nothing else until
 `llamactl stack --off` lifts the restriction and re-renders everything. The
 supervisor's config-mtime refresh honours the same filter. A pre-presets `stack` entry
 migrates into `stacks` as "default" without becoming active.
+
+## 22. Engines, model hub, images and audio
+
+Status: approved direction (2026-11-16), phases 32-47. Research and sources:
+[ENGINES-RESEARCH.md](ENGINES-RESEARCH.md). Statements marked **(verify)** come from upstream
+docs and must be checked against the real tool before the phase that relies on them lands; a
+mismatch is fixed in this section first.
+
+### 22.1 Scope and principles
+
+- **Target hardware:** 8-32 GB VRAM and 16-64 GB system RAM, one or two consumer GPUs, one
+  owner plus a few household clients. An engine is in scope only if it helps that range;
+  vLLM, SGLang, TensorRT-LLM, NIM and engines whose minimum exceeds the range are excluded.
+- **Two tiers.** *Managed* engines are processes llamactl starts, stops, places on a port and
+  measures. *Attached* engines are daemons the user runs; llamactl discovers them, lists and
+  loads their models through their API and routes to them, but never starts or stops them.
+- **One endpoint.** Every engine is reached through the existing supervisor (7.1). Managed
+  engines listen on loopback only; LAN exposure, the API key and request metrics stay the
+  gateway's job.
+- **No installs.** llamactl finds engines the user installed (configured path, then `PATH`,
+  then the engine's default URL) and says what is missing. It never downloads engines or runs
+  install scripts. `llamactl update` keeps covering llama.cpp only.
+- **Planner stays llama.cpp-family.** GGUF planning, placement, calibration and preset INI
+  apply to llama.cpp and dialects of it (ik_llama.cpp). Other engines get engine defaults,
+  editable settings and measured tuning where their API allows it.
+- **No new runtime dependencies.** Engines are driven with `subprocess` and `httpx`;
+  multipart parsing uses the standard library.
+- **Tests never start an engine.** Every engine takes injected `run`/`http` callables; tests use
+  recorded API payloads under `tests/fixtures/engines/`.
+- **No curated model lists.** Everything shown comes from the user's own hub and installed
+  engines (section 1 non-goal).
+
+### 22.2 Engine interface (`engines/`)
+
+```
+llamactl/engines/
+  __init__.py     registry: ENGINES, detect_all(cfg), engine_for(name)
+  base.py         Engine protocol, dataclasses below
+  llamacpp.py     the existing router gateway as an engine (no behaviour change)
+  ik_llamacpp.py  ollama.py  lmstudio.py  lemonade.py  strata.py  tabby.py
+  koboldcpp.py    sdcpp.py   whisper.py   audiocpp.py  generic.py
+```
+
+```python
+CAPS = {"chat", "completions", "responses", "messages", "embed", "systemone",
+        "images", "image_edits", "speech", "transcribe"}
+
+@dataclass(frozen=True)
+class EngineInfo:
+    name: str; version: str; location: str     # binary path or daemon URL
+    tier: str                                   # "managed" | "attached"
+    caps: frozenset[str]; problems: tuple[str, ...]  # e.g. "router mode missing"
+
+@dataclass(frozen=True)
+class EngineModel:
+    engine: str; ref: str                      # engine-native id or absolute path
+    kind: str                                  # text | embed | decision | image | speech | transcribe
+    size: int; files: tuple[Path, ...]         # empty for attached stores
+    caps: frozenset[str]
+
+@dataclass(frozen=True)
+class Residency:
+    engine: str; served: str; vram: int; ram: int
+    source: str                                # "measured" | "reported" | "estimated"
+    idle_s: float; owned: bool                 # owned = loaded by llamactl
+
+class Engine(Protocol):
+    name: str; tier: str
+    def detect(self, cfg: Config) -> EngineInfo | None: ...
+    def models(self, cfg: Config) -> list[EngineModel]: ...
+    def settings(self) -> list[Setting]: ...            # schema.Setting entries, engine-scoped
+    def upstream(self, cfg: Config, model: EngineModel, preset: Preset) -> Upstream: ...
+    def load(self, cfg: Config, served: str) -> None: ...
+    def unload(self, cfg: Config, served: str) -> None: ...
+    def resident(self, cfg: Config) -> list[Residency]: ...
+    def usage(self, content_type: str) -> UsageSniffer: ...
+```
+
+`Upstream(url, auth_header, start, stop)`: for managed engines `start()` launches the process
+on a free loopback port (`sessions.next_free_port`) and waits for its health path; for
+attached engines `start`/`stop` are no-ops and `url` is the daemon's base URL.
+
+`detect_all` runs at most once per `Services` and caches for the gauge interval; it is never
+called on the UI thread. An engine that is configured but absent shows in `llamactl engines`
+with its problem, and its models stay listed in the hub as "engine not running".
+
+### 22.3 Config and credentials
+
+Additive keys in config v3 (unknown keys are already ignored, so no version bump):
+
+```json
+"engines": {
+  "ollama":   { "enabled": true, "url": "http://127.0.0.1:11434" },
+  "strata":   { "enabled": true, "bin": "", "models_dir": "" },
+  "sdcpp":    { "enabled": true, "bin_dir": "" },
+  "generic":  [ { "name": "hipfire", "command": ["hipfire", "serve", "{model}", "--port", "{port}"],
+                  "health": "/v1/models", "caps": ["chat"], "models_dir": "~/.hipfire/models" } ]
+},
+"gateway": { "evict": "owned" }
+```
+
+- Missing `engines` means llama.cpp only, as today. An engine block with `enabled: false`
+  is never probed.
+- Hub entries for non-GGUF or attached models are stored under `models` with a key of
+  `"<engine>:<ref>"` (paths stay absolute paths, so the two never collide). They carry `alias`,
+  `active` and `presets` like GGUF entries; `Preset.intent` may be a media intent (22.7) and
+  `Preset.profile` holds engine-scoped settings validated by `Engine.settings()`.
+- **Credentials** live in `secrets.json` in the state directory, written with the gateway's
+  private-write helper (0600, atomic). Shape: `{"<engine>": {"api_key": "..."}}`. Keys are
+  never written to `config.json`, logs, `requests.jsonl`, `--json` output or reports; `config`
+  and `engines` show `key: set|unset`. `llamactl engines key NAME` reads the key with
+  `getpass` (or stdin when not a TTY); `--clear` removes it. The supervisor replaces the
+  client's `Authorization` header with the engine's key when forwarding and never echoes it.
+
+### 22.4 Supervisor routing
+
+The supervisor (7.1) gains a route table rebuilt on the existing config-mtime refresh:
+
+- **Served names.** llama.cpp models keep their names (`alias`, `alias@preset`). Every other
+  engine's models are `<engine>/<alias>` (e.g. `ollama/gpt-oss-20b`, `sd/flux-klein`). Router
+  section names never contain `/`, so a `/` routes away from the private router.
+- **Request model.** `application/json` bodies are parsed as today. `multipart/form-data`
+  bodies (`/v1/audio/transcriptions`, `/v1/images/edits`) are parsed with `email.parser`
+  only to read the `model` field; the original bytes are forwarded unchanged. Any other body
+  type is forwarded to the default route without a model. Today a non-JSON POST is rejected
+  with 400; that changes.
+- **Capability check.** The path maps to a capability (`/v1/chat/completions` chat,
+  `/v1/responses` responses, `/v1/messages` messages, `/v1/embeddings` embed,
+  `/v1/systemone` systemone, `/v1/images/generations` images, `/v1/images/edits`
+  image_edits, `/v1/audio/speech` speech, `/v1/audio/transcriptions` transcribe). A model
+  whose engine lacks it gets 400 naming the endpoints it does serve.
+- **`GET /v1/models`** merges every enabled engine's served names (with an extra
+  `llamactl: {engine, kind, caps}` object per entry). The router-native `GET /models` used by
+  llamactl's own client is unchanged.
+- **Admission.** `lease(model)` resolves the route; for a managed engine it starts the
+  upstream on first use, for an attached one it calls `load` when the model is not resident.
+  Both go through the memory budget (22.5). Streaming stays outside the admission lock.
+- **Idle stop.** Managed non-router upstreams stop after `gateway.sleep_idle` seconds without
+  a request (0 keeps them running), mirroring the router's idle sleep.
+- **Metrics.** `RequestRecord` gains `engine`. Each engine supplies its usage sniffer (OpenAI
+  `usage`, llama.cpp `timings`, Ollama `eval_count`/`prompt_eval_count`); image and audio
+  requests record duration and status with zero tokens. `stats --by engine` is added.
+- **Active stack** restriction (21) applies to every engine: only the stack's served names route.
+
+### 22.5 Shared memory budget
+
+On an 8-16 GB card two engines loading at once is the usual failure, so admission accounts for
+everything resident on the machine, not only the router's models.
+
+- `budget.resident(cfg)` collects `Residency` from every detected engine: llama.cpp from the
+  router plus the measured deltas already in `tuning.json`; Ollama from `/api/ps`
+  (`size_vram`, `size`) **(verify)**; LM Studio from `lms ps` **(verify)**; managed engines
+  from the device-free delta measured when they became healthy; otherwise an estimate of
+  file size x 1.2, marked `estimated`.
+- Before a load, the need is the preset's planned footprint (llama.cpp), the last measured
+  residency for that model, or the estimate. If `vram_free - headroom` cannot hold it, the
+  supervisor evicts idle models (`idle_s` above 30 s, not in the active stack) in
+  least-recently-used order until it fits.
+- `gateway.evict`: `"owned"` (default) evicts only models llamactl loaded, `"any"` may also
+  unload models an attached engine loaded on its own, `"never"` evicts nothing. When the load
+  still cannot fit, the request gets 503 with a sentence naming what holds the memory
+  ("ollama/qwen3-14b holds 9.1 GB; set gateway.evict=any or unload it").
+- Every residency is shown with its source in `ps` and Serving, so estimates are never shown
+  as measurements.
+
+### 22.6 Model hub (`hub.py`)
+
+`hub.py` replaces direct uses of `library.discover_models`; `library.resolve_model` resolves
+against hub entries. One catalog over:
+
+| Source | Found by | Kind detection | Served by |
+|---|---|---|---|
+| `model_dirs` `.gguf` | today's scan | `gguf.py` (decision, pooling, architecture) | llama.cpp, ik_llama.cpp, KoboldCpp |
+| `model_dirs` diffusion files (`.gguf`, `.safetensors`) | same scan | GGUF architecture / tensor names **(verify against sample files)**; safetensors only when listed by an image engine | sd-server, KoboldCpp |
+| `model_dirs` whisper `ggml-*.bin` | same scan | file name + header magic | whisper-server |
+| audio.cpp GGUF | same scan | GGUF metadata **(verify)** | audio.cpp |
+| EXL3 directories | directory with `config.json` and EXL3 quantization config **(verify)** | text | TabbyAPI |
+| Ollama store | `GET /api/tags` | `/api/show` capabilities **(verify)** | Ollama |
+| LM Studio | `lms ls` **(verify)**; its folder holds plain GGUF | as GGUF | LM Studio, or llama.cpp directly |
+| Strata packs | `strata` models folder / `--model-path` **(verify)** | text | Strata |
+| Generic engines | their `models_dir` listing | from config `caps` | that engine |
+
+```python
+@dataclass(frozen=True)
+class HubModel:
+    key: str                    # absolute path or "<engine>:<ref>"
+    alias: str; kind: str; size: int; format: str
+    engines: tuple[str, ...]    # engines that can serve it, preferred first
+    engine: str                 # chosen engine (config; default = first available)
+    fit: str; reason: str       # "fits" | "spills" | "too_big" | "unknown", with one sentence
+    present: bool               # files exist / engine reports it
+```
+
+- **Duplicates.** The same file reached through two folders (symlinks, LM Studio's folder
+  also in `model_dirs`) is one entry by `realpath`. Different paths with equal size and equal
+  SHA-256 of the first 4 MiB are treated as one model with both paths listed (a heuristic;
+  `ls` says "same file content" rather than "same model"). Ollama blobs are not matched to
+  GGUF files in this phase.
+- **Engine choice.** A model servable by several engines gets an `engine` field in its entry;
+  `llamactl serve MODEL --engine E` and the Models view choose it. Changing engine never
+  deletes presets of the other engine.
+- **Fit.** llama.cpp-family uses the planner verdict. Other engines use measured residency,
+  then engine rules (Strata: RAM must hold the pack's experts plus 10 GB, per the project's
+  table **(verify)**), then size against VRAM+RAM, and say which rule was used.
+- **Deletion** (17) extends per store: files through the existing confirmation; Ollama through
+  `DELETE /api/delete` after the same confirmation; other attached stores print the engine's
+  own command instead of deleting.
+- **Kinds in the UI.** `ls --kind K --engine E`; the Models view groups by kind with engine and
+  capability badges; `--json` includes `engines`, `engine`, `kind`, `caps` and `fit`.
+
+### 22.7 Media intents
+
+Media models are not planned by `planner.py`. Their intents are declarative like the others
+but carry engine settings instead of context targets:
+
+| key | for | engines | defaults |
+|---|---|---|---|
+| `image` | image generation and edits | sd-server, KoboldCpp | engine defaults; `offload_to_cpu` on when the model does not fit VRAM |
+| `speech` | text to speech | audio.cpp, KoboldCpp | lazy load, one model per process |
+| `transcribe` | speech to text | whisper-server, audio.cpp, KoboldCpp | `convert` on when ffmpeg is on `PATH`; CPU when the device is busy with a text model |
+
+`Intent` gains `kind: str` ("text" default); `applies` selects by `HubModel.kind`. Tuning for
+media intents measures load time, peak VRAM/RAM and one fixed request (a 512x512 image, a
+10 s utterance, a 30 s clip) and records them as residency evidence; there are no speed goals
+in this phase.
+
+### 22.8 Engines
+
+Each engine lists its control surface, what llamactl does with it, and what must be verified.
+
+- **llama.cpp** (managed, router). Wrapped as an `Engine` with no behaviour change; all of
+  sections 4-21 continue to apply.
+- **ik_llama.cpp** (managed). Own `bin_dir`. Detected by `llama-server --version` output
+  **(verify the identifying string)**. Shares GGUF planning; a dialect overlay in `schema.py`
+  adds its flags (`-rtr`, `-amb`, `-ooae`, `-cuda offload-batch-size`) with `engines={"ik"}`
+  so llama.cpp presets never emit them. Router mode support **(verify)**: if absent, each ik
+  model runs as its own managed upstream behind the supervisor.
+- **Ollama** (attached, `:11434`). Models from `/api/tags`; load by a request with
+  `keep_alive`, unload with `keep_alive: 0`; residency from `/api/ps`; routes the OpenAI
+  `/v1` paths. AutoTrust decision models are listed with kind `decision` only after their
+  API is checked against `/v1/systemone` semantics **(verify)**; until then they are `text`.
+- **LM Studio / llmster** (attached, `:1234`). `lms ls`, `lms ps`, `lms load`, `lms unload`
+  (machine-readable output **(verify)**); stored API token when the server requires one. MLX
+  models are listed on macOS only.
+- **Lemonade** (attached, `:13305`, base path `/api/v1`). `lemonade list` / `status`
+  **(verify the HTTP equivalents)**; routes chat, images, speech and transcription as it
+  reports them.
+- **Strata** (managed). `strata launch --family F --model Q --yes --no-tui --port P
+  --context C --parallel N --access local`, `--status`, `--stop` **(verify whether `launch`
+  stays in the foreground)**. llamactl always passes `--access local` and its own port (never
+  8080). Settings: context (32K-256K), parallel, vision on/off, family/pack. Caps: chat,
+  responses, messages. Fit uses the RAM rule in 22.6; packs outside the hub's RAM range show
+  "too_big" with the RAM needed.
+- **TabbyAPI / ExLlamaV3** (managed). Started from the user's TabbyAPI checkout with a
+  `config.yml` llamactl renders into the state directory **(verify launch command and config
+  keys)**; model load/unload through its admin endpoints **(verify paths)**; admin key in
+  `secrets.json`. Caps: chat, completions, embed when an embedding model is configured.
+- **KoboldCpp** (managed, `:5001` default, llamactl picks the port). One process per preset;
+  settings map to its flags, including image, whisper and TTS model paths **(verify flag
+  names against `--help`)**. Caps follow the models attached to the preset.
+- **stable-diffusion.cpp `sd-server`** (managed). One process per image preset:
+  `-m` or `--diffusion-model` + `--vae` + `--llm` components, `--offload-to-cpu`,
+  `--cfg-scale`, plus `extra_args`. Multi-file models are hub *bundles*: the image entry lists
+  its component paths and the Models view edits them. Caps: images, image_edits.
+- **whisper.cpp `whisper-server`** (managed). `-m MODEL --host 127.0.0.1 --port P
+  --inference-path /v1/audio/transcriptions [--convert]`. It serves one request at a time;
+  the supervisor queues per upstream rather than starting a second process.
+- **audio.cpp `audiocpp_server`** (managed). llamactl renders its JSON config (`host`, `port`,
+  `backend`, `lazy_load: true`, `max_loaded_models`, `models[]` with `id`, `family`, `path`,
+  `task`, `mode`) from the hub's audio presets, like `gateway.ini`. Caps: speech, transcribe.
+- **Generic adapter** (managed). A config block with `command` (template with `{model}`,
+  `{port}`, `{host}`), `health` path, `caps`, `models_dir` and optional `env`. Covers hipfire,
+  TensorFold, Basalt and future single-GPU engines without code. llamactl validates the
+  template (both `{model}` and `{port}` present) and refuses shell strings: `command` is an
+  argv list.
+
+### 22.9 CLI and TUI
+
+| Command | Does |
+|---|---|
+| `llamactl engines [--json]` | detected engines, version, location, tier, caps, key set/unset, problems |
+| `llamactl engines enable\|disable NAME` | toggle an engine block |
+| `llamactl engines key NAME [--clear]` | store or remove an engine API key (22.3) |
+| `llamactl ls [--kind K] [--engine E]` | the hub (22.6) |
+| `llamactl serve MODEL [--engine E] [--for INTENT]` | as today, through the chosen engine |
+| `llamactl ps` | adds engine and residency source per model |
+| `llamactl stats --by engine` | per-engine usage |
+
+TUI: Home gains an Engines card (one line per engine: running / not running / missing, with
+the problem); the Models view groups the hub by kind with engine badges and an engine picker;
+Settings gains an Engines page (enable, location, key set/clear). Every engine problem comes
+with the sentence that fixes it (section 12.1 principle).
+
+### 22.10 Homelab extras
+
+- **`llamactl connect TOOL [--write] [--check]`** for `opencode`, `claude-code`, `codex` and
+  `open-webui`: print the client config for the gateway (URL, key placeholder or key on
+  `--write`, model, context), write it only on `--write` after showing a diff and backing up
+  the old file, and `--check` sends one prompt and one tool call the way that client would.
+  Needs the chosen model's engine to serve `messages` (Claude Code) or `responses` (Codex);
+  otherwise `connect` says which models can.
+- **`llamactl bakeoff MODEL [--engines A,B]`**: run the tuner's Quick workloads on every
+  engine that can serve the model, one engine at a time on a fresh process, greedy, and print
+  decode, prefill, time to first token and peak VRAM side by side. Results are stored as
+  residency and calibration evidence and shown on the Models view as a small leaderboard.
+  Nothing is saved as a preset.
+- **Game mode** (`llamactl pause` / `resume`, `p` on Home): record what is resident, unload
+  every owned model across engines, stop managed upstreams, and on resume reload the same
+  set. Attached engines' own models are left alone unless `gateway.evict=any`.
+- **Household stacks**: `stack` (21) gains roles beyond LLM + System One: `voice`
+  (transcribe + LLM + speech) and `creative` (LLM + image). Members are sized with the same
+  reservation logic; media members use their measured or estimated residency.
+- **What this box can run**: a Home card derived from the hub's fit verdicts and the
+  detected engines (never a curated list): the largest text model that fits on the GPU, the
+  largest that fits with spill, and which media kinds can stay resident next to it.
+
+### 22.11 Phases
+
+32. **Engine core** - `engines/` package, llama.cpp as an engine, config `engines`,
+    `secrets.json`, `llamactl engines`.
+33. **Supervisor routing** - route table, multipart model read, capability check, merged
+    `/v1/models`, managed upstream start/idle stop, per-engine metrics.
+34. **Model hub** - `hub.py`, duplicates, engine choice, fit sources, `ls` filters, Models view.
+35. **Shared memory budget** - residency collection, eviction policy, 503 explanations.
+36. **Ollama** (attached).
+37. **ik_llama.cpp** (managed, llama.cpp dialect).
+38. **Images** - sd-server, `image` intent, bundles.
+39. **Audio** - whisper-server and audio.cpp, `speech` and `transcribe` intents.
+40. **Strata** (managed).
+41. **LM Studio / llmster** (attached).
+42. **TabbyAPI / ExLlamaV3** (managed).
+43. **KoboldCpp** (managed).
+44. **Generic adapter and Lemonade**.
+45. **`connect`**.
+46. **`bakeoff`** and the leaderboard.
+47. **Game mode, household stacks, "what this box can run"**.
+
+Each engine phase starts by resolving its **(verify)** items against the real tool and
+updating 22.8, and ends with an owner check on the reference machine (RTX 4060 Ti 16 GB,
+24 GB RAM). Engines that cannot run there (Basalt, hipfire, Strata Flash-Next) are checked
+against recorded payloads and flagged for an owner with suitable hardware.
