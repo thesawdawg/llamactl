@@ -9,6 +9,7 @@ from textual.widgets import Button, Checkbox, Input, Label, OptionList, Static
 
 from fakes import FakeGateway, FakeRunner, ok, plain, sparse_copy, wait_for
 from llamactl.config import Config
+from llamactl.intents import INTENTS
 from llamactl.screens.onboarding import OnboardingScreen
 from llamactl.screens.tune import TuneScreen
 from test_ui_shell import SIZE, current, make_app
@@ -77,11 +78,11 @@ async def test_fresh_config_walks_all_five_steps_and_ends_onboarded(
         assert progress(app) == "Step 4 of 5: Purpose"
         intents = scr.query_one("#ob_intents", OptionList)
         models = scr.query_one("#ob_models", OptionList)
-        assert intents.option_count == 5
+        assert intents.option_count == len(INTENTS) - 1        # "embed" is filtered out
         assert await wait_for(pilot, lambda: models.option_count == 2)
         assert "GPU" in str(models.get_option_at_index(1).prompt)
         intents.highlighted = [str(intents.get_option_at_index(i).id)
-                               for i in range(5)].index("agent")
+                               for i in range(intents.option_count)].index("agent")
         await pilot.pause(0.1)
         models.highlighted = 1
         await pilot.pause(0.1)

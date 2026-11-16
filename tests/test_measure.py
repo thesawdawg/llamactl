@@ -17,7 +17,9 @@ def test_round_trip_through_json() -> None:
     assert list(FULL.to_dict()) == ["ok", "error", "load_s", "vram_used", "ram_used",
                                     "prompt_tps", "gen_tps", "at", "build", "effective_tps",
                                     "request_s", "prompt_tokens", "generated_tokens",
-                                    "cached_tokens", "workloads"]
+                                    "cached_tokens", "workloads", "benchmark_level",
+                                    "active_requests", "kv_bytes", "benchmark_kind",
+                                    "compute_bytes"]
 
 
 def test_unknown_keys_and_missing_keys() -> None:
