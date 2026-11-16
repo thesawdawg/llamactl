@@ -25,7 +25,7 @@ from textual.containers import Horizontal
 from textual.content import Content
 from textual.message import Message
 from textual.widget import Widget
-from textual.widgets import ContentSwitcher, Footer, Header, Label, ListItem, ListView
+from textual.widgets import ContentSwitcher, Footer, Label
 from textual.worker import Worker, get_current_worker
 
 from . import (actions, hardware, library, metrics as metrics_mod, network, onboarding,
@@ -52,7 +52,9 @@ from .views.serving import ServingView
 from .views.settings import SettingsView
 from .views.usage import UsageView
 from .widgets import layout
+from .theme import SIGNAL
 from .widgets.gauges import ResourceGauges
+from .widgets.navbar import NavBar
 
 VIEWS = (("home", "Home"), ("models", "Models"), ("serving", "Serving"),
          ("usage", "Usage"), ("discover", "Discover"), ("settings", "Settings"))
@@ -92,7 +94,7 @@ class ServingChanged(Message):
 
 
 class LlamaCtl(App):
-    """Main application: sidebar navigation, gauges, status bar, five views.
+    """Main application: top navigation bar, status bar, six views.
 
     Every argument is optional; leaving one out selects the real implementation, and tests
     pass fakes.
@@ -116,15 +118,49 @@ class LlamaCtl(App):
     VERTICAL_BREAKPOINTS = layout.VERTICAL_BREAKPOINTS
     CSS = """
     * { scrollbar-size-vertical: 1; }
+    ModalScreen Label, ModalScreen Static {
+        width: 100%; height: auto; text-wrap: wrap; text-overflow: fold;
+    }
+
+    /* A4 shell: top tab bar, flat chip buttons, status + footer as one bottom bar */
+    #topnav { height: 3; background: $surface; padding: 1 1 0 1; }
+    #wm { text-style: bold; width: auto; padding: 0 2 0 0; }
+    .tab { height: 1; padding: 0 1; width: auto; color: $muted; }
+    .tab.sel { color: $primary; text-style: bold underline; }
+    .tab:hover { color: $text; }
+    #nav_spacer { width: 1fr; }
+    #gw_pill { height: 1; padding: 0 1; margin-right: 2; width: auto;
+        color: $muted; background: $boost; }
+    #gw_pill.on { background: $live-bg; color: $live-fg; text-style: bold; }
+    #topnav ResourceGauges { width: auto; }
+    #topnav ResourceGauges Label { padding: 0 2 0 0; }
+    #topnav ResourceGauges ProgressBar { width: 6; }
+    .-narrow #wm, .-narrow #gauges { display: none; }
+    .-narrow #topnav { padding: 1 1 0 0; }
+
     #shell { height: 1fr; }
-    #nav { width: 14; background: $surface; border-right: solid $panel; padding: 0 1; }
-    .-narrow #nav { width: 12; }
     #main { width: 1fr; height: 1fr; }
     #main > * { height: 1fr; }
-    #gauges { height: 1; }
-    #statusbar { height: 1; padding: 0 1; background: $panel; }
+    #statusbar { height: 1; padding: 0 1; background: $surface; }
     #status { width: 1fr; height: 1; }
     #gwstate { width: auto; height: 1; color: $text-muted; }
+
+    Footer { background: $surface; }
+    Footer FooterKey { background: $boost; color: $muted; }
+    Footer FooterLabel { background: $boost; color: $muted; }
+
+    /* selection stays a quiet raised row; green is reserved for live state */
+    OptionList .option-list--option-highlighted { background: $boost;
+        color: $text; }
+    DataTable > .datatable--cursor { background: $boost; color: $text; }
+
+    /* flat chip buttons everywhere; -primary stays the filled accent chip */
+    Button { border: none; height: 1; min-width: 0; padding: 0 1;
+        background: $boost; color: $muted; text-style: none; }
+    Button:hover { background: $line; color: $text; }
+    Button:focus, Button.-active { text-style: bold; color: $text; }
+    Button.-primary { background: $primary; color: $on-live; }
+    Button.-primary:hover { color: $live-fg; }
     """
     BINDINGS = [
         Binding("1", "view('home')", "Home", show=False),
@@ -146,11 +182,16 @@ class LlamaCtl(App):
                  which: Callable[[str], str | None] = shutil.which,
                  support: SupportChecker | None = None) -> None:
         super().__init__()
+        self.register_theme(SIGNAL)
+        self.theme = SIGNAL.name
         self.cfg = cfg or Config.load()
         self.calibration = calibration or Calibration.load()
         self.probe = probe or usage_mod.UsageProbe()
         self.store = store or SessionStore()
         self.support = support or SupportChecker(self.cfg.bin_dir)
+        self.models: list[Path] = []           # set before Gateway: blocked_map runs inside it
+        self.infos: dict[str, ModelInfo] = {}
+        self.build = ""
         self.gateway = gateway or Gateway(self.cfg, learn=self._learn_log,
                                           blocked=self.blocked_map)
         self.info_cache = info_cache or ModelInfoCache()
@@ -160,11 +201,8 @@ class LlamaCtl(App):
         self.health = health
         self.which = which
         self.host = hardware.Host()
-        self.models: list[Path] = []
-        self.infos: dict[str, ModelInfo] = {}
         self.scanning = False
         self._deleting_models = False
-        self.build = ""
         self.snapshot: ServingSnapshot | None = None
         self.gw_busy = ""                      # "starting" / "stopping" while the app does that
         self.views: dict[str, BaseView] = {}
@@ -177,16 +215,14 @@ class LlamaCtl(App):
         self._last_failure = ""
         self._status: Label
         self._gwstate: Label
+        self._nav: NavBar | None = None   # test harnesses may mount views without the bar
 
     # ------------------------------------------------------------------ shell
 
     def compose(self) -> ComposeResult:
-        """Header, gauges, sidebar with the views, status bar and footer."""
-        yield Header()
-        yield ResourceGauges(id="gauges")
+        """Top navigation bar, the view switcher, status bar and footer."""
+        yield NavBar(VIEWS)
         with Horizontal(id="shell"):
-            yield ListView(*[ListItem(Label(label), id=f"nav-{name}") for name, label in VIEWS],
-                           id="nav")
             with ContentSwitcher(id="main", initial="home"):
                 for name, _ in VIEWS:
                     v = VIEW_CLASSES[name]()
@@ -196,14 +232,15 @@ class LlamaCtl(App):
         with Horizontal(id="statusbar"):
             yield Label("", id="status")
             yield Label("", id="gwstate")
-        yield Footer()
+        yield Footer(compact=True)
 
     def on_mount(self) -> None:
         """Start the pollers and the first scan; autostart the gateway when configured."""
         base = self.screen_stack[0]
         self._status = base.query_one("#status", Label)
         self._gwstate = base.query_one("#gwstate", Label)
-        base.query_one("#nav", ListView).index = 0
+        self._nav = base.query_one(NavBar)
+        self._nav.set_active("home")
         self.poll_host()
         self.set_interval(self.cfg.gauge_interval, self.poll_host)
         self.set_interval(SERVING_POLL, self._serving_tick)
@@ -242,37 +279,24 @@ class LlamaCtl(App):
         return self.base.query_one("#main", ContentSwitcher).current or "home"
 
     def switch_view(self, name: str) -> None:
-        """Activate a view by id and sync the sidebar cursor.
+        """Activate a view by id and underline its tab.
 
         Args:
             name: One of the ids in `VIEWS`.
         """
         self.base.query_one("#main", ContentSwitcher).current = name
-        nav = self.base.query_one("#nav", ListView)
-        idx = [n for n, _ in VIEWS].index(name)
-        if nav.index != idx:
-            nav.index = idx
-        self.sub_title = dict(VIEWS)[name]
+        if self._nav is not None:
+            self._nav.set_active(name)
         self.views[name].on_activate()
 
     def action_view(self, name: str) -> None:
         """Binding target: show a view."""
         self.switch_view(name)
 
-    @on(ListView.Highlighted, "#nav")
-    def _nav(self, event: ListView.Highlighted) -> None:
-        """Sidebar cursor moved: show that view."""
-        name = event.item.id.removeprefix("nav-") if event.item and event.item.id else ""
-        if name in self.views and self.current_view != name:
-            self.base.query_one("#main", ContentSwitcher).current = name
-            self.sub_title = dict(VIEWS)[name]
-            self.views[name].on_activate()
-
-    @on(ListView.Selected, "#nav")
-    def _nav_selected(self, event: ListView.Selected) -> None:
-        """Enter on a sidebar item: show the view and move focus into it."""
-        if event.item and event.item.id:     # Enter on a nav item also moves focus into the view
-            self.switch_view(event.item.id.removeprefix("nav-"))
+    @on(NavBar.Jump)
+    def _nav_jump(self, event: NavBar.Jump) -> None:
+        """A top-bar tab was clicked: show that view."""
+        self.switch_view(event.view)
 
     def action_quit(self) -> None:
         """Quit; a running tune is told to stop after its current trial."""
@@ -786,6 +810,8 @@ class LlamaCtl(App):
         if snap is not None and snap.running_models:
             text += f" - {len(snap.running_models)} loaded"
         self._gwstate.update(Content(text))
+        if self._alive() and self._nav is not None:
+            self._nav.set_gateway(self.gateway_state(), self.cfg.gateway.port)
 
     def _set_busy(self, state: str) -> None:
         """Mark the gateway as starting/stopping (or "" when done) and redraw."""
@@ -1122,18 +1148,27 @@ class LlamaCtl(App):
         self.push_screen(StackScreen(), self._stack_done)
 
     def _stack_done(self, result: tuple | None) -> None:
-        """The stack screen closed: store the estimates or start the tune chain.
+        """The stack screen closed: act on the picked pair or preset.
 
         Args:
-            result: ``("tune", choice)``, ``("saved", choice)`` or None.
+            result: ``("tune", choice)``, ``("saved", choice)``, ``("ran", name)``,
+                ``("off", name)`` or None.
         """
         if not result:
             return
-        what, choice = result
+        what, payload = result
+        if what == "ran":
+            self.presets_changed(save=False)
+            self.config_changed()
+            return self.say(f"Stack preset '{payload}' active: only its models are served.")
+        if what == "off":
+            self.presets_changed(save=False)
+            self.config_changed()
+            return self.say(f"Stack preset '{payload}' off; every preset is served again.")
         if what == "saved":
-            self._stack_saved(choice)
+            self._stack_saved(payload)
             return
-        self._stack_member(choice, 0)
+        self._stack_member(payload, 0)
 
     def _stack_member(self, choice: "stack.StackChoice", index: int) -> None:
         """Tune one member with the other's memory reserved, then continue the chain."""

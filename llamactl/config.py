@@ -428,6 +428,8 @@ class Config:
     onboarded: bool = False
     wsl_windows_ram: int | None = None       # bytes; None = not asked, 0 = skipped
     stack: StackSelection | None = None      # the agent stack, when one was set up
+    stacks: dict[str, StackSelection] = field(default_factory=dict)  # saved stack presets
+    active_stack: str = ""                   # preset the gateway is restricted to ("" = all models)
     guide: GuideSettings = field(default_factory=GuideSettings)
 
     @classmethod
@@ -446,6 +448,7 @@ class Config:
             The config, in v3 shape.
         """
         version = raw.get("version", 0)
+        saved_stacks = raw.get("stacks") if isinstance(raw.get("stacks"), dict) else {}
         cfg = cls(
             bin_dir=raw.get("bin_dir", str(DEFAULT_BIN_DIR)),
             model_dirs=list(raw.get("model_dirs", DEFAULT_MODEL_DIRS)),
@@ -458,8 +461,17 @@ class Config:
             wsl_windows_ram=(int(raw["wsl_windows_ram"])
                              if isinstance(raw.get("wsl_windows_ram"), int) else None),
             stack=StackSelection.from_dict(raw.get("stack")),
+            stacks={n: s for n, d in saved_stacks.items()
+                    if isinstance(n, str) and isinstance(d, dict)
+                    and (s := StackSelection.from_dict(d)) is not None},
+            active_stack=str(raw.get("active_stack", "")),
             guide=GuideSettings.from_dict(raw.get("guide") or {}),
         )
+        if cfg.stack is not None and cfg.stack not in cfg.stacks.values():
+            # A pre-presets stack becomes the "default" preset so it can be run.
+            cfg.stacks.setdefault("default", cfg.stack)
+        if cfg.active_stack not in cfg.stacks:
+            cfg.active_stack = ""
         if isinstance(version, int) and version >= 3:
             for path, data in (raw.get("models") or {}).items():
                 if isinstance(data, dict):
@@ -501,7 +513,18 @@ class Config:
             "onboarded": self.onboarded,
             "wsl_windows_ram": self.wsl_windows_ram,
             "guide": self.guide.to_dict(),
-        } | ({"stack": self.stack.to_dict()} if self.stack else {})
+        } | ({"stack": self.stack.to_dict()} if self.stack else {}) \
+          | ({"stacks": {n: s.to_dict() for n, s in self.stacks.items()}} if self.stacks else {}) \
+          | ({"active_stack": self.active_stack} if self.active_stack else {})
+
+    def stack_models(self) -> "list[Path] | None":
+        """The model files the gateway may serve while a stack preset is active.
+
+        Returns:
+            The active preset's member paths, or None when no stack restricts serving.
+        """
+        sel = self.stacks.get(self.active_stack)
+        return [Path(p) for p, _ in sel.members(self)] if sel is not None else None
 
     @staticmethod
     def _backup_v2() -> None:

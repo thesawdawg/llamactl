@@ -1,6 +1,7 @@
 """Pilot tests: the shell, the Home view and the Serving view (fake gateway, sessions and runner)."""
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,23 @@ def make_app(env: SimpleNamespace, *, running: bool = False, store: FakeStore | 
 def current(app: LlamaCtl) -> str:
     """Id of the visible view."""
     return app.current_view
+
+
+def test_app_constructs_with_real_gateway_while_one_runs(ui_env: SimpleNamespace) -> None:
+    """The app's blocked callback must answer while the real Gateway initializes.
+
+    Regression: `Gateway.__init__` runs `pending_changes()` -> `_saved_presets()` ->
+    `blocked_map`, which reads `self.infos` — it must be set before the gateway is built.
+
+    Args:
+        ui_env: Isolated config/model environment fixture.
+    """
+    from llamactl.gateway import Gateway, GatewayState
+    GatewayState(os.getpid(), "http://127.0.0.1:1", "/tmp/gw.log", 1.0).save()
+    app = LlamaCtl(cfg=ui_env.cfg, health=lambda url: "ready",
+                   support=FakeSupport(), build=lambda: "b1")
+    assert isinstance(app.gateway, Gateway)
+    assert app.gateway.running
 
 
 def add_preset(env: SimpleNamespace, path: Path, source: str = "edited", name: str = "chat",
@@ -179,7 +197,7 @@ async def test_hardware_details_toggle_tabs_and_wrapping(
         home = app.views["home"]
         home.render_hardware()
         assert "How a plan selects" not in plain(home.query_one("#hw_card", Static))
-        home.query_one("#hardware_details").scroll_visible(immediate=True)
+        home.query_one("#hardware_details").scroll_visible(animate=False)
         await pilot.pause()
         await pilot.click("#hardware_details")
         assert await wait_for(pilot, lambda: isinstance(app.screen, HardwareDetails))
