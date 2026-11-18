@@ -209,3 +209,18 @@ def test_speed_failure_skips_lower_probes_that_would_measure_the_same_turn() -> 
                   goals=TuningGoals(benchmark="quick"), max_trials=10)
     assert [p.ctx_size for p in runner.profiles] == [16384] and not result.ok
     assert "Skipped 1 lower context(s) (8192)" in result.message
+
+
+def test_winner_follows_the_intent() -> None:
+    """`speed` takes the fastest at its target; others keep extra context only within ~5%."""
+    def answer(p: Profile) -> Measurement:
+        return ok(vram=2, effective_tps=90 if p.ctx_size <= 8192 else
+                  30 if p.ctx_size <= 65536 else 25)
+
+    info = _info(1e9, 4, 1, 131072)
+    fast = tune(by_key["speed"], info, _host(), Profile(), Scripted(answer),
+                goals=TuningGoals(benchmark="quick"))
+    assert fast.best is not None and fast.best.ctx_per_slot == 8192
+    agent = tune(by_key["agent"], info, _host(), Profile(), Scripted(answer),
+                 goals=TuningGoals(benchmark="quick"))
+    assert agent.best is not None and agent.best.ctx_per_slot == 65536    # the agent target

@@ -887,6 +887,55 @@ def turn_budget(context: int) -> tuple[int, int]:
     return output, max(1, int(context * 0.95) - output - 8)
 
 
+def trial_speed(m: Measurement) -> float:
+    """How fast a passing trial is, higher is better, comparable within one tune.
+
+    Args:
+        m: A loaded trial's measurement.
+
+    Returns:
+        Requests per second for decision models (the inverse of the latency), else
+        effective output TPS, generation TPS without workloads, or prompt TPS for
+        embedding models, which generate nothing.
+    """
+    if m.benchmark_kind == "decision":
+        return 1000 / m.latency_ms if m.latency_ms > 0 else 0.0
+    return m.effective_tps or m.gen_tps or m.prompt_tps
+
+
+def pick_winner(intent: Intent, info: ModelInfo,
+                passing: list[tuple[Candidate, Measurement]]
+                ) -> tuple[Candidate, Measurement] | None:
+    """The winner among trials that met every goal, chosen the way the intent wants.
+
+    Trials are grouped by context capped at the intent's target and only the group with
+    the largest capped context competes. ``speed`` takes that group's fastest trial. The
+    other intents drop trials more than ``SPEED_TOLERANCE`` slower than the group's
+    fastest, then take the largest context, then the fastest: context beyond the target
+    is kept only when it costs at most ~5% speed. Ties go to the earlier trial.
+
+    Args:
+        intent: The (goal-resolved) intent.
+        info: Model metadata, for the target context.
+        passing: Trials that met every goal, in trial order.
+
+    Returns:
+        The winner, or None when nothing passed.
+    """
+    if not passing:
+        return None
+    target = planner.ctx_bounds(intent, info)[1]
+    capped = max(min(c.ctx_per_slot, target) for c, _ in passing)
+    group = [(i, c, m) for i, (c, m) in enumerate(passing) if min(c.ctx_per_slot, target) == capped]
+    if intent.key == SPEED_INTENT:
+        _, c, m = max(group, key=lambda icm: (trial_speed(icm[2]), -icm[0]))
+        return c, m
+    top = max(trial_speed(m) for _, _, m in group)
+    group = [icm for icm in group if trial_speed(icm[2]) >= (1 - SPEED_TOLERANCE) * top]
+    _, c, m = max(group, key=lambda icm: (icm[1].ctx_per_slot, trial_speed(icm[2]), -icm[0]))
+    return c, m
+
+
 def _bisect_next(lo: int, hi: int, *, minimum_interval: int = 1024) -> int | None:
     """Next context probe between a proven pass and a proven failure, or None.
 
@@ -1243,12 +1292,16 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
                           message=f"{status}goals unmet: {last_failure or 'no passing trial'}.{inferred}",
                           cancelled=cancelled, notes=tuple(notes),
                           baseline=baseline_measurement, baseline_profile=base if baseline else None)
-    best, measurement = max(passing, key=lambda cm: (cm[0].ctx_per_slot,
-                                                    -cm[1].latency_ms if info.is_decision
-                                                    else cm[1].effective_tps))
-    why = (f"Largest tested context meeting every enabled speed floor: {best.ctx_per_slot} "
-           f"tokens/request; {measurement.effective_tps:.1f} effective output TPS per turn "
-           f"(cached prefix + new input). {goals.benchmark.capitalize()} workload suite.")
+    winner = pick_winner(intent, info, passing)
+    assert winner is not None
+    best, measurement = winner
+    rule = (f"Fastest tested configuration at the {intent.key} target context"
+            if intent.key == SPEED_INTENT else
+            "Largest tested context meeting every enabled speed floor (beyond the target "
+            "only when it costs at most 5% speed)")
+    why = (f"{rule}: {best.ctx_per_slot} tokens/request; {measurement.effective_tps:.1f} "
+           f"effective output TPS per turn (cached prefix + new input). "
+           f"{goals.benchmark.capitalize()} workload suite.")
     if info.is_decision:
         why = (f"Largest tested decision context meeting the enabled latency/input limits: "
                f"{best.ctx_per_slot} tokens/request; slowest workload median "
