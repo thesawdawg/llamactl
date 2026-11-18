@@ -45,6 +45,9 @@ class Recipe:
         deps: Backend -> capability keys of `deps.CAPS` a source build needs
             (``""`` key applies to every backend); resolved to system packages
             by `deps.dep_plan`.
+        space: Backend -> MiB a source build occupies at peak in ``.partial/``
+            (clone + build tree + staged binaries); ``""`` is the default and
+            `installer.DEFAULT_SOURCE_MB` applies when nothing matches.
     """
 
     name: str
@@ -58,6 +61,7 @@ class Recipe:
     source: str = ""
     cmake: dict[str, tuple[str, ...]] = field(default_factory=dict)
     targets: tuple[str, ...] = ()
+    space: dict[str, int] = field(default_factory=dict)
     smoke: tuple[str, ...] = ()
     deps: dict[str, tuple[str, ...]] = field(
         default_factory=lambda: {"": ("git", "cmake", "cxx")})
@@ -67,6 +71,12 @@ def _gpu_deps() -> dict[str, tuple[str, ...]]:
     """The source-build needs shared by GPU recipes (toolchain + backend toolkits)."""
     return {"": ("git", "cmake", "cxx"),
             "cuda": ("cudatk",), "rocm": ("rocm",), "vulkan": ("vulkan",)}
+
+
+def _gpu_space() -> dict[str, int]:
+    """Peak build-tree MiB for llama.cpp-family sources: GPU kernel objects are
+    an order of magnitude heavier than a CPU-only build."""
+    return {"": 3072, "cuda": 8192, "rocm": 8192, "vulkan": 6144}
 
 
 def _llama_assets() -> dict[tuple[str, str, str], str]:
@@ -110,6 +120,7 @@ RECIPES: dict[str, Recipe] = {
         targets=("llama-server",),
         smoke=("{bin}", "--version"),
         deps=_gpu_deps(),
+        space=_gpu_space(),
     ),
     "ik_llamacpp": Recipe(
         name="ik_llamacpp",
@@ -126,6 +137,7 @@ RECIPES: dict[str, Recipe] = {
         targets=("llama-server",),
         smoke=("{bin}", "--version"),
         deps=_gpu_deps(),
+        space=_gpu_space(),
     ),
 }
 """Installable engines by name (later phases add theirs)."""

@@ -32,6 +32,11 @@ from .update import Run, Stream
 
 GH_API = "https://api.github.com"
 MANIFEST = "install.json"
+# Disk estimates: a release peaks at the archive plus its extracted payload
+# (~3x the download), a source build at the recipe's `space` MiB for the
+# backend (clone + object tree), defaulting below when a recipe says nothing.
+RELEASE_PEAK_FACTOR = 3
+DEFAULT_SOURCE_MB = 4096
 
 Which = Callable[[str], "str | None"]
 DiskFree = Callable[[Path], int]
@@ -170,6 +175,9 @@ class InstallPlan:
         pinned: Explicit ``--version`` — the result is never pruned implicitly.
         download: Total download bytes.
         disk_free: Free bytes in the data directory.
+        disk_need: Estimated peak bytes the install occupies (archive plus
+            extracted payload, or the clone + build tree a source build grows
+            into); `execute` refuses when the filesystem holds less.
         missing: Prerequisites a source build lacks that no package resolves
             (execute refuses when non-empty).
         packages: apt packages the source build needs installed (the plan
@@ -193,6 +201,7 @@ class InstallPlan:
     pinned: bool = False
     download: int = 0
     disk_free: int = 0
+    disk_need: int = 0
     missing: tuple[str, ...] = ()
     packages: tuple[str, ...] = ()
     dep_flags: tuple[str, ...] = ()
@@ -209,8 +218,11 @@ class InstallPlan:
         for a in self.assets:
             out.append(f"  download {a.name} ({human(a.size)})")
         if self.download:
-            out.append(f"  {human(self.download)} to download, "
-                       f"{human(self.disk_free)} free in {config.DATA_DIR}")
+            out.append(f"  {human(self.download)} to download")
+        if self.disk_need:
+            low = " — not enough" if self.disk_free < self.disk_need else ""
+            out.append(f"  ~{human(self.disk_need)} disk needed, "
+                       f"{human(self.disk_free)} free in {config.DATA_DIR}{low}")
         if self.missing:
             out.append(f"  missing tools: {', '.join(self.missing)} — install them first")
             if self.no_pm:
@@ -683,9 +695,11 @@ def plan_install(cfg: Config, recipe: Recipe, *, version: str = "",
         ref, dirname = resolve_source(http, recipe, version)
         dplan = deps_mod.dep_plan(deps_mod.recipe_needs(recipe, coarse),
                                 which=which, run=run)
+        mb = recipe.space.get(coarse) or recipe.space.get("") or DEFAULT_SOURCE_MB
         return InstallPlan(recipe, dirname, "source", coarse, ref=ref,
                            pinned=bool(version),
-                           disk_free=free, missing=dplan.missing,
+                           disk_free=free, disk_need=mb << 20,
+                           missing=dplan.missing,
                            packages=dplan.packages, dep_flags=dplan.cmake_flags,
                            no_pm=dplan.no_pm,
                            current_before=_current_version(recipe.name),
@@ -707,9 +721,10 @@ def plan_install(cfg: Config, recipe: Recipe, *, version: str = "",
         except InstallError as e:
             errors.append(f"{coarse}: {e}")
             continue
+        download = sum(a.size for a in rel.assets)
         return InstallPlan(recipe, rel.tag, "release", concrete, assets=rel.assets,
-                           pinned=bool(version), download=sum(a.size for a in rel.assets),
-                           disk_free=free,
+                           pinned=bool(version), download=download,
+                           disk_free=free, disk_need=download * RELEASE_PEAK_FACTOR,
                            current_before=_current_version(recipe.name),
                            config_change=_config_change(cfg, recipe),
                            prune=_planned_prunes(recipe.name, rel.tag), serving=serving)
@@ -837,7 +852,8 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
             run: Run = subprocess.run, stream: Stream | None = None,
             which: Which = shutil.which, progress: Progress = lambda line: None,
             accept_config: bool = False,
-            dep_runner: Callable[[list[str]], int] | None = None) -> InstalledVersion:
+            dep_runner: Callable[[list[str]], int] | None = None,
+            disk_free: DiskFree | None = None) -> InstalledVersion:
     """Run an install plan: download+verify or build, smoke-check, activate.
 
     Downloads stream into ``.partial/`` with sha256 checks; the version folder moves
@@ -860,16 +876,25 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
         accept_config: The caller's answer to an ``ask`` config change.
         dep_runner: Runs one argv (e.g. ``sudo apt-get install ...``) with the
             terminal attached, returns its exit code; None = no apt install.
+        disk_free: ``shutil.disk_usage(...).free`` replacement for tests.
 
     Returns:
         The installed version.
 
     Raises:
-        InstallError: Missing prerequisites, a failed step, a checksum mismatch or a
-            failed smoke check (with its stderr tail).
+        InstallError: Missing prerequisites, insufficient disk space, a failed
+            step, a checksum mismatch or a failed smoke check (with its stderr
+            tail).
     """
     if plan.missing:
         raise InstallError(f"missing tools: {', '.join(plan.missing)}")
+    ed = _engine_dir(plan.recipe.name)
+    if plan.disk_need:
+        free_now = (disk_free or _disk_free)(ed)
+        if free_now < plan.disk_need:
+            raise InstallError(f"not enough disk space: ~{human(plan.disk_need)} "
+                               f"needed for the {plan.method} payload, "
+                               f"{human(free_now)} free under {ed}")
     if plan.method == "source":
         if missing_tools(plan.recipe, plan.backend, which) and dep_runner is not None:
             for argv in deps_mod.dep_commands(plan.packages):
@@ -882,7 +907,6 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
                 deps_mod.dep_commands(plan.packages)[-1]) if plan.packages else "")
             raise InstallError(f"missing tools: {', '.join(left)}{cmd}")
     http = http or _http_client()
-    ed = _engine_dir(plan.recipe.name)
     final = ed / plan.version
     if final.exists():
         raise InstallError(f"{plan.recipe.name} {plan.version} is already installed")

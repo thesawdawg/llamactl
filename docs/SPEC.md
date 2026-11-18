@@ -1726,8 +1726,11 @@ a system service, and starting daemons is outside the attached tier (22.1).
 injected `run`/`stream`/`http`, a `[y/N]` question, `--yes` to skip it):
 
 1. Plan: engine, version, method, backend, asset names and sizes, disk space needed vs free
-   in the data directory, prerequisites missing, what `current` and the config will point
-   at afterwards, what gets pruned.
+   in the data directory (releases cost ~3x the download at peak — archive plus extracted
+   payload; source builds cost the recipe's `space` MiB for the backend — clone plus build
+   tree), prerequisites missing, what `current` and the config will point
+   at afterwards, what gets pruned. The run re-checks free space first and refuses to start
+   when the filesystem holds less than the plan's estimate.
 2. Run into `.partial/`, verify checksums, extract or build, then move to `<version>/`.
 3. Smoke check: the recipe's command (`llama-server --version`, `--help` for others) must
    exit 0 from the new folder; on failure the version is removed and `current` is unchanged.

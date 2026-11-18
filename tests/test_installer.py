@@ -329,6 +329,24 @@ def test_source_execute_builds_static_and_removes_src(
     assert manifest["source"]["commit"] == SHA
 
 
+def test_disk_space_is_planned_and_enforced(isolated: SimpleNamespace) -> None:
+    """disk_need comes from the recipe's space table (or 3x the download);
+    the plan flags a short disk and execute refuses before touching anything."""
+    plan = installer.plan_install(Config(), RECIPE, from_source=True,
+                                  backend="cuda",
+                                  http=_gh({"b12444": SHA}, tags=["b12444"]),
+                                  host=Host(), which=lambda t: "/usr/bin/" + t)
+    assert plan.disk_need == 8192 << 20          # recipe space["cuda"]
+    blob = _tarball()
+    plan = _cpu_plan(Config(), _serve({CPU_ASSET: blob}),
+                     disk_free=lambda p: 0)
+    assert plan.disk_need == plan.download * installer.RELEASE_PEAK_FACTOR
+    assert any("not enough" in line for line in plan.lines())
+    with pytest.raises(InstallError, match="not enough disk space"):
+        installer.execute(plan, Config(), http=_serve({}), run=_run(),
+                          disk_free=lambda p: 0)
+
+
 # --------------------------------------------------------------------------- updates
 
 

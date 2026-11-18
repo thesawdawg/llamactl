@@ -497,6 +497,8 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
   apt package set (CUDA toolkit generation vs host GCC, compat g++ + host-compiler
   flag); plan shows packages, confirmed installs run `sudo apt-get` (CLI inline,
   TUI suspended shell); `scripts/deps-docker-check.sh` verifies on clean images
+- [x] Disk-space gate: plan shows `disk_need` vs free (3x download for releases,
+  recipe `space` MiB per backend for source builds); execute refuses when short
 - [x] Focused checks per 22.12
 - [ ] Owner: `engines install llamacpp` (CUDA release) into a scratch `LLAMACTL_HOME` and serve
   a model through it; `--from-source` ik_llama.cpp build; roll back; uninstall
