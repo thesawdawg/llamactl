@@ -537,7 +537,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Winners never fall below the intent's minimum context; bisection stops there and reports unmet goals
 - [x] A speed-floor failure skips lower probes that would repeat the same placement and workload
 - [x] Winner follows the intent: `speed` takes the fastest at the target; others take extra context only within ~5% speed
-- [ ] Speed variants after the context search (all-GPU, MoE back to GPU, threads); old search removed, SPEC 6.2/12.4 updated
+- [x] Speed variants after the context search (all-GPU, MoE back to GPU, threads); old search removed, SPEC 6.2/12.4 updated
 - [ ] Nothing passes: report the closest trial and the relaxed goals it meets; CLI and TUI offer to save both
 - [ ] Default goals follow the planned placement (20 effective TPS on GPU; 10 TPS generation floor when offloaded or CPU-only)
 - [ ] Pre-flight refuses only for memory held by others; an oversized baseline is a note

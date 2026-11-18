@@ -114,7 +114,7 @@ class TuningPolicy:
     Attributes:
         cache: Allow cache precision and flash-attention changes.
         placement: Allow GPU layers, expert placement, fit and tensor split changes.
-        threads: Allow the planner to choose generation threads.
+        threads: Allow generation and batch thread changes (planner or threads trial).
         batches: Allow decision batch/microbatch sizes to follow the tested context.
     """
 
@@ -136,7 +136,7 @@ class TuningPolicy:
         if self.placement:
             keys.update(("gpu_layers", "n_cpu_moe", "fit", "fit_target", "tensor_split"))
         if self.threads:
-            keys.add("threads")
+            keys.update(("threads", "threads_batch"))
         if self.batches:
             keys.update(("batch_size", "ubatch_size"))
         return frozenset(keys)

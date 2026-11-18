@@ -2176,7 +2176,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="override any model setting in this draft (repeatable; use schema keys)")
     sp.add_argument("--keep-cache", action="store_true", help="keep reviewed cache types and flash attention")
     sp.add_argument("--keep-placement", action="store_true", help="keep reviewed GPU/expert placement")
-    sp.add_argument("--keep-threads", action="store_true", help="keep reviewed generation threads")
+    sp.add_argument("--keep-threads", action="store_true", help="keep reviewed generation and batch threads")
     sp.add_argument("--keep-batches", action="store_true", help="keep reviewed decision batch/microbatch sizes")
     sp.add_argument("--force", action="store_true", help="skip the free-memory check")
     sp.add_argument("-y", "--yes", action="store_true", help="confirm launch and accept a successful candidate for the next load")

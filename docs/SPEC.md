@@ -288,8 +288,8 @@ class Runner(Protocol):                       # the only part that touches proce
 
 def tune(intent, info, host, base, runner, *, headroom_pct=10, calibration=None, max_trials=6,
          progress: Callable[[TrialEvent], None] | None = None,
-         cancel: Callable[[], bool] | None = None) -> TuneResult
-def save_result(cfg, model, result, calibration, *, activate=False) -> None
+         cancel: Callable[[], bool] | None = None, goals=None, baseline=False,
+         policy=None) -> TuneResult                 # always the goal search (section 14, 23)
 def preflight(plan, host) -> str | None       # refusal text when free memory is clearly short
 ```
 
@@ -307,32 +307,22 @@ def preflight(plan, host) -> str | None       # refusal text when free memory is
   when it fires the server is stopped and the result is a failed `Measurement` whose error starts
   with `cancelled` (`Measurement.cancelled`). The search treats it as cancellation: it is neither a
   load failure to step down from nor a recorded trial (it is still reported to `progress`).
-- Search starts from `plan()` and is bounded by `max_trials`; a plan with verdict `NO` is not tried:
-  - load failed (memory or timeout), or loaded but left less VRAM than the headroom free - a
-    trial only *fits* when it keeps `headroom` free after its measured `vram_used` (the Windows/
-    WSL driver may fall back to system memory instead of failing, so "loaded" alone does not
-    prove it fits). With nothing fitting yet: step down - next lower ctx tier (not below
-    `ctx_min`); then q8_0 KV if the intent allows; then let llama.cpp place the layers
-    (`gpu_layers` auto, `fit` on);
-  - otherwise, for the best fitting candidate: its all-GPU variant (`gpu_layers` all, `fit`
-    off) when the plan let llama.cpp split the model but the weights alone fit in VRAM - the
-    planner can overestimate KV enough to split a model that would fit whole;
-  - then `fill`: probe the largest context that stays fully on the GPU. The next ctx is the
-    largest fitting one plus the measured slack over the measured bytes-per-token slope (the
-    planner's KV estimate when only one fitting point exists), rounded down to 4096, capped at
-    the intent's `ctx_max` and below the smallest failing probe; when the prediction stalls it
-    tries the midpoint instead;
-  - `GPU+CPU` candidates: one extra trial with `threads` = all logical cores, keep the faster;
-  - an identical profile is never launched twice.
-- Score: among trials that loaded, fit and reach `ctx_min`, the highest ctx up to `ctx_target`
-  wins; within that tier a trial more than 5% slower than the tier's fastest is dropped, then
-  the largest uncapped ctx, then higher `gen_tps` (`prompt_tps` for embedding models), then
-  the earlier trial; `speed` scores by `gen_tps` first. When nothing reaches `ctx_min` the best
-  loaded trial still wins and the message says it is below the minimum. Nothing loaded:
-  `ok` is false, the trials are still recorded.
-- `save_result` stores the winner as the model's preset with `source: "tuned"` and its
-  `Measurement` (it becomes the active preset only when asked or when the model has none), and
-  records every trial in `tuning.json`.
+- The search is `tune_goals` (sections 14 and 23): context grows from the plan while every
+  goal passes, a failure bounds it and the context is bisected, never below `ctx_min`. A trial
+  only *fits* when it keeps `headroom` free after its measured `vram_used` (the Windows/WSL
+  driver may fall back to system memory instead of failing, so "loaded" alone does not prove
+  it fits). Memory failures walk the ladder at the same context first: more experts to RAM on
+  a MoE model, next lower ctx tier, q8_0 KV if the intent allows, then llama.cpp placement
+  (`gpu_layers` auto, `fit` on). Placement at each probed context is replanned and corrected
+  with measured VRAM (dense all-GPU bytes, MoE expert splits).
+- Speed variants of the winner run once the context search ends: its all-GPU form when
+  llama.cpp split a model whose weights fit, `moe_fill` for an expert split, and one trial
+  with `threads`/`threads_batch` = all logical cores for a `GPU+CPU` winner. An identical
+  profile is never launched twice.
+- The winner rule is `pick_winner` (section 23). Nothing passing: `ok` is false, the trials
+  are still recorded.
+- Saving is `actions.apply_tune`: the winner becomes the model's preset with
+  `source: "tuned"` and its `Measurement`, and every trial goes to `tuning.json`.
 
 ### 6.3 Calibration (`calibration.py`)
 
@@ -825,11 +815,14 @@ llamactl chose is shown with why, in the place the user looks at it:
   step is then at least `max(1, n_layer // 8)` layers; `moe_fill` bisects back down between
   the failure and the first fit. At `n_cpu_moe == n_layer` it falls through to the existing
   ladder (context down, q8_0 KV).
-- `moe_fill`: from the best fitting MoE trial, predict the lowest `n_cpu_moe` whose added expert
-  bytes fit the measured slack (free VRAM after load minus headroom), and try it; on a failure
-  step back up halfway. Bounded like `fill`; never tries a count already tried.
-- Score at equal context tier: drop trials whose `prompt_tps` is more than 30% below the tier's
-  best, then the existing `SPEED_TOLERANCE` on `gen_tps`, then higher `gen_tps`.
+- `moe_fill` (a speed variant of the winner, section 23): from the lowest fitting split at the
+  winner's settings and context, predict the lowest `n_cpu_moe` whose added expert bytes fit
+  the measured slack (free VRAM after load minus headroom), and try it; on a failure step back
+  up halfway. Never tries a count already tried.
+- At each new context the split is predicted from the largest fitting split measured at a
+  smaller context plus the extra KV, and never at or below a count that failed there.
+- Winner at equal context tier: effective TPS (it includes prompt processing) within
+  `SPEED_TOLERANCE`, then higher speed.
 - The GPU+CPU threads trial also sets `threads_batch` to all logical cores (prompt speed with
   experts on the CPU depends on it).
 - Trial budget: `--trials` default stays 6; MoE models get 3 more.

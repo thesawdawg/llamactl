@@ -1,14 +1,14 @@
 """Measured tuning: launch candidate plans for real, keep the best, and learn from the numbers.
 
-The pure part (`SearchSpace`, `next_candidate`, `choose_best`, `tune`) decides which profile to
-try next from what the previous trials measured: after the plan, an all-GPU trial when
-llama.cpp had to split the model, then a context fill that probes toward the largest context
-fitting fully on the GPU (predicted from the measured bytes per token, guarded by a headroom
-check plus a spill check on the generation speed, so a driver silently falling back to
-system memory does not count as fitting), and a threads variant for a GPU+CPU best as the
-last resort. For a MoE model on a discrete GPU it also walks the expert split: failures move
-more experts to RAM (`--n-cpu-moe`, auto-fit off), and once a split fits it probes smaller
-counts back toward the GPU since fewer experts in RAM is faster. The only parts that touch
+The pure part (`SearchSpace`, `pick_winner`, `tune_goals`) decides which profile to try next
+from what the previous trials measured: context grows from the plan while every speed goal
+passes, a failure bounds it and the context is bisected (never below the intent's minimum),
+with placement replanned and corrected by measured VRAM at each probe. Memory failures walk
+the placement ladder first (on a MoE model more experts to RAM, `--n-cpu-moe`, auto-fit off).
+A headroom check plus a spill check on the generation speed keep a driver silently falling
+back to system memory from counting as fitting. Once the context search ends, speed variants
+of the winner run at its context: the all-GPU form, MoE experts back toward the GPU (fewer
+experts in RAM is faster), and every logical core for a GPU+CPU winner. The only parts that touch
 processes or HTTP are behind the `Runner` protocol;
 `ServerRunner` is the real one, with every subprocess, HTTP, clock and device-memory call
 injectable so tests never start llama.cpp.
@@ -56,7 +56,6 @@ HOW_BISECT = "ctx bisect"
 CTX_STEP = 4096             # context probes are multiples of this
 SPEED_TOLERANCE = 0.05      # extra context beyond the target may cost at most ~5% speed
 SPILL_RATIO = 1 / 3         # below this share of the family best a trial probably spilled
-PROMPT_TOLERANCE = 0.30     # a trial this far below the tier's best prompt speed is dropped
 MOE_EXTRA_TRIALS = 3        # MoE models get this many launches beyond --trials for the split
 
 # ServerRunner timing (seconds).
@@ -259,12 +258,11 @@ class SearchSpace:
     """Everything candidate generation needs, with the step functions as methods.
 
     `down` walks the failure ladder (on a MoE model first more experts to RAM, then smaller
-    context, q8_0 KV, llama.cpp placement); `all_gpu` re-tries a split model whole on the
-    GPU; `fill` probes the largest context that still fits fully on the GPU using the
-    measured bytes-per-token slope; `moe_fill` probes a lower ``n_cpu_moe`` from the best
-    fitting expert split; `fits` is the headroom and spill guard a loaded trial must pass
-    to count (`reject_reason` says why it failed); `threads` is the last-resort variant for
-    a GPU+CPU best.
+    context, q8_0 KV, llama.cpp placement); `fits` is the headroom and spill guard a loaded
+    trial must pass to count (`reject_reason` says why it failed). The speed variants tried
+    on the winner once the context search ends (`variant`): `all_gpu` re-tries a split
+    model whole on the GPU, `moe_fill` probes a lower ``n_cpu_moe`` from the winning expert
+    split, and `threads` tries every logical core for a GPU+CPU winner.
 
     Attributes:
         intent: Intent being tuned.
@@ -443,93 +441,33 @@ class SearchSpace:
         """
         return m.ok and not self.reject_reason(c, m, history)
 
-    def fill(self, history: History) -> Candidate | None:
-        """The next context probe toward the largest that still fits fully on the GPU.
+    def moe_fill(self, best: Candidate, history: History) -> Candidate | None:
+        """The lowest expert count that should still fit, probed below the winner's split.
 
-        Only trials of the best fitting all-GPU profile family count (same profile, context
-        aside). `lo` is the largest context that fitted, `hi` the smallest that provably did
-        not (a memory or timeout failure, or a load that failed the headroom guard). The
-        prediction is `lo` plus the slack left at `lo` divided by the bytes per token —
-        measured between the two largest fitting points when possible, else the planner's
-        estimate — rounded down to a `CTX_STEP` multiple, capped at the intent's `ctx_max`
-        ceiling and at `hi - CTX_STEP`. When the prediction cannot pass `lo`, the midpoint
-        of `lo` and `hi` is probed instead. Embedding models are never filled.
-
-        Args:
-            history: Trials so far as (candidate, measurement).
-
-        Returns:
-            The next candidate above `lo`, or None.
-        """
-        fitting = [(c, m) for c, m in history
-                   if c.verdict == VERDICT_GPU and self.fits(c, m, history)]
-        if not fitting:
-            return None
-        best = max(fitting, key=lambda cm: self.score(*cm))[0]
-        if best.profile.embedding:
-            return None
-        key = profile_key(best.profile.merged(ctx_size=0))
-        same = [(c, m) for c, m in history
-                if profile_key(c.profile.merged(ctx_size=0)) == key]
-        family = [(c, m) for c, m in same if self.fits(c, m, history)]
-        lo = max(c.ctx_per_slot for c, _ in family)
-        his = [c.ctx_per_slot for c, m in same
-               if (m.ok and not self.fits(c, m, history))
-               or (not m.ok and m.resource_failure)]
-        hi = min(his, default=None)
-        ceiling = planner.ctx_ceiling(self.intent, self.info)
-        if lo >= ceiling:
-            return None
-        pts = sorted(c.ctx_per_slot for c, _ in family)
-        slope = 0.0
-        if len(pts) >= 2:
-            v = {c.ctx_per_slot: m.vram_used for c, m in family}
-            slope = (v[pts[-1]] - v[pts[-2]]) / (pts[-1] - pts[-2])
-        if slope <= 0:
-            slope = planner.kv_per_token(self.info, best.profile.cache_type_k,
-                                         best.profile.cache_type_v) * max(1, best.profile.parallel)
-        m_lo = next(m for c, m in family if c.ctx_per_slot == lo)
-        slack = self.host.vram_free - m_lo.vram_used - self._headroom()
-        nxt = (lo + int(slack / slope)) // CTX_STEP * CTX_STEP
-        nxt = min(nxt, ceiling)
-        if hi is not None:
-            nxt = min(nxt, hi - CTX_STEP)
-            if nxt <= lo:
-                nxt = (lo + hi) // 2 // CTX_STEP * CTX_STEP
-        seen = {profile_key(c.profile) for c, _ in history}
-        if nxt <= lo:
-            return None
-        cand = self.with_ctx(best, nxt, HOW_CTX_UP)
-        return cand if profile_key(cand.profile) not in seen else None
-
-    def moe_fill(self, history: History) -> Candidate | None:
-        """The lowest expert count that should still fit, probed below the best MoE split.
-
-        From the best fitting trial with experts in RAM, the VRAM it left free beyond the
-        headroom is slack that could hold more experts: lowering ``n_cpu_moe`` by k puts the
-        expert bytes of the last k RAM-placed layers back on the GPU, and fewer layers in
-        RAM is faster. `f` is the largest count below it that provably did not fit (failed
-        to load, or loaded but rejected), so when both sides are known the probe goes
-        halfway between them instead. Never a profile already tried.
+        From the lowest fitting expert count tried with the winner's settings (context
+        included), the VRAM it left free beyond the headroom is slack that could hold
+        more experts: lowering ``n_cpu_moe`` by k puts the expert bytes of the last k
+        RAM-placed layers back on the GPU, and fewer layers in RAM is faster. `f` is the
+        largest count below it that provably did not fit (failed to load, or loaded but
+        rejected), so when both sides are known the probe goes halfway between them
+        instead. Never a profile already tried.
 
         Args:
+            best: The current winner; only a split with experts in RAM is probed.
             history: Trials so far as (candidate, measurement).
 
         Returns:
             The next candidate, or None.
         """
-        if not self._moe():
+        if (not self._moe() or best.profile.gpu_layers != "all"
+                or best.profile.n_cpu_moe <= 0):
             return None
-        fitting = [(c, m) for c, m in history
-                   if c.profile.gpu_layers == "all" and c.profile.n_cpu_moe > 0
-                   and self.fits(c, m, history)]
-        if not fitting:
-            return None
-        best = max(fitting, key=lambda cm: (self.score(*cm), -cm[0].profile.n_cpu_moe))[0]
         key = profile_key(best.profile.merged(n_cpu_moe=0))
         family = [(c, m) for c, m in history
                   if profile_key(c.profile.merged(n_cpu_moe=0)) == key]
         fit_family = [(c, m) for c, m in family if self.fits(c, m, history)]
+        if not fit_family:
+            return None
         c_b, m_b = min(fit_family, key=lambda cm: cm[0].profile.n_cpu_moe)
         n_b = c_b.profile.n_cpu_moe
         f = max((c.profile.n_cpu_moe for c, m in family
@@ -544,8 +482,29 @@ class SearchSpace:
         if k is None or k == n_b:
             return None
         seen = {profile_key(c.profile) for c, _ in history}
-        cand = self.candidate(best.profile.merged(n_cpu_moe=k, fit="off"), HOW_MOE_BACK)
+        cand = self.candidate(c_b.profile.merged(n_cpu_moe=k, fit="off"), HOW_MOE_BACK)
         return cand if profile_key(cand.profile) not in seen else None
+
+    def variant(self, best: Candidate, history: History) -> Candidate | None:
+        """The next speed variant of the winner at its context, never one already tried.
+
+        In order: its all-GPU form (`all_gpu`), the MoE back-to-GPU probe (`moe_fill`),
+        then the threads trial for a GPU+CPU winner (`threads`). Fields the tune may not
+        change are restored by `candidate`, so a forbidden variant collapses into a
+        profile already tried and is skipped.
+
+        Args:
+            best: The current winner.
+            history: Trials so far.
+
+        Returns:
+            The next variant to launch, or None when none is left.
+        """
+        seen = {profile_key(c.profile) for c, _ in history}
+        for cand in (self.all_gpu(best), self.moe_fill(best, history), self.threads(best)):
+            if cand is not None and profile_key(cand.profile) not in seen:
+                return cand
+        return None
 
     def threads(self, c: Candidate) -> Candidate | None:
         """`c` with ``threads`` and ``threads_batch`` set to every logical core, for a
@@ -559,96 +518,6 @@ class SearchSpace:
                 or (c.profile.threads == n and c.profile.threads_batch == n):
             return None
         return self.candidate(c.profile.merged(threads=n, threads_batch=n), HOW_THREADS)
-
-    def score(self, c: Candidate, m: Measurement) -> tuple[float, float]:
-        """Ranking key of a loaded candidate (higher is better).
-
-        Normally the context per slot (capped at the intent's target), then the speed; the
-        ``speed`` intent ranks speed first. Speed is generation tokens/s, or prompt tokens/s
-        for embedding models, which generate nothing.
-        """
-        target = planner.ctx_bounds(self.intent, self.info)[1]
-        ctx, tps = float(min(c.ctx_per_slot, target)), m.gen_tps or m.prompt_tps
-        return (tps, ctx) if self.intent.key == SPEED_INTENT else (ctx, tps)
-
-
-def choose_best(space: SearchSpace, history: History) -> tuple[Candidate, Measurement] | None:
-    """The winning trial among those that loaded and fit.
-
-    Trials reaching the intent's minimum context are preferred; when none does, the best of
-    the others is returned (the caller reports that it is below the minimum). The ``speed``
-    intent ranks tokens/s first. For the others the largest context capped at the target
-    wins; within that tier a trial more than ``PROMPT_TOLERANCE`` below the tier's best
-    prompt speed is dropped first (experts in RAM slow prompt processing far more than
-    generation), then a trial more than ``SPEED_TOLERANCE`` slower than the tier's fastest
-    — extra context beyond the target wins unless it costs more than ~5 % speed. Ties go
-    to the higher speed, then the earlier trial.
-
-    Args:
-        space: Search space (for the intent's bounds and scoring).
-        history: Trials so far as (candidate, measurement).
-
-    Returns:
-        The winner, or None when nothing loaded and fit.
-    """
-    floor = planner.ctx_bounds(space.intent, space.info)[2]
-    fit = [(c, m) for c, m in history if space.fits(c, m, history)]
-    usable = [(c, m) for c, m in fit if c.ctx_per_slot >= floor] or fit
-    if not usable:
-        return None
-    if space.intent.key == SPEED_INTENT:
-        return max(usable, key=lambda cm: space.score(*cm))
-    target = planner.ctx_bounds(space.intent, space.info)[1]
-    capped = max(min(c.ctx_per_slot, target) for c, _ in usable)
-    group = [(i, c, m) for i, (c, m) in enumerate(usable)
-             if min(c.ctx_per_slot, target) == capped]
-    top_prompt = max(m.prompt_tps for _, _, m in group)
-    group = [icm for icm in group
-             if not icm[2].gen_tps
-             or icm[2].prompt_tps >= (1 - PROMPT_TOLERANCE) * top_prompt]
-    top_tps = max(m.gen_tps or m.prompt_tps for _, _, m in group)
-    group = [icm for icm in group
-             if (icm[2].gen_tps or icm[2].prompt_tps) >= (1 - SPEED_TOLERANCE) * top_tps]
-    return max(group, key=lambda icm: (
-        icm[1].ctx_per_slot, icm[2].gen_tps or icm[2].prompt_tps, -icm[0]))[1:]
-
-
-def next_candidate(space: SearchSpace, history: History) -> Candidate | None:
-    """Decide the next trial from the ones so far; never a profile already tried.
-
-    - The last trial failed with no success yet: step down, but only for a lack of memory
-      or time (other failures, such as an unknown architecture, will not improve).
-    - Otherwise: the all-GPU variant of the best fitting candidate when it exists, then a
-      larger context from `SearchSpace.fill`, then — always last — the threads trial for a
-      GPU+CPU best.
-
-    Args:
-        space: Search space.
-        history: Trials so far (not empty).
-
-    Returns:
-        The next candidate, or None when the search is finished.
-    """
-    seen = {profile_key(c.profile) for c, _ in history}
-    last, m = history[-1]
-    if last.how == HOW_THREADS:
-        return None
-    nxt: Candidate | None
-    if not space.fits(last, m, history) and not any(space.fits(c, mm, history)
-                                                  for c, mm in history):
-        nxt = space.down(last, m) if (m.resource_failure or m.ok) else None
-        return nxt if nxt and profile_key(nxt.profile) not in seen else None
-    best = choose_best(space, history)
-    if best is None:
-        return None
-    for cand in (space.all_gpu(best[0]), space.moe_fill(history), space.fill(history)):
-        if cand is not None and profile_key(cand.profile) not in seen:
-            return cand
-    nxt = space.threads(best[0])
-    return nxt if nxt and profile_key(nxt.profile) not in seen else None
-
-
-# --------------------------------------------------------------------------- tune
 
 def _backend(host: Host) -> str:
     """Backend name of the host's first device, or "cpu"."""
@@ -675,21 +544,12 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
-def _verdict_message(space: SearchSpace, best: Candidate, m: Measurement, n: int) -> str:
-    """Summary of a successful tune."""
-    floor = planner.ctx_bounds(space.intent, space.info)[2]
-    below = f"; below the {space.intent.key} minimum of {floor} ctx" if best.ctx_per_slot < floor else ""
-    speed = f"{m.gen_tps:.1f} tok/s" if m.gen_tps else f"{m.prompt_tps:.1f} prompt tok/s"
-    return (f"{best.ctx_per_slot} ctx per slot, {best.profile.cache_type_k} KV, {best.verdict}, "
-            f"{speed}, {m.vram_used / GB:.1f} GB VRAM after {n} trial{'s' * (n != 1)}{below}")
-
-
 def _why(space: SearchSpace, best: Candidate, m: Measurement,
          history: History) -> str:
     """Why the winner's ``n_cpu_moe`` is what it is, against the lower counts tried.
 
     Only for a winner with experts in RAM: the headroom it kept, then — for every other
-    trial of its family that kept fewer experts in RAM, ascending — why it lost (out of
+    trial of its settings at its context that kept fewer experts in RAM, ascending — why it lost (out of
     memory, its error kind, too little headroom left, a suspected spill, or slower), and
     finally the winner's prompt speed, which is what the CPU experts cost.
 
@@ -704,11 +564,11 @@ def _why(space: SearchSpace, best: Candidate, m: Measurement,
         return ""
     free = (space.host.vram_free - m.vram_used) / GB
     out = f"n_cpu_moe {n}: fastest that kept {free:.1f} GB free"
-    key = profile_key(best.profile.merged(ctx_size=0, n_cpu_moe=0))
+    key = profile_key(best.profile.merged(n_cpu_moe=0))
     losers = sorted(
         ((c, mm) for c, mm in history
          if c.profile.n_cpu_moe < n
-         and profile_key(c.profile.merged(ctx_size=0, n_cpu_moe=0)) == key),
+         and profile_key(c.profile.merged(n_cpu_moe=0)) == key),
         key=lambda cm: cm[0].profile.n_cpu_moe)
     for c, mm in losers:
         if not mm.ok:
@@ -752,13 +612,7 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
          baseline: bool = False, policy: TuningPolicy | None = None) -> TuneResult:
     """Find the best measured profile for an intent by launching real candidates.
 
-    Starts from `planner.plan` and follows `next_candidate` until it has nothing left to try,
-    `max_trials` launches happened, or `cancel` returns True (checked before each trial and
-    handed to the runner, which stops a trial in flight; that trial is reported through
-    `progress` but is not recorded and does not count as a failure to step down from). A
-    Ctrl-C (``KeyboardInterrupt`` out of the runner) ends the search the same way: the
-    interrupted trial is dropped and the trials before it are kept. A plan that cannot fit this
-    machine at all is not launched.
+    The search is `tune_goals`; without goals it uses the intent's default goals.
 
     Args:
         intent: What the model is for.
@@ -771,65 +625,17 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
         max_trials: Most launches to make.
         progress: Called with a `TrialEvent` before and after every trial.
         cancel: Polled between trials and by the runner during one; True stops the search.
+        goals: Speed floors and context ceiling; None uses `TuningGoals.for_intent`.
         baseline: Measure the reviewed base first and keep it as a possible winner.
         policy: Groups the search may recalculate; other parameters stay fixed.
 
     Returns:
-        The result; ``trials`` holds every launch, ``best`` the winner (None if nothing loaded).
+        The result; ``trials`` holds every launch, ``best`` the winner (None if none).
     """
-    if base.cpu_only:
-        host, base = host.for_cpu(), effective_profile(base)
-    if goals is not None or baseline or policy is not None or info.is_decision:
-        return tune_goals(intent, info, host, base, runner, goals or TuningGoals.for_intent(intent.key), headroom_pct=headroom_pct,
-                          calibration=calibration, max_trials=max_trials, progress=progress,
-                          cancel=cancel, baseline=baseline, policy=policy)
-    space = SearchSpace(intent, info, host, headroom_pct)
-    plan = planner.plan(intent, info, host, base, headroom_pct, calibration)
-    if plan.verdict == VERDICT_NO:
-        why = plan.warnings[0] if plan.warnings else "does not fit this machine"
-        return TuneResult(intent.key, None, None, [], False, f"not tried: {why}")
-    budget = trial_budget(info, max_trials)
-    history: History = []
-    trials: list[Trial] = []
-    cand: Candidate | None = space.from_plan(plan)
-    cancelled = False
-    while cand is not None and len(history) < budget:
-        if cancel is not None and cancel():
-            cancelled = True
-            break
-        index = len(history) + 1
-        if progress:
-            progress(TrialEvent(index, budget, "start", cand.summary,
-                                n_cpu_moe=cand.profile.n_cpu_moe))
-        try:
-            m = runner.measure(info.path, cand.profile, cancel)
-        except KeyboardInterrupt:      # Ctrl-C: the runner has stopped its server; keep what we have
-            cancelled = True
-            break
-        if m.cancelled:                # stopped in flight: not a load failure, not a trial
-            cancelled = True
-            if progress:
-                progress(TrialEvent(index, budget, "done", cand.summary, m,
-                                    n_cpu_moe=cand.profile.n_cpu_moe))
-            break
-        history.append((cand, m))
-        trials.append(measured_trial(intent.key, info, host, cand, m))
-        if progress:
-            note = space.reject_reason(cand, m, history) if m.ok else ""
-            progress(TrialEvent(index, budget, "done", cand.summary, m, note,
-                                cand.profile.n_cpu_moe))
-        cand = next_candidate(space, history)
-    best = choose_best(space, history)
-    notes = tuple(space.reject_reason(c, m, history) if m.ok else "" for c, m in history)
-    if best is None:
-        last = history[-1][1].error if history else ""
-        why = ("cancelled before any trial ran" if cancelled and not history else
-               f"nothing loaded after {len(history)} trial{'s' * (len(history) != 1)}: {last}")
-        return TuneResult(intent.key, None, None, trials, False, why, cancelled, notes)
-    msg = _verdict_message(space, best[0], best[1], len(history))
-    return TuneResult(intent.key, best[0], best[1], trials, True,
-                      f"cancelled; best so far: {msg}" if cancelled else msg, cancelled,
-                      notes, _why(space, best[0], best[1], history))
+    return tune_goals(intent, info, host, base, runner,
+                      goals or TuningGoals.for_intent(intent.key), headroom_pct=headroom_pct,
+                      calibration=calibration, max_trials=max_trials, progress=progress,
+                      cancel=cancel, baseline=baseline, policy=policy)
 
 
 def goal_failure(goals: TuningGoals, measurement: Measurement) -> str:
@@ -1168,6 +974,46 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
             hi = nxt
         return None
 
+    def measured_moe_split(prof: Profile, context: int) -> int | None:
+        """Expert layers in RAM for `prof` at `context`, from measured MoE trials.
+
+        Anchored on the fitting expert split (same KV types and slots) at the largest
+        context not above `context`: its measured VRAM plus the KV of the extra tokens
+        gives the overflow (or slack) that more (or fewer) expert layers in RAM must
+        cover. Never a count at or below one that ran out of memory, or loaded but did
+        not fit, at a context not above `context`.
+
+        Args:
+            prof: The planned profile at `context`.
+            context: Context per slot of the probe.
+
+        Returns:
+            The expert layer count, or None without a measured MoE trial to go by.
+        """
+        same = [(c, m) for c, m in history
+                if c.profile.gpu_layers == "all" and c.profile.n_cpu_moe > 0
+                and c.ctx_per_slot <= context
+                and (c.profile.cache_type_k, c.profile.cache_type_v, c.profile.parallel)
+                == (prof.cache_type_k, prof.cache_type_v, prof.parallel)]
+        fit = [(c, m) for c, m in same if space.fits(c, m, history)]
+        failed = [c.profile.n_cpu_moe for c, m in same
+                  if (m.ok or m.resource_failure) and not space.fits(c, m, history)]
+        if not fit and not failed:
+            return None
+        n = prof.n_cpu_moe
+        if fit:
+            c_a, m_a = max(fit, key=lambda cm: (cm[0].ctx_per_slot, -cm[0].profile.n_cpu_moe))
+            slope = (planner.kv_per_token(info, prof.cache_type_k, prof.cache_type_v)
+                     * max(1, prof.parallel))
+            need = m_a.vram_used + int(slope * (context - c_a.ctx_per_slot))
+            moved = (planner.expert_ram_bytes(info, c_a.profile)
+                     + need - (host.vram_free - space._headroom()))
+            split = planner.moe_split(info, moved)
+            n = split[0] if split else info.n_layer
+        if failed:
+            n = max(n, max(failed) + 1)
+        return min(n, info.n_layer)
+
     def at_context(context: int, how: str) -> Candidate:
         """Replan placement for the candidate's actual context, keeping unrelated edits,
         then correct it with measured VRAM where the estimate disagrees.
@@ -1193,41 +1039,63 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
             need = predicted_gpu_bytes(p, context)
             if need is not None and host.vram_free - need < space._headroom():
                 cand = degrade(cand, need, how)
+        if space._moe() and cand.profile.gpu_layers == "all":
+            n = measured_moe_split(cand.profile, context)
+            if n is not None and n != cand.profile.n_cpu_moe:
+                moved = space.candidate(cand.profile.merged(n_cpu_moe=n, fit="off"), how)
+                if profile_key(moved.profile) not in seen:
+                    cand = moved
         return cand
 
     initial_context = min(plan.ctx_per_slot, 32768, ceiling)
     candidate = (space.candidate(base, "baseline") if baseline
                  else at_context(initial_context, HOW_PLAN))
     baseline_measurement: Measurement | None = None
-    while len(trials) < budget:
+
+    def run(cand: Candidate) -> tuple[Measurement, str, str] | None:
+        """Launch one trial, record it and report progress.
+
+        Args:
+            cand: The candidate to measure.
+
+        Returns:
+            (measurement, failure or "", headroom/spill reject reason or ""), or None when
+            the tune was cancelled before or during the trial (not recorded).
+        """
+        nonlocal last_failure
         if cancel and cancel():
-            cancelled = True
-            break
+            return None
         index = len(trials) + 1
         if progress:
-            progress(TrialEvent(index, budget, "start", candidate.summary,
-                                n_cpu_moe=candidate.profile.n_cpu_moe))
+            progress(TrialEvent(index, budget, "start", cand.summary,
+                                n_cpu_moe=cand.profile.n_cpu_moe))
         try:
-            measurement = runner.measure(info.path, candidate.profile, cancel)
+            m = runner.measure(info.path, cand.profile, cancel)
         except KeyboardInterrupt:
-            cancelled = True
-            break
-        if measurement.cancelled:
-            cancelled = True
+            return None
+        if m.cancelled:
             if progress:
-                progress(TrialEvent(index, budget, "done", candidate.summary, measurement,
-                                    n_cpu_moe=candidate.profile.n_cpu_moe))
-            break
-        history.append((candidate, measurement))
-        seen.add(profile_key(candidate.profile))
-        reject = space.reject_reason(candidate, measurement, history) if measurement.ok else ""
-        failure = (reject if measurement.ok else measurement.error) or goal_failure(goals, measurement)
+                progress(TrialEvent(index, budget, "done", cand.summary, m,
+                                    n_cpu_moe=cand.profile.n_cpu_moe))
+            return None
+        history.append((cand, m))
+        seen.add(profile_key(cand.profile))
+        reject = space.reject_reason(cand, m, history) if m.ok else ""
+        failure = (reject if m.ok else m.error) or goal_failure(goals, m)
         last_failure = failure
         notes.append(failure)
-        trials.append(measured_trial(intent.key, info, host, candidate, measurement))
+        trials.append(measured_trial(intent.key, info, host, cand, m))
         if progress:
-            progress(TrialEvent(index, budget, "done", candidate.summary, measurement,
-                                failure, candidate.profile.n_cpu_moe))
+            progress(TrialEvent(index, budget, "done", cand.summary, m, failure,
+                                cand.profile.n_cpu_moe))
+        return m, failure, reject
+
+    while len(trials) < budget:
+        outcome = run(candidate)
+        if outcome is None:
+            cancelled = True
+            break
+        measurement, failure, reject = outcome
         if candidate.how == "baseline":
             baseline_measurement = measurement
             if not failure and candidate.ctx_per_slot <= ceiling:
@@ -1278,6 +1146,18 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
             complete = True
             break
         candidate = probe
+    # Speed variants of the winner at its context, while the budget lasts.
+    while not cancelled and len(trials) < budget:
+        winner = pick_winner(intent, info, [cm for cm in passing if cm[0].ctx_per_slot >= floor])
+        variant = space.variant(winner[0], history) if winner else None
+        if variant is None:
+            break
+        outcome = run(variant)
+        if outcome is None:
+            cancelled = True
+            break
+        if not outcome[1] and variant.ctx_per_slot <= ceiling:
+            passing.append((variant, outcome[0]))
     status = "cancelled; " if cancelled else "" if complete else "trial budget reached; "
     inferred = (f" Skipped {len(skipped)} lower context(s) ({', '.join(map(str, skipped))}): "
                 "same placement and workload would repeat the speed failure." if skipped else "")
@@ -1288,8 +1168,9 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         last_failure = (f"floors met only at {largest} tokens/request, below the {intent.key} "
                         f"minimum of {floor}; lower the context goal to accept it")
     if not passing:
-        return TuneResult(intent.key, None, None, trials=trials, ok=False,
-                          message=f"{status}goals unmet: {last_failure or 'no passing trial'}.{inferred}",
+        message = ("cancelled before any trial ran" if cancelled and not trials else
+                   f"{status}goals unmet: {last_failure or 'no passing trial'}.{inferred}")
+        return TuneResult(intent.key, None, None, trials=trials, ok=False, message=message,
                           cancelled=cancelled, notes=tuple(notes),
                           baseline=baseline_measurement, baseline_profile=base if baseline else None)
     winner = pick_winner(intent, info, passing)
@@ -1310,41 +1191,12 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     reduced = [w.label for w in measurement.workloads if "reduced" in w.label]
     if reduced:
         why += " Reduced workload coverage: " + "; ".join(reduced) + "."
+    if moe := _why(space, best, measurement, history):
+        why += f" {moe}."
     why += inferred
     message = f"{status}{why}"
     return TuneResult(intent.key, best, measurement, trials, True, message, cancelled,
                       tuple(notes), why, baseline_measurement, base if baseline else None)
-
-
-def save_result(cfg: Config, model: str | Path, result: TuneResult, calibration: Calibration,
-                *, activate: bool = False) -> None:
-    """Persist a tune: every trial to tuning.json, and the winner as the model's preset.
-
-    The trials are recorded even when the tune failed or was cancelled. Only a successful
-    result touches the config: the winner is stored as ``Preset(intent, profile, "tuned",
-    measurement)`` under the intent's name, replacing any preset of that name.
-
-    Args:
-        cfg: Config to update and save.
-        model: Model file the tune was for.
-        result: What `tune` returned.
-        calibration: Store receiving the trials.
-        activate: Also make the preset the model's active one (it becomes active anyway when
-            the model has no active preset).
-
-    Raises:
-        OSError: When tuning.json or the config cannot be written.
-    """
-    for trial in result.trials:
-        calibration.record(trial)
-    calibration.save()
-    if not result.ok or result.best is None or result.measurement is None:
-        return
-    previous = cfg.preset(str(model), result.intent)
-    cfg.set_preset(str(model), Preset(result.intent, result.best.profile, TUNED,
-                                      result.measurement, previous.goals if previous else TuningGoals()),
-                   activate=activate)
-    cfg.save()
 
 
 def slow_prompt_note(info: ModelInfo, profile: Profile, benchmark: str) -> str:

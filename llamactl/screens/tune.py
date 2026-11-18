@@ -278,7 +278,7 @@ class TuneScreen(ModalScreen[str | None]):
                     yield Static("", id="t_slow_prompt", markup=False)
                     yield Checkbox("Allow cache precision / flash-attention changes", True, id="t_cache")
                     yield Checkbox("Allow GPU / expert placement changes", True, id="t_placement")
-                    yield Checkbox("Allow planner to choose generation threads", True, id="t_threads")
+                    yield Checkbox("Allow thread changes (planner and an all-cores trial)", True, id="t_threads")
                     if self.info.is_decision:
                         yield Checkbox("Allow decision batch sizes to follow context", True, id="t_batches")
                     yield Static(DECISION_HELP if self.info.is_decision else

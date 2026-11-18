@@ -660,7 +660,7 @@ def test_cancelled_tune_text_does_not_repeat_itself(world, capsys) -> None:
     world.runner = FakeRunner(KeyboardInterrupt())
     r = world.run(capsys, "tune", "qwen3")
     assert r.code == 1
-    assert r.out.splitlines()[0] == "qwen3-8b-q4_k_m for chat: cancelled; goals unmet: no passing trial"
+    assert r.out.splitlines()[0] == "qwen3-8b-q4_k_m for chat: cancelled before any trial ran"
 
 
 def test_tune_needs_the_binary(world, capsys) -> None:
