@@ -294,6 +294,11 @@ def tune_data(alias: str, result: TuneResult, reloaded: bool, factor: float) -> 
             "how": best.how, "ctx_per_slot": best.ctx_per_slot, "verdict": best.verdict,
             "cache_type": best.profile.cache_type_k, "profile": best.profile.to_dict(),
             "measurement": measurement_data(result.measurement)},
+        "closest": None if result.closest is None else {
+            "how": result.closest.how, "ctx_per_slot": result.closest.ctx_per_slot,
+            "verdict": result.closest.verdict, "profile": result.closest.profile.to_dict(),
+            "measurement": measurement_data(result.closest_measurement)},
+        "relaxed_goals": None if result.relaxed is None else result.relaxed.to_dict(),
         "trials": [{"verdict": t.verdict, "ctx_size": t.profile.get("ctx_size"),
                     "cache_type": t.profile.get("cache_type_k"),
                     "measurement": t.measurement.to_dict()} for t in result.trials],

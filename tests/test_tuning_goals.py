@@ -224,3 +224,14 @@ def test_winner_follows_the_intent() -> None:
     agent = tune(by_key["agent"], info, _host(), Profile(), Scripted(answer),
                  goals=TuningGoals(benchmark="quick"))
     assert agent.best is not None and agent.best.ctx_per_slot == 65536    # the agent target
+
+
+def test_unmet_goals_offer_the_closest_trial_with_goals_it_meets() -> None:
+    """Nothing passes: the fastest trial at the minimum comes back with relaxed goals."""
+    runner = Scripted(lambda p: ok(vram=2, effective_tps=14.27))
+    result = tune(by_key["agent"], _info(1e9, 4, 1, 131072), _host(), Profile(), runner,
+                  goals=TuningGoals(benchmark="quick"))
+    assert not result.ok and result.closest is not None and result.relaxed is not None
+    assert result.relaxed.min_effective_tps == 14.2 and "20 → 14.2" in result.message
+    assert goal_failure(result.relaxed, result.closest_measurement) == ""
+    assert result.accept_closest().ok

@@ -190,6 +190,11 @@ class TuneResult:
         baseline_profile: Concrete profile used for that baseline.
         why: For a winner with experts in RAM, why its ``n_cpu_moe`` won over the lower
             counts that were tried; "" otherwise.
+        closest: When nothing met the goals, the loaded trial that came closest (the
+            fastest at or above the minimum context, else the largest context below it).
+        closest_measurement: Its measurement.
+        relaxed: The goals `closest` meets: violated floors lowered to its measured values,
+            and ``max_context`` set to its context when it is below the minimum.
     """
 
     intent: str
@@ -203,6 +208,23 @@ class TuneResult:
     why: str = ""
     baseline: Measurement | None = None
     baseline_profile: Profile | None = None
+    closest: Candidate | None = None
+    closest_measurement: Measurement | None = None
+    relaxed: TuningGoals | None = None
+
+    def accept_closest(self) -> TuneResult:
+        """This result with the closest trial as its winner, to save it after explicit approval.
+
+        Returns:
+            A successful result whose `best` is `closest`.
+
+        Raises:
+            ValueError: When there is no closest trial.
+        """
+        if self.closest is None or self.closest_measurement is None:
+            raise ValueError("no closest trial to accept")
+        return replace(self, best=self.closest, measurement=self.closest_measurement,
+                       ok=True, cancelled=False)
 
 
 class Runner(Protocol):
@@ -678,6 +700,53 @@ def workload_failure(goals: TuningGoals,
         if floor and (not math.isfinite(value) or value < floor):
             return f"{label}: {name} {value:.1f} TPS below {floor:g} minimum"
     return ""
+
+
+def relaxed_goals(goals: TuningGoals, measurement: Measurement, context: int,
+                  floor: int) -> TuningGoals:
+    """The goals a measured trial meets, changing only what it violates.
+
+    Args:
+        goals: The goals the trial missed.
+        measurement: Its measurement.
+        context: Its context per request.
+        floor: The intent's minimum context.
+
+    Returns:
+        `goals` with each violated speed floor lowered to the slowest workload's value
+        (rounded down to 0.1), a violated latency limit raised to the slowest workload's
+        latency (rounded up to 0.1 ms), and ``max_context`` set to `context` when it is below
+        `floor` (which lowers the minimum with it).
+    """
+    workloads = measurement.workloads or (measurement,)
+    changes: dict[str, Any] = {}
+    for key, values in (("min_effective_tps", [w.effective_tps for w in workloads]),
+                        ("min_prompt_tps", [w.prompt_tps for w in workloads]),
+                        ("min_gen_tps", [w.gen_tps for w in workloads])):
+        low = min(values)
+        if getattr(goals, key) and low < getattr(goals, key):
+            changes[key] = math.floor(low * 10) / 10
+    worst = max(w.request_s for w in workloads) * 1000
+    if goals.max_latency_ms and worst > goals.max_latency_ms:
+        changes["max_latency_ms"] = math.ceil(worst * 10) / 10
+    if context < floor:
+        changes["max_context"] = context
+    return replace(goals, **changes)
+
+
+def goal_changes_text(old: TuningGoals, new: TuningGoals) -> str:
+    """Short text naming the goals that differ, e.g. ``min_effective_tps 20 → 14.2``.
+
+    Args:
+        old: Goals before.
+        new: Goals after.
+
+    Returns:
+        Comma-separated changes, "" when none.
+    """
+    a, b = old.to_dict(), new.to_dict()
+    return ", ".join(f"{k} {a[k]:g} → {b[k]:g}" for k in a
+                     if a[k] != b[k] and isinstance(a[k], (int, float)))
 
 
 def turn_budget(context: int) -> tuple[int, int]:
@@ -1170,9 +1239,23 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     if not passing:
         message = ("cancelled before any trial ran" if cancelled and not trials else
                    f"{status}goals unmet: {last_failure or 'no passing trial'}.{inferred}")
+        loaded = [(c, m) for c, m in history if m.ok and c.ctx_per_slot <= ceiling
+                  and not space.reject_reason(c, m, history)]
+        above = [cm for cm in loaded if cm[0].ctx_per_slot >= floor]
+        near = (max(above, key=lambda cm: (trial_speed(cm[1]), cm[0].ctx_per_slot)) if above else
+                max(loaded, key=lambda cm: (cm[0].ctx_per_slot, trial_speed(cm[1])))
+                if loaded else None)
+        relaxed = None
+        if near is not None:
+            relaxed = relaxed_goals(goals, near[1], near[0].ctx_per_slot, floor)
+            message += (f" Closest: {near[0].ctx_per_slot} tokens/request, "
+                        f"{trial_speed(near[1]):.1f} {'requests/s' if info.is_decision else 'TPS'}; "
+                        f"it meets {goal_changes_text(goals, relaxed) or 'the same goals'}.")
         return TuneResult(intent.key, None, None, trials=trials, ok=False, message=message,
                           cancelled=cancelled, notes=tuple(notes),
-                          baseline=baseline_measurement, baseline_profile=base if baseline else None)
+                          baseline=baseline_measurement, baseline_profile=base if baseline else None,
+                          closest=near[0] if near else None,
+                          closest_measurement=near[1] if near else None, relaxed=relaxed)
     winner = pick_winner(intent, info, passing)
     assert winner is not None
     best, measurement = winner

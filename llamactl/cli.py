@@ -898,6 +898,17 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
             sv.note("Current preset kept. Use --yes to accept a candidate in noninteractive runs.")
     if args.json or not result.ok or result.cancelled:
         sv.emit(args.json, data, render.render_tune)
+    if (not result.ok and not result.cancelled and result.closest is not None
+            and result.relaxed is not None and not args.json and sv.tty()
+            and sv.confirm(f"Save the closest candidate as '{intent.key}' with the goals it meets "
+                           f"({tuner.goal_changes_text(goals, result.relaxed)})?")):
+        closest = result.accept_closest()
+        actions.apply_tune(sv.cfg, info, closest, sv.calibration, goals=result.relaxed, record=False)
+        synchronized = actions.reload_after_tune(sv.gateway, closest)
+        if synchronized.reload_error:
+            sv.note(f"Saved, but gateway synchronization failed: {synchronized.reload_error}")
+        sv.note("Closest candidate saved with its relaxed goals; applies on next load.")
+        return EXIT_OK
     return EXIT_OK if result.ok and not result.cancelled else EXIT_FAILURE
 
 

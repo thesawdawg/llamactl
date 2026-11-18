@@ -319,6 +319,7 @@ class TuneScreen(ModalScreen[str | None]):
                 yield Button("Unload gateway models and retry", id="unload", variant="primary")
                 yield Button("Tune anyway", id="anyway", variant="error")
                 yield Button("Save candidate for next load", id="use", variant="success")
+                yield Button("Save closest with relaxed goals", id="closest", variant="warning")
                 yield Button("Keep current settings", id="keep")
                 yield Button("Close", id="close")
 
@@ -727,6 +728,7 @@ class TuneScreen(ModalScreen[str | None]):
             "unload": self.state == REFUSED and bool(self.loaded),
             "anyway": self.state == REFUSED and not self._hard_refusal,
             "use": self.state == DONE and self._can_use(),
+            "closest": self.state == DONE and self._can_use_closest(),
             "keep": self.state == DONE and self.outcome is not None and self.outcome.result.ok,
             "close": self.state != RUNNING or self._cancel.is_set(),
         }
@@ -746,6 +748,16 @@ class TuneScreen(ModalScreen[str | None]):
         return bool(self.outcome and not self.error and self.outcome.result.ok
                     and not self.outcome.result.cancelled and self.outcome.result.best
                     and self.outcome.result.measurement is not None)
+
+    def _can_use_closest(self) -> bool:
+        """Whether a failed tune left a closest trial the user may save with relaxed goals.
+
+        Returns:
+            True when the tune finished without a winner but with a closest trial.
+        """
+        r = self.outcome.result if self.outcome else None
+        return bool(r and not self.error and not r.ok and not r.cancelled
+                    and r.closest is not None and r.relaxed is not None)
 
     def _say_pre(self, text: Text | str) -> None:
         """Set the pre-flight text."""
@@ -1023,6 +1035,27 @@ class TuneScreen(ModalScreen[str | None]):
         self.app.presets_changed(self.model, save=False)
         self.app.say(f"Saved {self.app.alias_of(self.model)} / {self.intent.key}; "
                      "applies on next load. Running settings unchanged.")
+        self.dismiss("saved")
+
+    @on(Button.Pressed, "#closest")
+    def _closest_pressed(self) -> None:
+        """Save the closest trial together with the relaxed goals it meets.
+
+        Returns:
+            None.
+        """
+        if not self._can_use_closest() or self.outcome is None:
+            return
+        result = self.outcome.result
+        try:
+            actions.apply_tune(self.app.cfg, self.info, result.accept_closest(),
+                               self.app.calibration, goals=result.relaxed, record=False)
+        except OSError as exc:
+            self.app.fail(f"Cannot save candidate: {exc}")
+            return
+        self.app.presets_changed(self.model, save=False)
+        self.app.say(f"Saved the closest {self.app.alias_of(self.model)} / {self.intent.key} "
+                     "candidate with relaxed goals; applies on next load.")
         self.dismiss("saved")
 
     @on(Button.Pressed, "#keep")
