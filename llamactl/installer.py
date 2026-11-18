@@ -650,7 +650,8 @@ def plan_install(cfg: Config, recipe: Recipe, *, version: str = "",
         recipe: The engine recipe.
         version: ``--version`` pin (also marks the result pinned).
         backend: ``--backend`` override; "" picks from the detected host.
-        from_source: Build instead of downloading a release.
+        from_source: Build instead of downloading a release (implied when the
+            recipe ships no releases, e.g. ik_llama.cpp).
         serving: A gateway or session is running — activation stays with
             ``engines use`` afterwards.
         http: ``httpx.Client``-compatible object (a real client is made when None).
@@ -670,7 +671,7 @@ def plan_install(cfg: Config, recipe: Recipe, *, version: str = "",
     os_, arch = _os(), _arch()
     free = (disk_free or _disk_free)(_engine_dir(recipe.name))
 
-    if from_source:
+    if from_source or "release" not in recipe.methods:
         if "source" not in recipe.methods or not recipe.source:
             raise InstallError(f"{recipe.name} cannot be built from source")
         coarse = choose_backend(host, "", backend)
@@ -703,7 +704,9 @@ def plan_install(cfg: Config, recipe: Recipe, *, version: str = "",
                            current_before=_current_version(recipe.name),
                            config_change=_config_change(cfg, recipe),
                            prune=_planned_prunes(recipe.name, rel.tag), serving=serving)
-    raise InstallError(f"no {recipe.name} build for this machine: {'; '.join(errors)}")
+    hint = "; or build it with --from-source" if "source" in recipe.methods else ""
+    raise InstallError(f"no {recipe.name} build for this machine: "
+                       f"{'; '.join(errors)}{hint}")
 
 
 def _planned_prunes(name: str, keep: str) -> tuple[str, ...]:
