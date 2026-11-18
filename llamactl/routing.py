@@ -10,6 +10,7 @@ name is not resident.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
@@ -94,9 +95,10 @@ def rewrite_model(content_type: str, body: bytes, name: str) -> bytes:
 
     Engines take their own ref (``gpt-oss:20b``) while clients send the public served
     name (``ollama/gpt-oss-20b``); the supervisor rewrites the request before
-    forwarding. Only JSON object bodies are rewritten — re-serialised with every other
-    field kept; multipart and any other body come back unchanged (the multipart
-    form-field rewrite is deferred to the audio phase).
+    forwarding. JSON object bodies are re-serialised with every other field kept;
+    ``multipart/form-data`` bodies get a surgical replacement of the ``model`` form
+    part's content so binary file parts pass through untouched. Anything else comes
+    back unchanged.
 
     Args:
         content_type: The request's Content-Type header ("" when absent).
@@ -107,6 +109,8 @@ def rewrite_model(content_type: str, body: bytes, name: str) -> bytes:
         The rewritten body, or `body` unchanged.
     """
     ct = (content_type or "").lower()
+    if "multipart/form-data" in ct:
+        return _rewrite_multipart(content_type, body, name)
     if "application/json" not in ct and ct.split(";", 1)[0].strip():
         return body
     try:
@@ -117,6 +121,48 @@ def rewrite_model(content_type: str, body: bytes, name: str) -> bytes:
         return body
     data["model"] = name
     return json.dumps(data).encode()
+
+
+_MODEL_PART = re.compile(rb'name="?model"?')
+
+
+def _rewrite_multipart(content_type: str, body: bytes, name: str) -> bytes:
+    """The multipart `body` with the ``model`` form part's value replaced.
+
+    Parts are split on the declared boundary (which per RFC 2046 cannot occur
+    inside content) and only the part whose Content-Disposition names ``model``
+    is rebuilt; every other byte — binary file parts included — survives.
+
+    Args:
+        content_type: The Content-Type carrying the ``boundary`` parameter.
+        body: Raw request bytes.
+        name: The replacement model name (latin-1 encodable).
+
+    Returns:
+        The rewritten body, or `body` when no boundary/model part is found.
+    """
+    m = re.search(r'boundary="?([^";]+)"?', content_type)
+    if not m:
+        return body
+    try:
+        sep = b"--" + m.group(1).encode("latin-1")
+        payload = name.encode("latin-1")
+    except UnicodeEncodeError:
+        return body
+    parts = body.split(sep)
+    if len(parts) < 3:
+        return body
+    out = [parts[0]]
+    for part in parts[1:]:
+        head, delim, _ = part.partition(b"\r\n\r\n")
+        if delim and b"content-disposition" in head.lower() \
+                and _MODEL_PART.search(head):
+            # head keeps its leading CRLF; the part's trailing CRLF precedes
+            # the next boundary, so the replacement is value + CRLF.
+            out.append(head + b"\r\n\r\n" + payload + b"\r\n")
+        else:
+            out.append(part)
+    return sep.join(out)
 
 
 def auth_header(route: "Route", upstream: Upstream,
@@ -298,7 +344,7 @@ class Upstreams:
             # attached engines place their own and get the warning instead.
             self.budget.admit(self.cfg, route.served, footprint,
                               strict=managed)
-        before = self.budget.free_vram() \
+        before = (self.budget.free_vram(), self.budget.free_ram()) \
             if managed and self.budget is not None else None
         if managed:
             upstream.start()
@@ -309,13 +355,17 @@ class Upstreams:
             if upstream.max_concurrent > 0 else None
         return _Slot(upstream, route, managed, sem)
 
-    def _record_delta(self, served: str, before: int | None) -> None:
-        """Persist the VRAM a managed start actually used, when both reads ran."""
+    def _record_delta(self, served: str,
+                      before: tuple[int | None, int] | None) -> None:
+        """Persist the VRAM/RAM a managed start actually used, when read both sides."""
         if before is None or self.budget is None or self.store is None:
             return
-        after = self.budget.free_vram()
-        if after is not None:
-            self.store.record(served, max(0, before - after), 0)
+        vram_before, ram_before = before
+        vram_after, ram_after = self.budget.free_vram(), self.budget.free_ram()
+        vram = max(0, vram_before - vram_after) \
+            if vram_before is not None and vram_after is not None else 0
+        ram = max(0, ram_before - ram_after)
+        self.store.record(served, vram, ram)
 
     def release(self, route: Route) -> None:
         """End a lease: refresh the idle clock and free the concurrency slot.

@@ -220,8 +220,9 @@ def test_prepare_calls_admit_only_on_an_actual_load(tmp_path: Path) -> None:
 class _FakeBudget:
     """A `Budget` double: scripted `free_vram` answers, records `admit`."""
 
-    def __init__(self, frees: list[int]) -> None:
+    def __init__(self, frees: list[int], rams: list[int] | None = None) -> None:
         self._frees = iter(frees)
+        self._rams = iter(rams or [0] * len(frees))
         self.admitted: list[str] = []
 
     def admit(self, cfg: Config, served: str, need: Footprint,
@@ -234,11 +235,15 @@ class _FakeBudget:
         """The next scripted reading."""
         return next(self._frees)
 
+    def free_ram(self) -> int:
+        """The next scripted reading."""
+        return next(self._rams)
+
 
 def test_upstreams_admits_and_records_the_start_delta(tmp_path: Path) -> None:
-    """A managed start admits first, then persists the VRAM it actually used."""
+    """A managed start admits first, then persists the VRAM/RAM it used."""
     store = ResidencyStore(tmp_path / "residency.json")
-    fake = _FakeBudget([100, 70])
+    fake = _FakeBudget([100, 70], [1000, 400])
     started: list[bool] = []
     upstream = Upstream("http://127.0.0.1:1", "", lambda: started.append(True),
                         lambda: None)
@@ -247,7 +252,7 @@ def test_upstreams_admits_and_records_the_start_delta(tmp_path: Path) -> None:
     ups.acquire(_route(_hub_model("fake/m")))
     assert fake.admitted == ["fake/m"]
     assert started == [True]
-    assert store.get("fake/m") == Footprint(30, 0, "measured")
+    assert store.get("fake/m") == Footprint(30, 600, "measured")
 
 
 # ------------------------------------------------------------- unload re-checks

@@ -214,6 +214,17 @@ def vram_probe(bin_dir: str | os.PathLike | None = None,
     return probe
 
 
+def _mem_available() -> int:
+    """``/proc/meminfo`` MemAvailable in bytes; 0 when unreadable."""
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
 def _stack_names(cfg: Config) -> set[str]:
     """The served names the active stack reserves ("" = none)."""
     stack = cfg.stacks.get(cfg.active_stack)
@@ -229,6 +240,8 @@ class Budget:
 
     Args:
         probe: ``() -> (vram_total, vram_free) | None``; see `vram_probe`.
+        ram_probe: ``() -> free system RAM in bytes``; ``/proc/meminfo``
+            MemAvailable by default — used for managed-start RAM deltas.
         residents: ``() -> list[Residency]``, each carrying ``idle_s`` (busy/in-flight
             residents report ~0) and ``owned`` (llamactl loaded it).
         unload: Evict one `Residency` (router unload, upstream stop or engine unload);
@@ -246,16 +259,22 @@ class Budget:
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep,
                  settle_s: float = 10.0,
-                 warn: Callable[[str], None] | None = None) -> None:
+                 warn: Callable[[str], None] | None = None,
+                 ram_probe: Callable[[], int] = _mem_available) -> None:
         self._probe, self._residents, self._unload = probe, residents, unload
         self._clock, self._sleep, self._settle = clock, sleep, settle_s
         self._warn = warn or (lambda msg: print(f"warning: {msg}", file=sys.stderr))
+        self._ram_probe = ram_probe
         self._lock = threading.Lock()
 
     def free_vram(self) -> int | None:
         """Free VRAM now (None without a GPU), for start-delta measurements."""
         probed = self._probe()
         return probed[1] if probed is not None else None
+
+    def free_ram(self) -> int:
+        """Free system RAM now (bytes), for managed-start RAM deltas."""
+        return self._ram_probe()
 
     def admit(self, cfg: Config, target: str, need: Footprint, *,
               replaced: Sequence[str] = (), strict: bool) -> list[str]:

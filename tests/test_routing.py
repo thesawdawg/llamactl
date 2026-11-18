@@ -114,8 +114,12 @@ def test_rewrite_model_json_and_passthrough() -> None:
     body = json.dumps({"model": "fake/whis", "messages": [1], "n": 2}).encode()
     out = json.loads(routing.rewrite_model("application/json", body, "ref-x"))
     assert out == {"model": "ref-x", "messages": [1], "n": 2}
-    ct, mp = _multipart([("model", b"fake/whis", "")])
-    assert routing.rewrite_model(ct, mp, "ref-x") == mp      # deferred to the audio phase
+    ct, mp = _multipart([("model", b"fake/whis", ""),
+                         ("file", b"\x00\x01AUDIO\xff--x", "a.wav")])
+    out = routing.rewrite_model(ct, mp, "ref-x")
+    assert routing.request_model(ct, out) == "ref-x"
+    assert b"\x00\x01AUDIO\xff--x" in out                # binary content untouched
+    assert out.endswith(b"--BOUNDARY-xyz--\r\n")
     assert routing.rewrite_model("application/json", b"{not json", "ref-x") == b"{not json"
     assert routing.rewrite_model("application/json", b"[1]", "ref-x") == b"[1]"
 
@@ -339,7 +343,8 @@ def test_supervisor_forwards_prefixed_model_with_engine_key(
                 assert response.status_code == 200
                 assert response.json() == {"text": "hello"}
     headers = {k.lower(): v for k, v in _Echo.last_headers.items()}
-    assert _Echo.last_body == body                            # multipart bytes intact
+    assert routing.request_model(ct, _Echo.last_body) == "ref-fake/whis"
+    assert b"\x00\x01AUDIO\xff" in _Echo.last_body            # binary bytes intact
     assert headers.get("authorization") == "Bearer engine-key"
     assert "x-api-key" not in headers and "api-secret" not in str(headers)
     assert routed.engine.loaded == ["fake/whis"]
