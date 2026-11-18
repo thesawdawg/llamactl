@@ -858,6 +858,9 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
             sv.note("Tuning cancelled; no benchmarks launched or settings saved.")
             return EXIT_OK
     old = sv.cfg.preset(str(path), intent.key)
+    if note := tuner.oversize_note(tuner.profile_plan(intent, info, planning_host, base,
+                                                      sv.calibration), planning_host):
+        sv.note(f"note: {note}")
     sv.note(f"tuning {alias} for {intent.key}: up to {args.trials} trials, each launches "
             "llama-server (Ctrl-C cancels)")
     try:

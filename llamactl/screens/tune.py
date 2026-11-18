@@ -834,7 +834,10 @@ class TuneScreen(ModalScreen[str | None]):
                  f"the reviewed baseline ({plan.verdict}, {plan.ctx_per_slot} ctx) needs "
                  f"{plan.budget.total() / GB:.1f} GB")
         if refusal is None:
-            self._say_pre(Text(f"Pre-flight ok: {facts}.", style="green"))
+            t = Text(f"Pre-flight ok: {facts}.", style="green")
+            if note := tuner.oversize_note(plan, h):
+                t.append(f"\nNote: {note}.", style="yellow")
+            self._say_pre(t)
             return self.start()
         self.state = REFUSED
         t = Text(f"Pre-flight refused: {refusal}\n", style="red")

@@ -20,7 +20,7 @@ from llamactl.measure import ERR_ARGS, ERR_OOM, Measurement
 from llamactl import actions
 from llamactl.tuner import (HOW_CTX_DOWN, HOW_KV_Q8, HOW_MOE_BACK, HOW_MORE_RAM, HOW_PLAN,
                             HOW_SPILL, HOW_THREADS, Candidate, SearchSpace, TrialEvent,
-                            TuneResult, preflight, slow_prompt_note, tune)
+                            TuneResult, oversize_note, preflight, slow_prompt_note, tune)
 
 GB = 1e9
 
@@ -289,9 +289,12 @@ def test_preflight_by_verdict(dense27b: ModelInfo) -> None:
     host = _host()
     spill = _plan(dense27b, host, "agent")
     assert spill.verdict == "GPU+CPU" and preflight(spill, host) is None
-    low = _host(ram_gb=2)
+    low = _host()
+    low.ram_free = int(2 * GB)                          # other processes hold the memory
     low.gpus = [Device.of("CUDA0", "G0", int(16 * GB), int(6 * GB))]
-    assert "free VRAM + RAM" in preflight(spill, low)
+    assert "free VRAM + RAM" in preflight(spill, low) and "held by other" in preflight(spill, low)
+    small = _host(ram_gb=2)                             # the baseline is bigger than the machine
+    assert preflight(spill, small) is None and "steps down" in oversize_note(spill, small)
     cpu = _host(0)
     cplan = _plan(_info(4e9, 32, 8, 8192), cpu)
     assert cplan.verdict == "CPU" and preflight(cplan, cpu) is None

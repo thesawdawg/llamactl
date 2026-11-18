@@ -1305,12 +1305,23 @@ def slow_prompt_note(info: ModelInfo, profile: Profile, benchmark: str) -> str:
     return ""
 
 
-def preflight(plan: Plan, host: Host) -> str | None:
-    """Refuse a tune when free memory is clearly below what the plan needs.
+def _preflight_pool(plan: Plan, host: Host) -> tuple[int, int, str]:
+    """The memory pool a plan draws from: (free bytes, total bytes, name)."""
+    if plan.verdict == VERDICT_CPU or not host.gpus or host.unified:
+        return host.ram_free, host.ram_total, "RAM"
+    if plan.verdict == VERDICT_GPU:
+        return host.vram_free, host.vram_total, "VRAM"
+    return host.vram_free + host.ram_free, host.vram_total + host.ram_total, "VRAM + RAM"
 
-    "Clearly" means below ``PREFLIGHT_MARGIN`` (90%) of the plan's budget, since the
-    estimate is not exact. Fully-GPU plans are checked against free VRAM, GPU+CPU plans
-    against free VRAM plus free RAM, CPU plans (and unified memory) against free RAM.
+
+def preflight(plan: Plan, host: Host) -> str | None:
+    """Refuse a tune when other processes hold the memory the plan needs.
+
+    "Clearly short" means free memory below ``PREFLIGHT_MARGIN`` (90%) of the plan's
+    budget, since the estimate is not exact. Fully-GPU plans are checked against VRAM,
+    GPU+CPU plans against VRAM plus RAM, CPU plans (and unified memory) against RAM. A plan
+    larger than the pool's total is not refused: unloading would not help, and the search
+    steps down from it (see `oversize_note`).
 
     Args:
         plan: The plan about to be tuned.
@@ -1322,16 +1333,31 @@ def preflight(plan: Plan, host: Host) -> str | None:
     need = plan.budget.total()
     if plan.verdict == VERDICT_NO:
         return f"the plan needs {need / GB:.1f} GB, more than this machine has"
-    if plan.verdict == VERDICT_CPU or not host.gpus or host.unified:
-        pool, where = host.ram_free, "free RAM"
-    elif plan.verdict == VERDICT_GPU:
-        pool, where = host.vram_free, "free VRAM"
-    else:
-        pool, where = host.vram_free + host.ram_free, "free VRAM + RAM"
-    if pool < need * PREFLIGHT_MARGIN:
-        return (f"needs about {need / GB:.1f} GB but only {pool / GB:.1f} GB {where} is "
-                "available; stop or unload other models first")
-    return None
+    free, total, where = _preflight_pool(plan, host)
+    if free >= need * PREFLIGHT_MARGIN or total < need * PREFLIGHT_MARGIN:
+        return None
+    return (f"needs about {need / GB:.1f} GB but only {free / GB:.1f} GB free {where} is "
+            f"available ({(total - free) / GB:.1f} GB held by other processes); stop or "
+            "unload other models first")
+
+
+def oversize_note(plan: Plan, host: Host) -> str:
+    """Explain a reviewed baseline that is larger than the machine's memory.
+
+    Args:
+        plan: The plan of the reviewed baseline.
+        host: Host snapshot.
+
+    Returns:
+        A note when the plan needs more than the pool's total, else "".
+    """
+    need = plan.budget.total()
+    free, total, where = _preflight_pool(plan, host)
+    if plan.verdict == VERDICT_NO or total >= need * PREFLIGHT_MARGIN:
+        return ""
+    return (f"the reviewed settings need about {need / GB:.1f} GB, more than the "
+            f"{total / GB:.1f} GB {where} this machine has; the baseline will likely fail and "
+            "the search steps down to a smaller context or placement")
 
 
 # --------------------------------------------------------------------------- the real runner
