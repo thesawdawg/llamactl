@@ -225,6 +225,7 @@ class LlamaCtl(App):
         self._gwstate: Label
         self._nav: NavBar | None = None   # test harnesses may mount views without the bar
         self._engine_asked = False         # the engine picker was pushed at most once
+        self._engine_pending: list | None = None  # detection done, waiting on the host
 
     @property
     def engine(self) -> str:
@@ -444,6 +445,9 @@ class LlamaCtl(App):
         for v in self.views.values():
             v.on_host(host)
         self.maybe_ask_wsl_ram()
+        if self._engine_pending is not None and host.ram_total:
+            statuses, self._engine_pending = self._engine_pending, None
+            self._push_engine_picker(statuses)
 
     def maybe_ask_wsl_ram(self) -> None:
         """Ask once how much RAM Windows has, when running under WSL.
@@ -1131,11 +1135,22 @@ class LlamaCtl(App):
                 self.cfg.tui_engine = ""
                 self._show_engine()
             if len(usable) >= 2:
-                from .screens.engine_picker import EnginePickerScreen
-                self.push_screen(EnginePickerScreen(statuses, self.host, self.engine),
-                                 self.set_engine)
+                if not self.host.ram_total:
+                    # The verdicts need real VRAM/RAM; the first host snapshot
+                    # lands in `_host_update`, which pushes the picker then.
+                    self._engine_pending = statuses
+                    return
+                self._push_engine_picker(statuses)
 
         self.run_bg(work, label="Detecting engines", done=done, quiet=True)
+
+    def _push_engine_picker(self, statuses: list) -> None:
+        """Open the engine picker unless a choice landed meanwhile."""
+        if self.cfg.tui_engine:
+            return
+        from .screens.engine_picker import EnginePickerScreen
+        self.push_screen(EnginePickerScreen(statuses, self.host, self.engine),
+                         self.set_engine)
 
     def set_engine(self, name: str | None) -> None:
         """Switch the session engine (persisted); refused while any model is loaded.

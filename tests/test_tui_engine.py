@@ -91,6 +91,23 @@ async def test_maybe_pick_engine_pushes_picker(ui_env: SimpleNamespace,
         assert not isinstance(app2.screen, EnginePickerScreen)
 
 
+async def test_picker_waits_for_the_host(ui_env: SimpleNamespace,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """Detection finishing before the host snapshot defers the picker; it opens once
+    RAM/VRAM are known, so card verdicts never see a 0-resource host."""
+    from llamactl.screens.engine_picker import EnginePickerScreen
+    monkeypatch.setattr(engines_mod, "detect_all",
+                        lambda cfg: [_status("llamacpp"), _status("ik_llamacpp")])
+    app = _app(ui_env.cfg)
+    async with app.run_test() as pilot:
+        assert await _wait(pilot, lambda: isinstance(app.screen, EnginePickerScreen)
+                           or app._engine_pending is not None)
+        if not isinstance(app.screen, EnginePickerScreen):
+            # Detection won the race: the picker is parked until the host lands.
+            app._host_update(ui_env.host)
+            assert await _wait(pilot, lambda: isinstance(app.screen, EnginePickerScreen))
+
+
 def test_visible_filters_to_session_engine(ui_env: SimpleNamespace,
                                            monkeypatch: pytest.MonkeyPatch) -> None:
     """A model row is shown only when the session engine is among its candidates."""
