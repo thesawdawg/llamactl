@@ -21,6 +21,7 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Label, RichLog, Static
 
 from .. import engines, installer
+from ..engines.cards import CARDS
 from ..engines.recipes import RECIPES, Recipe
 from .confirm import ConfirmScreen
 
@@ -151,6 +152,8 @@ class EnginesScreen(Screen[None]):
     ]
     CSS = """
     EnginesScreen #e_table { height: 1fr; }
+    EnginesScreen #e_card { height: 8; border: round $line; padding: 0 1;
+        border-title-color: $muted; }
     EnginesScreen #e_log { height: 10; border: round $line;
         border-title-color: $muted; display: none; }
     EnginesScreen #e_log.open { display: block; }
@@ -167,6 +170,7 @@ class EnginesScreen(Screen[None]):
         yield Header()
         with Vertical():
             yield DataTable(id="e_table", cursor_type="row")
+            yield Static(id="e_card")
             yield RichLog(id="e_log", markup=False)
             yield Static("i install   u update   r roll back   x uninstall   "
                          "Esc close", id="e_hint")
@@ -225,6 +229,8 @@ class EnginesScreen(Screen[None]):
             self._names.append(name)
             table.add_row(label, state, sources.get(name, ""), installed, "",
                           "yes" if name in RECIPES else "-", key=name)
+        self._show_card(self._names[table.cursor_row]
+                        if self._names else "")
 
     def _newest_filled(self, newest: dict[str, str]) -> None:
         """Fill the NEWEST column when the check returns."""
@@ -232,6 +238,35 @@ class EnginesScreen(Screen[None]):
         for row, name in enumerate(self._names):
             if name in newest:
                 table.update_cell_at((row, 4), newest[name] or "-")
+
+    # -- guide card ------------------------------------------------------------
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        """Show the highlighted engine's guide card."""
+        self._show_card(self._names[event.cursor_row]
+                        if 0 <= event.cursor_row < len(self._names) else "")
+
+    def _show_card(self, name: str) -> None:
+        """Render `name`'s card: the hardware verdict tag then the fact lines."""
+        w = self.query_one("#e_card", Static)
+        label = engines.KNOWN.get(name, name)
+        card = CARDS.get(name)
+        if card is None:
+            w.border_title = "about"
+            w.update(f"[b]{label}[/]\n[$muted]no guide entry yet[/]")
+            return
+        rec, why = card.verdict(self.app.host)
+        tag = ("[b $success]● recommended[/]" if rec
+               else "[b $warning]○ not recommended[/]")
+        w.border_title = f"about {label}"
+        w.update("\n".join([
+            f"{tag}  [$muted]{why}[/]",
+            card.blurb,
+            f"[$accent]good   [/]{'; '.join(card.strengths)}",
+            f"[$accent]watch  [/]{'; '.join(card.weaknesses)}",
+            f"[$accent]use    [/]{card.use}",
+            f"[$accent]models [/]{card.models}",
+        ]))
 
     # -- actions --------------------------------------------------------------
 
