@@ -12,8 +12,8 @@ from typing import Callable, Mapping
 from .. import onboarding
 from ..config import Config
 from ..credentials import get_key as _get_key
-from . import audiocpp, ik_llamacpp, koboldcpp, llamacpp, ollama, sdcpp, strata, \
-    whisper
+from . import audiocpp, generic, ik_llamacpp, koboldcpp, llamacpp, ollama, sdcpp, \
+    strata, whisper
 from .base import (CAPS, TIERS, Engine, EngineInfo, EngineModel, Residency, Upstream,
                    validate_settings)
 
@@ -93,7 +93,11 @@ def _missing_problems(name: str, cfg: Config) -> tuple[str, ...]:
         return (f"{KNOWN[name]} is not installed; install it with "
                 f"`llamactl engines install {name}` or set engines.{name}.bin_dir "
                 "and engines.{name}.models_dir",)
-    return (f"{KNOWN[name]} was not found",)
+    block = cfg.engines.get(name)
+    if block is not None and block.command:
+        bad = generic.problems(block)
+        return tuple(bad) if bad else (f"{name} was not found",)
+    return (f"{KNOWN.get(name, name)} was not found",)
 
 
 def detect_all(cfg: Config, *,
@@ -115,22 +119,29 @@ def detect_all(cfg: Config, *,
     """
     impl = dict(IMPLEMENTED if implemented is None else implemented)
     names = [n for n in KNOWN if n == "llamacpp" or n in cfg.engines]
+    names += [n for n, block in cfg.engines.items()
+              if n not in KNOWN and block.command]      # generic argv engines
     out: list[EngineStatus] = []
     for name in names:
         block = cfg.engines.get(name)
         enabled = block.enabled if block is not None else True
         key_set = bool(get_key(name))
+        label = KNOWN.get(name, name)
         if not enabled:
-            out.append(EngineStatus(name, KNOWN[name], False, name in impl, None, key_set))
+            out.append(EngineStatus(name, label, False,
+                                    name in impl or name not in KNOWN, None,
+                                    key_set))
             continue
         factory = impl.get(name)
+        if factory is None and name not in KNOWN:
+            factory = lambda n=name: generic.Generic(n)
         if factory is None:
-            out.append(EngineStatus(name, KNOWN[name], True, False, None, key_set,
+            out.append(EngineStatus(name, label, True, False, None, key_set,
                                     (LATER_PHASE,)))
             continue
         engine = factory()
         info = engine.detect(cfg)
-        out.append(EngineStatus(name, KNOWN[name], True, True, info, key_set,
+        out.append(EngineStatus(name, label, True, True, info, key_set,
                                 info.problems if info is not None else
                                 _missing_problems(name, cfg),
                                 engine if info is not None else None))

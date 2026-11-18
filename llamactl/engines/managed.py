@@ -131,6 +131,15 @@ class ManagedServer:
         """The live process `upstream` may adopt (per-model by default)."""
         return self._book.live(ref)
 
+    def launch_env(self, cfg: Config) -> dict[str, str] | None:
+        """The environment for the launched process; None inherits the parent's."""
+        return None
+
+    def missing_hint(self) -> str:
+        """The fix text inside the "not installed" `GatewayError`."""
+        return (f"llamactl engines install {self.install}" if self.install
+                else f"set engines.{self.name}.bin_dir")
+
     def estimate(self, entry: Proc) -> tuple[int, int]:
         """(vram, ram) estimate for a tracked process with no measurement."""
         try:
@@ -190,9 +199,8 @@ class ManagedServer:
         """
         d = self.bin_dir(cfg)
         if d is None:
-            hint = (f"llamactl engines install {self.install}" if self.install
-                    else f"set engines.{self.name}.bin_dir")
-            raise GatewayError(f"{self.name} is not installed ({hint})")
+            raise GatewayError(f"{self.name} is not installed "
+                               f"({self.missing_hint()})")
         ref = self.proc_ref(model)
         live = self.reuse(ref)
         if live is not None:
@@ -211,7 +219,8 @@ class ManagedServer:
             LOG_DIR.mkdir(parents=True, exist_ok=True)
             with log.open("ab") as fh:
                 p = self._popen(argv, stdout=fh, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
+                                stdin=subprocess.DEVNULL, start_new_session=True,
+                                env=self.launch_env(cfg))
             proc = Proc(ref, served, p.pid, port, url, "", str(log), self._clock())
             self._book.put(proc)
             timeout = health_timeout(model.size)

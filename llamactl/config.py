@@ -401,6 +401,11 @@ class EngineSettings:
         bin: Binary path of a managed engine.
         bin_dir: Folder holding a managed engine's binaries.
         models_dir: Folder the engine stores or loads models in.
+        command: Generic-engine argv template (``{model}``/``{port}``/``{host}``
+            placeholders); non-empty marks the block as a generic engine (22.8).
+        health: Generic-engine readiness path (``/v1/models``), probed on the port.
+        caps: Endpoint capabilities the generic engine serves.
+        env: Extra environment variables for the generic launch.
     """
 
     enabled: bool = True
@@ -408,6 +413,10 @@ class EngineSettings:
     bin: str = ""
     bin_dir: str = ""
     models_dir: str = ""
+    command: tuple[str, ...] = ()
+    health: str = ""
+    caps: tuple[str, ...] = ()
+    env: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Any) -> "EngineSettings":
@@ -426,7 +435,16 @@ class EngineSettings:
         for f in fields(cls):
             if f.name not in data:
                 continue
-            want, v = type(getattr(base, f.name)), data[f.name]
+            v = data[f.name]
+            if f.name in ("command", "caps"):
+                if isinstance(v, (list, tuple)):
+                    out[f.name] = tuple(str(x) for x in v)
+                continue
+            if f.name == "env":
+                if isinstance(v, dict):
+                    out[f.name] = {str(k): str(x) for k, x in v.items()}
+                continue
+            want = type(getattr(base, f.name))
             try:
                 out[f.name] = (_parse_bool(v, getattr(base, f.name)) if want is bool
                                else want(v))

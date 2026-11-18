@@ -459,11 +459,13 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 44 - Generic adapter and Lemonade (SPEC 22.8)
 
-- [ ] `engines/generic.py`: argv templates with `{model}`/`{port}`/`{host}` validated,
+- [x] `engines/generic.py`: argv templates with `{model}`/`{port}`/`{host}` validated,
   health path, caps, `models_dir`, `env`; no shell strings
+- [x] Focused checks: template validation and argv rendering
 - [ ] `engines/lemonade.py` (attached): verify HTTP list/status endpoints, then models and
-  routing
-- [ ] Focused checks: template validation and argv rendering
+  routing — deferred: Lemonade is AMD ROCm-oriented and the reference host is CUDA
+- [ ] Owner: define a real `engines.<name>.command` block (e.g. hipfire) and serve
+  a model through the gateway
 
 ## Phase 45 - connect (SPEC 22.10)
 

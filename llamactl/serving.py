@@ -45,6 +45,30 @@ def http_health(url: str, timeout: float = HEALTH_PROBE_TIMEOUT) -> str:
     return STATE_READY if code == 200 else STATE_LOADING if code == 503 else STATE_DOWN
 
 
+def path_health(path: str) -> Callable[[str], str]:
+    """An `http_health`-shaped probe for engines with a different readiness path.
+
+    Args:
+        path: The readiness endpoint (``/v1/models``); a 200 answers "ready".
+
+    Returns:
+        A ``url -> state`` probe (503 reads as "loading", errors as "down").
+    """
+    clean = "/" + path.lstrip("/")
+
+    def probe(url: str) -> str:
+        """The server's readiness on `clean` (200 ready, 503 loading, else down)."""
+        try:
+            code = httpx.get(f"{url.rstrip('/')}{clean}",
+                             timeout=HEALTH_PROBE_TIMEOUT).status_code
+        except httpx.HTTPError:
+            return STATE_DOWN
+        return STATE_READY if code == 200 else \
+            STATE_LOADING if code == 503 else STATE_DOWN
+
+    return probe
+
+
 @dataclass(frozen=True)
 class ServingSnapshot:
     """The gateway and the standalone servers at one moment.

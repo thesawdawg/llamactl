@@ -1343,8 +1343,8 @@ Additive keys in config v3 (unknown keys are already ignored, so no version bump
   "ollama":   { "enabled": true, "url": "http://127.0.0.1:11434" },
   "strata":   { "enabled": true, "bin": "", "models_dir": "" },
   "sdcpp":    { "enabled": true, "bin_dir": "" },
-  "generic":  [ { "name": "hipfire", "command": ["hipfire", "serve", "{model}", "--port", "{port}"],
-                  "health": "/v1/models", "caps": ["chat"], "models_dir": "~/.hipfire/models" } ]
+  "hipfire":  { "command": ["hipfire", "serve", "{model}", "--port", "{port}"],
+                "health": "/v1/models", "caps": ["chat"], "models_dir": "~/.hipfire/models" }
 },
 "gateway": { "evict": "owned" }
 ```
@@ -1564,11 +1564,16 @@ Each engine lists its control surface, what llamactl does with it, and what must
   qwen3_tts/asr, voxcpm2, yue2, parakeet_asr, ...). Caps: speech, transcribe.
   `engines/managed.py` + `engines/procs.py` hold the shared process registry and the
   Engine-protocol base these three adapters are built on.
-- **Generic adapter** (managed). A config block with `command` (template with `{model}`,
-  `{port}`, `{host}`), `health` path, `caps`, `models_dir` and optional `env`. Covers hipfire,
-  TensorFold, Basalt and future single-GPU engines without code. llamactl validates the
-  template (both `{model}` and `{port}` present) and refuses shell strings: `command` is an
-  argv list.
+- **Generic adapter** (managed, `engines/generic.py`). Any `engines.<name>` block
+  carrying a `command` argv list becomes a managed engine — no code needed for
+  hipfire, TensorFold, Basalt or future single-GPU servers. The template substitutes
+  `{model}` (the model path), `{port}` and `{host}` (always 127.0.0.1); both
+  `{model}` and `{port}` are required and the block stays an argv list, never a
+  shell string. `health` names the readiness path probed on the port, `caps` the
+  endpoints it serves, `models_dir` the scanned model folder (kind from caps),
+  `env` extra launch environment. `command[0]` resolves through PATH or as a file;
+  template/binary problems show on the `engines` row. Served as `<name>/<alias>`,
+  one managed process per model through ProcBook like the other adapters.
 
 ### 22.9 CLI and TUI
 
