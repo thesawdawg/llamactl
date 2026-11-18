@@ -515,5 +515,18 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] sd.cpp, whisper.cpp and audio.cpp recipes (verified asset names/CMake targets
   against the upstream repos; sd.cpp Linux has no CUDA release — vulkan or
   `--from-source`)
-- [ ] Later phases add their recipes: Strata (40), TabbyAPI venv (42), KoboldCpp (43),
-  Lemonade (44)
+- [ ] Later phases add their recipes: TabbyAPI venv (42), Lemonade (44)
+- [x] Strata (40) and KoboldCpp (43) recipes
+
+## Phase 49 - Engine-first TUI
+
+- [x] `tui_engine` config field: the session engine, persisted on explicit pick
+- [x] `EnginePickerScreen` at launch when >= 2 usable engines and no saved pick;
+  a saved pick that went unusable asks again (config file kept)
+- [x] `app.engine` scopes serving, tuning, planning and preset editing; Engines
+  screen `s` switches it, refused while any model/session is loaded
+- [x] Models view filters to models the session engine can serve; llama.cpp-only
+  actions (plan/profile edit) refuse with a reason on other engines; tuning is
+  offered for the llama.cpp family only
+- [ ] Owner: launch with two engines installed, pick one, confirm restart skips
+  the picker and switching is refused while a model is loaded

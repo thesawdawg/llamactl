@@ -80,3 +80,10 @@ class BaseView(Widget):
 
     def on_config_changed(self) -> None:
         """Settings were saved (folders, headroom, gateway settings, default intent)."""
+
+    def on_engine_changed(self, name: str) -> None:
+        """The session engine was switched.
+
+        Args:
+            name: The newly selected engine key.
+        """

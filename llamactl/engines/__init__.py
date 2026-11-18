@@ -50,6 +50,11 @@ IMPLEMENTED: dict[str, Callable[[], Engine]] = {
 
 LATER_PHASE = "support lands in a later phase"
 
+# Engines that take the llama.cpp Profile dialect (`build_command` renders their argv and the
+# tuner can benchmark them). Other engines serve through routing but get no Profile editor or
+# tune flow — their knobs live in `Preset.settings` and the engine's own config block.
+LLAMA_FAMILY: frozenset[str] = frozenset({"llamacpp", "ik_llamacpp"})
+
 
 @dataclass(frozen=True)
 class EngineStatus:

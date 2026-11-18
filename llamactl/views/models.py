@@ -14,7 +14,7 @@ from textual.widgets import Button, DataTable, Static
 
 from .. import actions, engines as engines_mod, hf, planner, support
 from ..command import build_command, command_string
-from ..config import ModelEntry, Preset, Profile
+from ..config import Preset, Profile
 from ..fmt import FITS_STYLE, human, params_str
 from ..gguf import ModelInfo
 from ..goals import TuningGoals
@@ -195,8 +195,9 @@ class ModelsView(BaseView):
                         done=self._engines_ready, quiet=True)
 
     def _engines_ready(self, engines: dict[str, tuple[str, ...]]) -> None:
-        """Engine candidates arrived: the detail pane shows the picker hint."""
+        """Engine candidates arrived: re-filter rows and show the picker hint."""
         self._engines = engines
+        self._refilter()
         self.update_detail()
 
     # -- accessors ---------------------------------------------------------------------
@@ -259,15 +260,39 @@ class ModelsView(BaseView):
                           path not in self._unreadable or info is not None, info),
                 preset_text(st), speed_label(self.app.cfg.preset(path, st.name)))
 
+    def _visible(self, path: str) -> bool:
+        """True when the session engine can serve this model file.
+
+        llama.cpp serves every GGUF in the library (its candidates fill lazily, so it is
+        always shown); for any other engine the path must appear in its detected
+        candidates. Engines whose models are not files never list a file here.
+        """
+        eng = self.app.engine
+        return eng == "llamacpp" or eng in self._engines.get(path, ())
+
     def _row(self, p: Path) -> None:
-        """Insert or update one row, in place by key."""
+        """Insert or update one row, in place by key; hidden when the engine can't serve it."""
         key, t = str(p), self.model_table
+        if not self._visible(key):
+            if key in t.rows:
+                t.remove_row(key)
+            return
         cells = self._cells(key)
         if key in t.rows:
             for col, v in zip([c for _, c in COLUMNS], cells):
                 t.update_cell(key, col, v, update_width=True)
         else:
             t.add_row(*cells, key=key)
+
+    def _refilter(self) -> None:
+        """Re-render every known row against the current engine, keeping scan state.
+
+        Unlike `on_models` this does not clear `_unreadable`: the file list did not
+        change, so no header will be re-read to repopulate it.
+        """
+        for p in self.app.models:
+            self._row(p)
+        self._empty_state()
 
     def _empty_state(self) -> None:
         """Show a one-line hint when there are no models."""
@@ -278,6 +303,10 @@ class ModelsView(BaseView):
                    f"No models found in {', '.join(a.cfg.model_dirs) or '(no folders set)'}. "
                    "Add a folder in Settings (5) or download one in Discover (4).")
         w = self.query_one("#m_empty", Static)
+        if not msg and not self.model_table.row_count and self.app.engine != "llamacpp":
+            label = engines_mod.KNOWN.get(self.app.engine, self.app.engine)
+            msg = (f"No models {label} can serve. Switch engines on the Engines "
+                   "screen (home, e).")
         w.update(msg)
         w.display = bool(msg)
 
@@ -321,6 +350,11 @@ class ModelsView(BaseView):
             if k in self.model_table.rows:
                 self._row(Path(k))
         self.update_detail()
+
+    def on_engine_changed(self, name: str) -> None:
+        """The session engine changed: re-filter the rows and replan."""
+        self._refilter()
+        self.plan_async()
 
     def on_config_changed(self) -> None:
         """Headroom or the default profile changed: replan."""
@@ -446,12 +480,9 @@ class ModelsView(BaseView):
             ram = (f"; experts {human(sum(info.expert_bytes))} of {human(info.size)} "
                    "can live in RAM" if info.expert_bytes else "")
             t.append(f"\nMoE: {info.expert_count} experts{used}{ram}")
-        engines = self._engines.get(model, ())
-        ent_engine = ent.engine if ent is not None and ent.engine else "llamacpp"
-        if len(engines) > 1:
-            t.append(f"\nserve via {engines_mod.KNOWN.get(ent_engine, ent_engine)} "
-                     f"(E changes; options: {', '.join(engines_mod.KNOWN.get(e, e) for e in engines)})",
-                     style="cyan")
+        if self.app.engine != "llamacpp":
+            t.append(f"\nserve via {engines_mod.KNOWN.get(self.app.engine, self.app.engine)} "
+                     "(session engine; switch on the Engines screen)", style="cyan")
         s = a.support.check(info.architecture, a.build)
         if s.blocks:
             t.append(f"\n{s.reason()}", style="red")
@@ -604,7 +635,7 @@ class ModelsView(BaseView):
     def action_plan(self) -> None:
         """Show the plan of the highlighted intent."""
         got = self._need_intent()
-        if got is None:
+        if got is None or not self._family_ok("Planning"):
             return
         model, info, key = got
         a = self.app
@@ -624,36 +655,32 @@ class ModelsView(BaseView):
 
         a.push_screen(screen, done)
 
+    def _family_ok(self, what: str) -> bool:
+        """Refuse actions that only make sense for the llama.cpp profile dialect.
+
+        Args:
+            what: Verb for the message ("tuning", "planning", "profile editing").
+
+        Returns:
+            Whether the session engine is a llama.cpp-family engine.
+        """
+        eng = self.app.engine
+        if eng in engines_mod.LLAMA_FAMILY:
+            return True
+        self.say(f"{what} is a llama.cpp-family feature, not available for "
+                 f"{engines_mod.KNOWN.get(eng, eng)}")
+        return False
+
     def action_edit(self) -> None:
         """Edit the highlighted intent's preset (a missing one starts from the plan)."""
         got = self._need_intent()
-        if got:
+        if got and self._family_ok("Profile editing"):
             self.edit(got[0], got[2])
 
     def action_pick_engine(self) -> None:
-        """Cycle the serving engine of the highlighted model through its candidates."""
-        model = self.selected_model()
-        if model is None:
-            return self.say("No model selected.")
-        engines = self._engines.get(model, ())
-        if len(engines) < 2:
-            return self.say("Only llama.cpp can serve this model "
-                            "(install another engine to choose).")
-        a = self.app
-        ent = a.cfg.models.get(model)
-        if ent is None:
-            ent = a.cfg.models[model] = ModelEntry(alias=a.alias_of(model))
-        current = ent.engine if ent.engine else "llamacpp"
-        nxt = engines[(engines.index(current) + 1) % len(engines)] \
-            if current in engines else engines[0]
-        ent.engine = "" if nxt == "llamacpp" else nxt
-        try:
-            a.cfg.save()
-        except OSError as e:
-            return a.fail(f"cannot save the config: {e}")
-        self.say(f"{a.alias_of(model)} will be served by {engines_mod.KNOWN.get(nxt, nxt)} "
-                 f"as {nxt + '/' + a.alias_of(model) if nxt != 'llamacpp' else a.alias_of(model)}")
-        self.update_detail()
+        """Open the Engines screen: the session engine is picked there."""
+        from ..screens.engines import EnginesScreen
+        self.app.push_screen(EnginesScreen())
 
     def action_guide(self) -> None:
         """Open the MoE guide."""
@@ -730,15 +757,15 @@ class ModelsView(BaseView):
                                         old.profile if old else None, new,
                                         "Advanced settings draft."), accepted)
 
-        ent = a.cfg.models.get(model)
         a.push_screen(PresetEditor(a.cfg, prof, a.host, info, f"{a.alias_of(model)} - {key}",
                                    intent=by_key[key], apply_plan=old is None,
                                    calibration=a.calibration,
-                                   engine=ent.engine if ent is not None and ent.engine
-                                   else "llamacpp"), done)
+                                   engine=a.engine), done)
 
     def action_edit_default(self) -> None:
         """Edit the default profile every plan starts from."""
+        if not self._family_ok("Profile editing"):
+            return
         a = self.app
 
         def done(new) -> None:

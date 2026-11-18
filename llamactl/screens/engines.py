@@ -144,6 +144,7 @@ class EnginesScreen(Screen[None]):
     """
 
     BINDINGS = [
+        Binding("s", "select", "Use this session"),
         Binding("i", "install", "Install"),
         Binding("u", "update", "Update"),
         Binding("r", "rollback", "Roll back"),
@@ -172,8 +173,8 @@ class EnginesScreen(Screen[None]):
             yield DataTable(id="e_table", cursor_type="row")
             yield Static(id="e_card")
             yield RichLog(id="e_log", markup=False)
-            yield Static("i install   u update   r roll back   x uninstall   "
-                         "Esc close", id="e_hint")
+            yield Static("s use this session   i install   u update   r roll back   "
+                         "x uninstall   Esc close", id="e_hint")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -207,6 +208,7 @@ class EnginesScreen(Screen[None]):
     def _fill(self, result: tuple) -> None:
         """Populate the table."""
         statuses, self._installed, sources = result
+        self._statuses = statuses
         table = self.query_one("#e_table", DataTable)
         table.clear()
         self._names = []
@@ -227,6 +229,8 @@ class EnginesScreen(Screen[None]):
                 f"{v.version}{'*' if v.current else ''}{' p' if v.pinned else ''}"
                 for v in vers) or "-"
             self._names.append(name)
+            if name == self.app.engine:
+                state = "in use" if state in ("found", "not configured") else f"{state} · in use"
             table.add_row(label, state, sources.get(name, ""), installed, "",
                           "yes" if name in RECIPES else "-", key=name)
         self._show_card(self._names[table.cursor_row]
@@ -281,6 +285,18 @@ class EnginesScreen(Screen[None]):
         w = self.query_one("#e_log", RichLog)
         w.add_class("open")
         w.write(line)
+
+    def action_select(self) -> None:
+        """Scope the TUI session to the highlighted engine (persisted)."""
+        name = self._engine_name()
+        if not name:
+            return
+        st = getattr(self, "_statuses", {}).get(name)
+        if st is not None and st.info is None:
+            return self.app.say(f"{engines.KNOWN.get(name, name)} is not usable "
+                                f"({st.problems[0] if st.problems else 'not found'})")
+        self.app.set_engine(name)
+        self._reload()
 
     def action_install(self) -> None:
         """Install the highlighted recipe."""

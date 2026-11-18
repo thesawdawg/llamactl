@@ -478,7 +478,8 @@ class ModelWorkspace(Screen[None]):
         self.app.push_screen(PresetEditor(self.app.cfg, profile, self.app.host, self.info,
                                           f"{self.app.alias_of(self.model)} / {self.key}",
                                           intent=by_key[self.key], apply_plan=old is None,
-                                          calibration=self.app.calibration, goals=goals), edited)
+                                          calibration=self.app.calibration, goals=goals,
+                                          engine=self.app.engine), edited)
 
     @on(Button.Pressed, "#workspace_delete")
     def delete_model(self) -> None:

@@ -147,6 +147,7 @@ class LlamaCtl(App):
     #main { width: 1fr; height: 1fr; }
     #main > * { height: 1fr; }
     #statusbar { height: 1; padding: 0 1; background: $surface; }
+    #engine { width: auto; height: 1; color: $accent; padding-right: 2; }
     #status { width: 1fr; height: 1; }
     #gwstate { width: auto; height: 1; color: $text-muted; }
 
@@ -223,6 +224,12 @@ class LlamaCtl(App):
         self._status: Label
         self._gwstate: Label
         self._nav: NavBar | None = None   # test harnesses may mount views without the bar
+        self._engine_asked = False         # the engine picker was pushed at most once
+
+    @property
+    def engine(self) -> str:
+        """The session engine: the TUI's model list, presets and actions are scoped to it."""
+        return self.cfg.tui_engine or "llamacpp"
 
     # ------------------------------------------------------------------ shell
 
@@ -237,6 +244,7 @@ class LlamaCtl(App):
                     self.views[name] = v
                     yield v
         with Horizontal(id="statusbar"):
+            yield Label("", id="engine")
             yield Label("", id="status")
             yield Label("", id="gwstate")
         yield Footer(compact=True)
@@ -261,10 +269,12 @@ class LlamaCtl(App):
                 self.start_gateway()
             else:
                 self.fail(f"autostart: llama-server not found in {self.cfg.bin_dir}")
+        self._show_engine()
         if not self.cfg.onboarded:
             self.show_onboarding()
         else:
             self.maybe_ask_wsl_ram()
+            self.maybe_pick_engine()
 
     def _alive(self) -> bool:
         """True while the app and its base screen can still be touched."""
@@ -1053,12 +1063,12 @@ class LlamaCtl(App):
         info = self.infos.get(path)
         if info is None:
             return self.say("Still reading the model header - try again in a moment.")
-        engine = self._model_engine(path)
+        engine = self.engine
         if engine != "llamacpp":
             if standalone:
                 return self.say("Standalone runs llama.cpp only; serve through the gateway.")
-            if self._engine_bin(engine) is None:
-                return self.fail(f"{engine} is not installed; install it in Engines")
+            if (why := self._engine_usable(engine)) is not None:
+                return self.fail(why)
             try:
                 chosen = actions.pick_preset(
                     self.cfg, info, self.host, self.calibration, intent_key,
@@ -1096,10 +1106,118 @@ class LlamaCtl(App):
         self.switch_view("serving")
         self._serve_gateway(path, chosen.name, timeout)
 
-    def _model_engine(self, path: str) -> str:
-        """The engine stored on a model's config entry (llama.cpp when unset)."""
-        ent = self.cfg.models.get(path)
-        return ent.engine if ent is not None and ent.engine else "llamacpp"
+    def maybe_pick_engine(self) -> None:
+        """Push the engine picker once, when no session engine was chosen yet.
+
+        Called from `on_mount` and `_onboarding_done`: on a first run with no saved
+        ``tui_engine`` and at least two usable engines the picker opens so the user
+        picks the one this session manages; with a saved choice, a single usable
+        engine, or none at all, nothing shows.
+        """
+        if self._engine_asked or not self.cfg.onboarded:
+            return
+        self._engine_asked = True
+
+        def work() -> list:
+            from . import engines as engines_mod
+            return engines_mod.detect_all(self.cfg)
+
+        def done(statuses: list) -> None:
+            usable = [s for s in statuses if s.info is not None]
+            if self.cfg.tui_engine:
+                if self.cfg.tui_engine in {s.name for s in usable}:
+                    return  # the saved engine is still usable
+                # Gone or broken meanwhile: ask again this session, keep the file.
+                self.cfg.tui_engine = ""
+                self._show_engine()
+            if len(usable) >= 2:
+                from .screens.engine_picker import EnginePickerScreen
+                self.push_screen(EnginePickerScreen(statuses, self.host, self.engine),
+                                 self.set_engine)
+
+        self.run_bg(work, label="Detecting engines", done=done, quiet=True)
+
+    def set_engine(self, name: str | None) -> None:
+        """Switch the session engine (persisted); refused while any model is loaded.
+
+        Args:
+            name: Engine key from the picker, or None to keep the current one.
+        """
+        if name is None:
+            return
+        if name == self.engine:
+            # Not a switch — just remember the explicit choice so the picker stays away.
+            self.cfg.tui_engine = name
+            try:
+                self.cfg.save()
+            except OSError as e:
+                self.fail(f"cannot save the config: {e}")
+            return
+
+        def work() -> list[str]:
+            from . import engines as engines_mod
+            busy: list[str] = []
+            for s in engines_mod.detect_all(self.cfg):
+                if s.engine is None:
+                    continue
+                try:
+                    rows = s.engine.resident(self.cfg)
+                except Exception:
+                    rows = []
+                busy += [f"{s.name}: {r.served}" for r in rows]
+            return busy
+
+        def done(busy: list[str]) -> None:
+            sessions = [s for s in self.store.sessions if s.alive]
+            if busy or sessions:
+                what = ", ".join(busy + [f"session: {s.name}" for s in sessions])
+                return self.fail(f"unload all models before switching engines ({what})")
+            if (why := self._engine_usable(name)) is not None:
+                return self.fail(why)
+            self.cfg.tui_engine = name
+            try:
+                self.cfg.save()
+            except OSError as e:
+                return self.fail(f"cannot save the config: {e}")
+            from . import engines as engines_mod
+            self.say(f"engine: {engines_mod.KNOWN.get(name, name)} "
+                     "(models, presets and actions are scoped to it)")
+            self._show_engine()
+            for v in self.views.values():
+                v.on_engine_changed(name)
+
+        self.run_bg(work, label="Checking loaded models", done=done, quiet=True)
+
+    def _engine_usable(self, engine: str) -> "str | None":
+        """Why an engine cannot serve right now, or None when it can.
+
+        Args:
+            engine: Engine key (a llama.cpp-family name or any other adapter name).
+
+        Returns:
+            A one-line problem, or None when the engine looks usable. The check is
+            deliberately light — real launch failures still surface through routing.
+        """
+        from . import engines as engines_mod, installer
+        if engine == "llamacpp":
+            return None if binary_found(self.cfg) else (
+                f"llama-server not found in {self.cfg.bin_dir}")
+        if engine in engines_mod.LLAMA_FAMILY:
+            return None if self._engine_bin(engine) is not None else (
+                f"{engine} is not installed; install it in Engines")
+        if installer.current_manifest(engine) is not None:
+            return None
+        block = self.cfg.engines.get(engine)
+        if block is not None and block.enabled and (block.bin or block.bin_dir
+                                                  or block.command or block.url):
+            return None
+        return f"{engine} is not installed or configured; see Engines"
+
+    def _show_engine(self) -> None:
+        """Show the session engine in the status bar."""
+        from . import engines as engines_mod
+        w = self.base.query_one("#engine", Label)
+        w.update(f"engine: {engines_mod.KNOWN.get(self.engine, self.engine)}")
 
     def _engine_bin(self, engine: str) -> "Path | None":
         """A llama.cpp-family engine's binary folder, or None when it is not installed."""
@@ -1272,18 +1390,24 @@ class LlamaCtl(App):
             return self.say("Still detecting hardware; try tuning again in a moment.")
         from .screens.tune import TuneScreen
 
+        engine = self.engine
+        if engine != "llamacpp":
+            from . import engines as engines_mod
+            if engine not in engines_mod.LLAMA_FAMILY:
+                return self.fail(
+                    f"tuning is only available for llama.cpp-family engines, not "
+                    f"{engines_mod.KNOWN.get(engine, engine)}")
+            if self._engine_bin(engine) is None:
+                return self.fail(f"{engine} is not installed; install it in Engines")
         info = self.infos.get(path)
         if info is None:
             return self.say("Still reading the model header - try again in a moment.")
-        engine = self._model_engine(path)
-        if engine != "llamacpp":
-            if self._engine_bin(engine) is None:
-                return self.fail(f"{engine} is not installed; install it in Engines")
-        elif not binary_found(self.cfg):
-            return self.fail(f"llama-server not found in {self.cfg.bin_dir}; set the llama.cpp "
-                             "folder in Settings")
-        elif (s := self.support.check(info.architecture, self.build)).blocks:
-            return self.fail(f"cannot tune {Path(path).stem}: {s.reason()}")
+        if engine == "llamacpp":
+            if not binary_found(self.cfg):
+                return self.fail(f"llama-server not found in {self.cfg.bin_dir}; set the "
+                                 "llama.cpp folder in Settings")
+            if (s := self.support.check(info.architecture, self.build)).blocks:
+                return self.fail(f"cannot tune {Path(path).stem}: {s.reason()}")
         try:
             intent = actions.choose_intent(intent_key, self.cfg.default_intent, info)
         except LookupError as e:
@@ -1431,6 +1555,7 @@ class LlamaCtl(App):
     def _onboarding_done(self, how: Dismissal | None) -> None:
         """The setup closed: land where it said (Discover, the tune screen) or stay put."""
         self.maybe_ask_wsl_ram()
+        self.maybe_pick_engine()
         if how is None:
             return
         if how.action == onboarding.ACT_DISCOVER:
