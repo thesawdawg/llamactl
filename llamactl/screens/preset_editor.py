@@ -220,9 +220,10 @@ class PresetEditor(Screen[Profile | None]):
             s = schema.by_key[key]
             if s.impact and f.valid and not f.input.disabled:
                 f.set_impact(s.impact(self._draft, self.info, self.host))
-        self.fields["fit"].show_warning(
-            "Auto-fit is ignored while experts are placed by hand; llamactl turns it off."
-            if fit_conflict(self._draft) else "")
+        if (f := self.fields.get("fit")) is not None:
+            f.show_warning(
+                "Auto-fit is ignored while experts are placed by hand; llamactl turns it off."
+                if fit_conflict(self._draft) else "")
         try:
             overrides = extra_setting_overrides(self._draft)
             extra_warning = ("Overrides visible settings: " + ", ".join(
@@ -322,11 +323,12 @@ class PresetEditor(Screen[Profile | None]):
         intent = self.intent or actions.choose_intent(None, self.cfg.default_intent, self.info)
         rec = actions.plan_for(self.cfg, self.info, self.host, intent, self.calibration,
                                goals=self.goals)
-        for key, reason in rec.reasons.items():
+        applied = [k for k in rec.reasons if k in self.fields]
+        for key in applied:
             f = self.fields[key]
             f.set_value(getattr(rec.profile, key))
-            f.show_reason(reason)
-        self._draft = self._draft.merged(**{k: getattr(rec.profile, k) for k in rec.reasons})
+            f.show_reason(rec.reasons[key])
+        self._draft = self._draft.merged(**{k: getattr(rec.profile, k) for k in applied})
         self._recompute()
         warn = f" Warning: {'; '.join(rec.warnings)}." if rec.warnings else ""
         v = verdict_label(rec.verdict, rec.profile, self.info or placeholder_info(0))

@@ -123,6 +123,22 @@ def test_visible_filters_to_session_engine(ui_env: SimpleNamespace,
     assert not v._visible("/m/a.gguf")
 
 
+async def test_ik_preset_editor_no_llamacpp_fields(ui_env: SimpleNamespace) -> None:
+    """Under ik the editor has no fit/load_mode fields; recompute and Apply plan must not
+    index them (KeyError 'fit' crash when opening advanced settings)."""
+    from llamactl.screens.preset_editor import PresetEditor
+    m = ui_env.add_model()
+    app = _app(ui_env.cfg)
+    async with app.run_test() as pilot:
+        assert await _wait(pilot, lambda: str(m) in app.infos)
+        ed = PresetEditor(ui_env.cfg, ui_env.cfg.default_profile, ui_env.host,
+                          app.infos[str(m)], "t", engine="ik_llamacpp")
+        app.push_screen(ed)
+        await pilot.pause()
+        assert "fit" not in ed.fields and "load_mode" not in ed.fields
+        ed.action_apply_plan()
+
+
 def test_tune_gate_for_non_family(ui_env: SimpleNamespace,
                                   monkeypatch: pytest.MonkeyPatch) -> None:
     """Tuning refuses engines without a llama.cpp-family dialect."""
