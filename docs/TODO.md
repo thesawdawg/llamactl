@@ -425,13 +425,15 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 40 - Strata (SPEC 22.8)
 
-- [ ] Verify `strata launch` foreground/background behaviour, `--status`/`--stop` output,
-  pack locations and the RAM table
-- [ ] `engines/strata.py`: launch with `--access local` and a llamactl port, settings
+- [x] Verify `strata launch` foreground/background behaviour, `--status`/`--stop` output,
+  pack locations and the RAM table (`--no-tui` daemonizes; `launch --stop` stops;
+  install is the backend-neutral control tarball)
+- [x] `engines/strata.py`: launch with `--access local` and a llamactl port, settings
   (context, parallel, vision, family/pack), caps chat/responses/messages
-- [ ] RAM-rule fit in the hub with the RAM needed for packs that do not fit
+- [x] RAM-rule fit in the hub with the RAM needed for packs that do not fit
 - [ ] Owner (needs 32 GB+ RAM for Flash-Next; Qwen3.6-35B-A3B on the reference machine):
-  serve through the gateway
+  `engines install strata`, point `engines.strata.models_dir` at packs, serve
+  through the gateway
 
 ## Phase 41 - LM Studio / llmster (SPEC 22.8)
 
@@ -449,9 +451,11 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 43 - KoboldCpp (SPEC 22.8)
 
-- [ ] Verify flag names for text, image, whisper and TTS models against `--help`
-- [ ] `engines/koboldcpp.py`: one process per preset, caps from the attached models
-- [ ] Owner: one KoboldCpp preset serving text and images through the gateway
+- [x] Verify flag names for text, image, whisper and TTS models against `--help`
+  (argparse in `koboldcpp.py` source; health = `/ping`, no `/health`)
+- [x] `engines/koboldcpp.py`: one process per preset, caps from the attached models
+- [ ] Owner: `engines install koboldcpp` and one preset serving text + an image
+  model through the gateway (CUDA build needs the `linux-x64` asset)
 
 ## Phase 44 - Generic adapter and Lemonade (SPEC 22.8)
 

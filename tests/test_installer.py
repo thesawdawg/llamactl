@@ -104,6 +104,12 @@ def test_choose_backend_and_cuda_variant() -> None:
     assert installer._concrete_backend(RECIPE, "linux", "x64", "cuda", "13.5") == "cuda-13.5"
     assert installer._concrete_backend(RECIPE, "linux", "x64", "cuda", "12.9") == "cuda-12.8"
     assert installer._concrete_backend(RECIPE, "linux", "x64", "cuda", "12.4") is None
+    # An unversioned "cuda" asset key matches coarse cuda when no variant fits.
+    kcpp = recipes.RECIPES["koboldcpp"]
+    assert installer._concrete_backend(kcpp, "linux", "x64", "cuda", "13.5") == "cuda"
+    strata = recipes.RECIPES["strata"]
+    assert installer._concrete_backend(strata, "linux", "x64", "rocm", "") == "rocm"
+    assert installer._concrete_backend(strata, "linux", "x64", "cpu", "") is None
 
 
 def test_cuda_driver_version_parsing() -> None:

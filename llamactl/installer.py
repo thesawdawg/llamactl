@@ -396,7 +396,11 @@ def _concrete_backend(recipe: Recipe, os_: str, arch: str, coarse: str,
                 fits.append((cand, key))
         elif m and not cuda_driver:
             fits.append(((99, 99), key))     # driver unreadable: take the newest variant
-    return max(fits)[1] if fits else None
+    if fits:
+        return max(fits)[1]
+    # No versioned variant fit (or the recipe uses an unversioned CUDA asset):
+    # a plain "cuda" key is the fallback match.
+    return "cuda" if "cuda" in keys else None
 
 
 def _available_backends(recipe: Recipe, os_: str, arch: str) -> str:
@@ -781,6 +785,10 @@ def _extract(archive: Path, dest: Path, run: Run) -> None:
         InstallError: On an unsafe or unreadable archive.
     """
     name = archive.name
+    if not name.endswith((".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz",
+                          ".tar.bz2", ".tbz2", ".tar.zst", ".tzst")):
+        shutil.copy2(archive, dest / name)      # a raw binary/script asset
+        return
     try:
         if name.endswith(".zip"):
             with zipfile.ZipFile(archive) as z:
@@ -805,6 +813,16 @@ def _extract(archive: Path, dest: Path, run: Run) -> None:
         raise
     except (tarfile.TarError, zipfile.BadZipFile, OSError) as e:
         raise InstallError(f"{name}: could not extract: {e}") from e
+
+
+def _resolve_bin(folder: Path, pattern: str) -> Path | None:
+    """The installed binary under `folder`; `pattern` may be a glob (``koboldcpp-*``)
+    for releases whose file name varies by backend."""
+    if "*" in pattern:
+        hits = sorted(p for p in folder.glob(pattern) if p.is_file())
+        return hits[0] if hits else None
+    p = folder / pattern
+    return p if p.is_file() else None
 
 
 def _flatten(staging: Path, dest: Path) -> None:
@@ -836,7 +854,8 @@ def _apply_config(cfg: Config, change: ConfigChange) -> None:
 
 def _smoke(plan: InstallPlan, final: Path, run: Run) -> str:
     """Run the recipe's smoke argv in the new version folder; stderr tail on failure."""
-    binary = str(final / plan.recipe.bin)
+    resolved = _resolve_bin(final, plan.recipe.bin)
+    binary = str(resolved) if resolved is not None else str(final / plan.recipe.bin)
     argv = [binary if part == "{bin}" else part for part in plan.recipe.smoke]
     try:
         r = run(argv, capture_output=True, text=True, cwd=str(final))
@@ -974,9 +993,11 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
             if not (work / plan.recipe.bin).is_file():
                 raise InstallError(f"the build produced no {plan.recipe.bin}")
             shutil.rmtree(src)      # the version dir holds only the binary + manifest
-        binary = work / plan.recipe.bin
-        if binary.exists():
-            binary.chmod(binary.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        binary = _resolve_bin(work, plan.recipe.bin)
+        if binary is None:
+            raise InstallError(f"the install produced no {plan.recipe.bin}")
+        binary.chmod(binary.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        bin_rel = str(binary.relative_to(work))
         manifest = {
             "engine": plan.recipe.name, "version": plan.version, "method": plan.method,
             "backend": plan.backend,
@@ -986,13 +1007,13 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
                        "commit": commit} if plan.method == "source" else {}),
             "cmake": sorted(set(plan.recipe.cmake.get("", ()))
                             | set(plan.recipe.cmake.get(plan.backend, ()))),
-            "installed_at": time.time(), "bin": plan.recipe.bin,
+            "installed_at": time.time(), "bin": bin_rel,
             "pinned": plan.pinned,
         }
         (work / MANIFEST).write_text(json.dumps(manifest, indent=1))
         os.rename(work, final)
         progress("smoke check: " + " ".join(
-            plan.recipe.bin if part == "{bin}" else part for part in plan.recipe.smoke))
+            bin_rel if part == "{bin}" else part for part in plan.recipe.smoke))
         if problem := _smoke(plan, final, run):
             shutil.rmtree(final, ignore_errors=True)
             raise InstallError(f"smoke check failed: {problem}")

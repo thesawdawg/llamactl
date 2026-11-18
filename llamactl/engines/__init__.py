@@ -12,7 +12,8 @@ from typing import Callable, Mapping
 from .. import onboarding
 from ..config import Config
 from ..credentials import get_key as _get_key
-from . import audiocpp, ik_llamacpp, llamacpp, ollama, sdcpp, whisper
+from . import audiocpp, ik_llamacpp, koboldcpp, llamacpp, ollama, sdcpp, strata, \
+    whisper
 from .base import (CAPS, TIERS, Engine, EngineInfo, EngineModel, Residency, Upstream,
                    validate_settings)
 
@@ -39,6 +40,8 @@ IMPLEMENTED: dict[str, Callable[[], Engine]] = {
     "llamacpp": llamacpp.LlamaCpp,
     "ik_llamacpp": ik_llamacpp.IkLlamaCpp,
     "ollama": ollama.Ollama,
+    "koboldcpp": koboldcpp.KoboldCpp,
+    "strata": strata.Strata,
     "sdcpp": sdcpp.SdCpp,
     "whisper": whisper.WhisperCpp,
     "audiocpp": audiocpp.AudioCpp,

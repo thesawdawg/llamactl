@@ -1518,19 +1518,32 @@ Each engine lists its control surface, what llamactl does with it, and what must
 - **Lemonade** (attached, `:13305`, base path `/api/v1`). `lemonade list` / `status`
   **(verify the HTTP equivalents)**; routes chat, images, speech and transcription as it
   reports them.
-- **Strata** (managed). `strata launch --family F --model Q --yes --no-tui --port P
-  --context C --parallel N --access local`, `--status`, `--stop` **(verify whether `launch`
-  stays in the foreground)**. llamactl always passes `--access local` and its own port (never
-  8080). Settings: context (32K-256K), parallel, vision on/off, family/pack. Caps: chat,
-  responses, messages. Fit uses the RAM rule in 22.6; packs outside the hub's RAM range show
-  "too_big" with the RAM needed.
+- **Strata** (managed, `engines/strata.py`). Verified against docs/INSTALL.md:
+  `strata launch ... --no-tui` starts the server **in the background** (its own launch
+  lease refuses a second server), `launch --status` reports, `launch --stop` stops.
+  llamactl launches synchronously — `strata launch --model-path P --port N --access
+  local --yes --no-tui` (never port 8080), or `--family F --model Q` from preset
+  settings — then waits on `/v1/models`, tracks the one live launch in a state file,
+  and reuses or refuses a second model. Settings: context, parallel, family, model,
+  extra_args. Models: `*.pack` files in `engines.strata.models_dir`. Caps: chat,
+  responses, messages. Fit uses the RAM rule in 22.6 (pack + ~10 GB OS reserve;
+  <12 GB VRAM only slows it); packs outside the host's RAM show "too_big" with the
+  RAM needed.
 - **TabbyAPI / ExLlamaV3** (managed). Started from the user's TabbyAPI checkout with a
   `config.yml` llamactl renders into the state directory **(verify launch command and config
   keys)**; model load/unload through its admin endpoints **(verify paths)**; admin key in
   `secrets.json`. Caps: chat, completions, embed when an embedding model is configured.
-- **KoboldCpp** (managed, `:5001` default, llamactl picks the port). One process per preset;
-  settings map to its flags, including image, whisper and TTS model paths **(verify flag
-  names against `--help`)**. Caps follow the models attached to the preset.
+- **KoboldCpp** (managed, `engines/koboldcpp.py`). One process per preset on a free
+  loopback port: `koboldcpp --model M --host 127.0.0.1 --port P` plus preset settings
+  (`--gpulayers`, `--contextsize`, `--threads`, `--moecpu`, `--moe-cache-mib`,
+  `--lazy-mode`, `--usemmap`, `--quiet` — flag names verified against its argparse).
+  Media is component-scoped: `--sdmodel`/`--whispermodel`/`--ttsmodel` attach image,
+  transcription and TTS models, and the hub model's caps reflect the **active** preset
+  (the same one routing launches with), so an unattached endpoint fails the capability
+  check rather than 404ing upstream. GGUFs are scanned in the shared `model_dirs`
+  (path-keyed like llama.cpp; served as `koboldcpp/<alias>`). There is no `/health`:
+  readiness probes `/ping` (`{"status": "healthy"}`). No auth — loopback only behind
+  the gateway.
 - **stable-diffusion.cpp `sd-server`** (managed, `engines/sdcpp.py`). One process per
   image model: `-m` the diffusion file + `--vae` + `--llm` components, `--offload-to-cpu`
   auto-added when the model exceeds free VRAM (preset can force yes/no), `--cfg-scale`,
@@ -1731,8 +1744,8 @@ targets, smoke command. Surveyed 2026-11-16:
 | whisper.cpp | `whisper-bin-ubuntu-x64.tar.gz` (CPU only; only `bNNNN` tags carry assets) | yes (CUDA/Vulkan) | done: `whisper-server` target verified |
 | stable-diffusion.cpp | `sd-master-*-bin-Linux-Ubuntu-*-x86_64{-vulkan,-rocm-*,}.zip` | yes (CUDA/Vulkan/ROCm; needs `ggml`+`libwebp` submodules, `spirv-headers`, `glslang-tools`) | tags `master-N-sha`; done — no Linux CUDA release, Vulkan or source |
 | audio.cpp | `audio-{tag}-bin-ubuntu-x64-{cpu,vulkan,cuda12.8-colab,rocm*}.tar.gz` (+ `cudart-ubuntu-x64-cuda12.8` companion) | - | done (v0.9.5 verified); repo `0xShug0/audio.cpp` |
-| KoboldCpp | single binary `koboldcpp-linux-x64{,-nocuda,-oldpc}` | - | phase 43 |
-| Strata | AppImage / `strata-*` tarballs | - | phase 40 **(verify which artifact runs headless)** |
+| KoboldCpp | single binary `koboldcpp-linux-x64{,-nocuda,-oldpc}` (raw file, no archive) | - | done (v1.124.2 verified): `linux-x64` for CUDA, `-nocuda` for CPU, `mac-arm64` for Apple |
+| Strata | `strata-control-*-{platform}.tar.gz` (backend-neutral CLI; engine + packs fetch on first `launch`) | - | done (v0.2.15 verified): x64/aarch64/macos control tarballs; no CPU/Vulkan engine |
 | Lemonade | `lemonade-embeddable-*-ubuntu-x64.tar.gz` | - | phase 44 |
 | TabbyAPI | none | - | venv; phase 42 |
 

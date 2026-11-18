@@ -28,7 +28,7 @@ from .tuner import ServerRunner
 FIT_FITS, FIT_SPILLS, FIT_TOO_BIG, FIT_UNKNOWN = "fits", "spills", "too_big", "unknown"
 """`HubModel.fit` values: how the model would sit in this host's memory."""
 
-_PATH_KEYED = ("llamacpp", "ik_llamacpp")
+_PATH_KEYED = ("llamacpp", "ik_llamacpp", "koboldcpp")
 """llama.cpp-family engines: their hub keys are absolute paths, not ``<engine>:<ref>``."""
 
 _KIND_INTENT = {"embed": "embed", "decision": "decision", "image": "image",

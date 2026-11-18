@@ -169,6 +169,7 @@ RECIPES: dict[str, Recipe] = {
                "rocm": ("-DSD_HIPBLAS=ON",),
                "vulkan": ("-DSD_VULKAN=ON",)},
         targets=("sd-server",),
+        smoke=("{bin}", "--version"),
         deps=_gpu_deps(),
         space=_gpu_space(),
         # ggml is a submodule; libwebp is needed by the default SD_WEBP=ON.
@@ -215,6 +216,43 @@ RECIPES: dict[str, Recipe] = {
         companions={("linux", "x64", "cuda-12.8"):
                     r"audio-{tag}-cudart-ubuntu-x64-cuda12\.8\.tar\.gz"},
         bin="audiocpp_server",
+    ),
+    "koboldcpp": Recipe(
+        name="koboldcpp",
+        repo="LostRuins/koboldcpp",
+        methods=("release",),
+        tag=r"v\d+\.\d+\.\d+",
+        # KoboldCpp ships bare binaries, not archives: linux-x64 bundles CUDA,
+        # -nocuda is CPU-only; there is no Vulkan/ROCm linux asset.
+        assets={
+            ("linux", "x64", "cuda"): r"koboldcpp-linux-x64$",
+            ("linux", "x64", "cpu"): r"koboldcpp-linux-x64-nocuda$",
+            ("macos", "arm64", "metal"): r"koboldcpp-mac-arm64$",
+        },
+        bin="koboldcpp-*",
+        smoke=("{bin}", "--version"),
+    ),
+    "strata": Recipe(
+        name="strata",
+        repo="Niko1221/Strata",
+        methods=("release",),
+        tag=r"v\d+\.\d+\.\d+",
+        # The install is the backend-neutral control CLI (asset names carry their
+        # own component version, not the release tag): `strata launch` fetches the
+        # engine build for the GPU and the model pack itself on first run. No
+        # CPU/Vulkan engine exists, so those backends have no asset.
+        assets={
+            ("linux", "x64", "cuda"):
+                r"strata-control-[\d.]+-linux-x86_64\.tar\.gz",
+            ("linux", "x64", "rocm"):
+                r"strata-control-[\d.]+-linux-x86_64\.tar\.gz",
+            ("linux", "aarch64", "cuda"):
+                r"strata-control-[\d.]+-linux-aarch64\.tar\.gz",
+            ("macos", "arm64", "metal"):
+                r"strata-control-[\d.]+-macos-arm64\.tar\.gz",
+        },
+        bin="bin/strata",
+        smoke=("{bin}", "--help"),
     ),
 }
 """Installable engines by name (later phases add theirs)."""

@@ -35,21 +35,34 @@ def engine_bin(cfg: Config, name: str, binary: str) -> Path | None:
     Args:
         cfg: Global config.
         name: Engine key (``engines.KNOWN``).
-        binary: Executable file name to look for.
+        binary: Executable file name, or a glob pattern (``koboldcpp-*``) for
+            engines whose release file name varies by backend.
 
     Returns:
         The binary's folder, or None.
     """
     block = cfg.engines.get(name)
-    candidates: list[Path] = []
-    if block is not None:
-        if block.bin:
-            candidates.append(Path(block.bin).expanduser())
-        if block.bin_dir:
-            candidates.append(Path(block.bin_dir).expanduser() / binary)
+    if block is not None and block.bin:
+        p = Path(block.bin).expanduser()
+        if p.is_file():
+            return p.parent
+    dirs: list[Path] = []
+    if block is not None and block.bin_dir:
+        dirs.append(Path(block.bin_dir).expanduser())
     root = DATA_DIR / "engines" / name / "current"
-    candidates += [root / "bin" / binary, root / binary]
-    return next((p.parent for p in candidates if p.is_file()), None)
+    dirs += [root / "bin", root]
+    for d in dirs:
+        if glob_match(d, binary) is not None:
+            return d
+    return None
+
+
+def glob_match(folder: Path, pattern: str) -> Path | None:
+    """The first file in `folder` matching `pattern` (exact name or glob)."""
+    if "*" in pattern:
+        return next((p for p in sorted(folder.glob(pattern)) if p.is_file()), None)
+    p = folder / pattern
+    return p if p.is_file() else None
 
 
 class ManagedServer:
@@ -131,12 +144,17 @@ class ManagedServer:
         """The folder holding this engine's binary (see `engine_bin`)."""
         return engine_bin(cfg, self.name, self.binary)
 
+    def exe(self, cfg: Config) -> Path | None:
+        """The binary itself, resolving `binary` when it is a glob pattern."""
+        d = self.bin_dir(cfg)
+        return glob_match(d, self.binary) if d is not None else None
+
     def detect(self, cfg: Config) -> EngineInfo | None:
         """The configured or llamactl-installed binary, with its `--version` line."""
-        d = self.bin_dir(cfg)
-        if d is None:
+        exe = self.exe(cfg)
+        if exe is None:
             return None
-        binary = str(d / self.binary)
+        binary = str(exe)
         version = ""
         try:
             r = self._run([binary, "--version"], capture_output=True, text=True,
