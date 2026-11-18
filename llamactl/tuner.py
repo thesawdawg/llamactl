@@ -1292,6 +1292,11 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         why += " Reduced workload coverage: " + "; ".join(reduced) + "."
     if moe := _why(space, best, measurement, history):
         why += f" {moe}."
+    if measurement.workloads and not info.is_decision:
+        reach = max(w.occupancy_tokens + w.generated_tokens for w in measurement.workloads)
+        if best.ctx_per_slot > reach * 1.1:
+            why += (f" Speed verified up to ~{reach:,} tokens of occupancy, not the whole "
+                    f"{best.ctx_per_slot:,}-token window; the Full suite checks up to 95%.")
     why += inferred
     message = f"{status}{why}"
     return TuneResult(intent.key, best, measurement, trials, True, message, cancelled,

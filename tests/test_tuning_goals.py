@@ -262,3 +262,14 @@ def test_a_baseline_at_the_ceiling_is_not_replanned() -> None:
                   Profile(ctx_size=32768, parallel=1, gpu_layers="all"), runner,
                   goals=TuningGoals(benchmark="quick"), baseline=True)
     assert len(runner.profiles) == 1 and result.ok
+
+
+def test_result_names_the_occupancy_speed_was_verified_at() -> None:
+    """A 128k winner measured only on a ~25k turn says so."""
+    turns = (WorkloadMeasurement("Quick 2k", 2048, 128, 2, 2000, 60),
+             WorkloadMeasurement("Harness 25k", 2048, 128, 2, 2000, 60, 22952))
+    runner = Scripted(lambda p: ok(vram=2, effective_tps=64, workloads=turns))
+    result = tune(by_key["agent"], _info(1e9, 4, 1, 131072), _host(), Profile(), runner,
+                  goals=TuningGoals())
+    assert result.ok and result.best is not None and result.best.ctx_per_slot == 131072
+    assert "verified up to ~25,128 tokens" in result.message
