@@ -390,6 +390,7 @@ class Services:
     def say(self, text: str = "") -> None:
         """Print a line to the result stream."""
         self.out.write(text + "\n")
+        self.out.flush()
 
     def note(self, text: str = "") -> None:
         """Print a line to the message stream (stderr)."""
@@ -2077,9 +2078,13 @@ def cmd_docs(args: argparse.Namespace, sv: Services) -> int:
     """``llamactl docs``: serve the bundled documentation site and open it in a browser."""
     host = _requested_host(args) or "127.0.0.1"
     httpd = _docs_server(host, args.port)
-    shown = "127.0.0.1" if host == network.WILDCARD else host
-    url = f"http://{shown}:{httpd.server_address[1]}"
-    sv.say(f"docs at {url} (Ctrl-C to stop)")
+    port = httpd.server_address[1]
+    url = f"http://127.0.0.1:{port}" if host == network.WILDCARD else f"http://{host}:{port}"
+    if host == network.WILDCARD:
+        sv.say(f"docs listening on {network.WILDCARD}:{port} "
+               f"(open {url} on this machine; Ctrl-C to stop)")
+    else:
+        sv.say(f"docs at {url} (Ctrl-C to stop)")
     if not args.no_browser and sv.tty():
         with suppress(Exception):
             webbrowser.open(url)
