@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
-from . import config, onboarding
+from . import config, deps as deps_mod, onboarding
 from .config import Config, EngineSettings
 from .engines.recipes import RECIPES, Recipe
 from .fmt import human
@@ -170,7 +170,13 @@ class InstallPlan:
         pinned: Explicit ``--version`` — the result is never pruned implicitly.
         download: Total download bytes.
         disk_free: Free bytes in the data directory.
-        missing: Prerequisites a source build lacks (execute refuses when non-empty).
+        missing: Prerequisites a source build lacks that no package resolves
+            (execute refuses when non-empty).
+        packages: apt packages the source build needs installed (the plan
+            installs them before building, after confirmation).
+        dep_flags: ``-D`` flags the dependency choice requires (e.g. a compat
+            host compiler for nvcc).
+        no_pm: No apt on this system: `missing` tools install by hand.
         current_before: The version ``current`` names now ("" when none).
         config_change: The config location the install would set, or None.
         prune: Versions removed after the install.
@@ -188,6 +194,9 @@ class InstallPlan:
     download: int = 0
     disk_free: int = 0
     missing: tuple[str, ...] = ()
+    packages: tuple[str, ...] = ()
+    dep_flags: tuple[str, ...] = ()
+    no_pm: bool = False
     current_before: str = ""
     config_change: ConfigChange | None = None
     prune: tuple[str, ...] = ()
@@ -204,6 +213,11 @@ class InstallPlan:
                        f"{human(self.disk_free)} free in {config.DATA_DIR}")
         if self.missing:
             out.append(f"  missing tools: {', '.join(self.missing)} — install them first")
+            if self.no_pm:
+                out.append("  (no apt on this system: install the tools by hand)")
+        if self.packages:
+            out.append(f"  system packages: {' '.join(self.packages)}")
+            out.append("  (installs with `sudo apt-get install` before building)")
         if self.config_change:
             ch = self.config_change
             note = " (asks separately)" if ch.ask else ""
@@ -586,18 +600,9 @@ def missing_tools(recipe: Recipe, backend: str, which: Which) -> tuple[str, ...]
         which: ``shutil.which`` compatible lookup.
 
     Returns:
-        Missing tool names.
+        Missing tool labels (see `deps.CAPS`).
     """
-    missing = [t for t in ("git", "cmake") if not _have(which, t)]
-    if not any(_have(which, c) for c in ("cc", "gcc", "clang")):
-        missing.append("a C/C++ compiler (gcc or clang)")
-    if backend == "cuda" and not _have(which, "nvcc", (Path("/usr/local/cuda/bin"),)):
-        missing.append("nvcc (CUDA toolkit)")
-    if backend == "rocm" and not _have(which, "hipcc"):
-        missing.append("hipcc (ROCm)")
-    if backend == "vulkan" and not _have(which, "glslc"):
-        missing.append("glslc (Vulkan SDK)")
-    return tuple(missing)
+    return deps_mod.missing_caps(deps_mod.recipe_needs(recipe, backend), which)
 
 
 # --------------------------------------------------------------------------- planning
@@ -676,9 +681,13 @@ def plan_install(cfg: Config, recipe: Recipe, *, version: str = "",
             raise InstallError(f"{recipe.name} cannot be built from source")
         coarse = choose_backend(host, "", backend)
         ref, dirname = resolve_source(http, recipe, version)
+        dplan = deps_mod.dep_plan(deps_mod.recipe_needs(recipe, coarse),
+                                which=which, run=run)
         return InstallPlan(recipe, dirname, "source", coarse, ref=ref,
                            pinned=bool(version),
-                           disk_free=free, missing=missing_tools(recipe, coarse, which),
+                           disk_free=free, missing=dplan.missing,
+                           packages=dplan.packages, dep_flags=dplan.cmake_flags,
+                           no_pm=dplan.no_pm,
                            current_before=_current_version(recipe.name),
                            config_change=_config_change(cfg, recipe),
                            prune=_planned_prunes(recipe.name, dirname),
@@ -827,7 +836,8 @@ def _smoke(plan: InstallPlan, final: Path, run: Run) -> str:
 def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
             run: Run = subprocess.run, stream: Stream | None = None,
             which: Which = shutil.which, progress: Progress = lambda line: None,
-            accept_config: bool = False) -> InstalledVersion:
+            accept_config: bool = False,
+            dep_runner: Callable[[list[str]], int] | None = None) -> InstalledVersion:
     """Run an install plan: download+verify or build, smoke-check, activate.
 
     Downloads stream into ``.partial/`` with sha256 checks; the version folder moves
@@ -835,7 +845,9 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
     leaves ``current`` alone. ``current`` flips atomically, older versions prune to
     current+previous (pinned excepted), and the config location applies when the
     caller accepted it (or the plan's location was empty). With ``plan.serving`` the
-    version lands but ``current`` and the config stay as they are.
+    version lands but ``current`` and the config stay as they are. When the plan
+    still lacks tools and carries `packages`, `dep_runner` runs the apt commands
+    (interactive sudo needs a TTY; pass None to refuse and list the command).
 
     Args:
         plan: The confirmed plan.
@@ -846,6 +858,8 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
         which: ``shutil.which`` compatible (source-build prereq recheck).
         progress: Receives progress lines (the message stream).
         accept_config: The caller's answer to an ``ask`` config change.
+        dep_runner: Runs one argv (e.g. ``sudo apt-get install ...``) with the
+            terminal attached, returns its exit code; None = no apt install.
 
     Returns:
         The installed version.
@@ -856,6 +870,17 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
     """
     if plan.missing:
         raise InstallError(f"missing tools: {', '.join(plan.missing)}")
+    if plan.method == "source":
+        if missing_tools(plan.recipe, plan.backend, which) and dep_runner is not None:
+            for argv in deps_mod.dep_commands(plan.packages):
+                progress(f"  $ {' '.join(argv)}")
+                if dep_runner(argv) != 0:
+                    raise InstallError(f"dependency install failed: {' '.join(argv[3:])}")
+        left = missing_tools(plan.recipe, plan.backend, which)
+        if left:
+            cmd = ("; fix with: " + " ".join(
+                deps_mod.dep_commands(plan.packages)[-1]) if plan.packages else "")
+            raise InstallError(f"missing tools: {', '.join(left)}{cmd}")
     http = http or _http_client()
     ed = _engine_dir(plan.recipe.name)
     final = ed / plan.version
@@ -897,7 +922,8 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
                     capture_output=True, text=True)
             commit = r.stdout.strip() if r.returncode == 0 else ""
             flags = list(plan.recipe.cmake.get("", ())) + \
-                list(plan.recipe.cmake.get(plan.backend, ()))
+                list(plan.recipe.cmake.get(plan.backend, ())) + \
+                list(plan.dep_flags)
             build = src / "build"
             jobs = str(_build_jobs())
             for argv in (["cmake", "-S", str(src), "-B", str(build), *flags],

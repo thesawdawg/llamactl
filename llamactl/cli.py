@@ -1143,6 +1143,20 @@ def _engine_key(args: argparse.Namespace, name: str, sv: Services) -> int:
     return EXIT_OK
 
 
+def _dep_runner(sv: Services, plan: installer.InstallPlan) -> "Callable | None":
+    """How `execute` runs the plan's apt commands, or None when sudo cannot ask.
+
+    On a TTY the stream runner inherits the terminal, so sudo prompts for the
+    password itself; off a TTY only passwordless sudo works.
+    """
+    if not plan.packages:
+        return None
+    if sv.tty():
+        return sv.stream
+    r = sv.run(["sudo", "-n", "true"], capture_output=True, text=True)
+    return sv.stream if getattr(r, "returncode", 1) == 0 else None
+
+
 def _engines_install(args: argparse.Namespace, sv: Services,
                      recipe: recipes.Recipe, serving: bool) -> int:
     """``engines install``: plan, confirm, download/build, activate."""
@@ -1165,9 +1179,15 @@ def _engines_install(args: argparse.Namespace, sv: Services,
     accept = args.yes or bool(
         change and change.ask and sv.tty()
         and sv.confirm(f"Point {change.field} at the llamactl install?"))
+    dep_run = _dep_runner(sv, plan)
+    if plan.packages and dep_run is None:
+        sv.note("install the system packages first: sudo apt-get install -y "
+                + " ".join(plan.packages))
+        return EXIT_FAILURE
     try:
         done = installer.execute(plan, sv.cfg, http=sv.http, run=sv.run,
-                                 stream=sv.stream, progress=sv.say, accept_config=accept)
+                                 stream=sv.stream, progress=sv.say, accept_config=accept,
+                                 dep_runner=dep_run)
     except installer.InstallError as e:
         raise CliError(str(e)) from None
     sv.say(f"{recipe.name} {done.version} installed"

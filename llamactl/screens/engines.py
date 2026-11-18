@@ -10,6 +10,7 @@ in a worker with progress lines into a caller-provided log.
 """
 from __future__ import annotations
 
+import shutil
 import subprocess
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -74,6 +75,10 @@ def install_flow(app: "LlamaCtl", recipe: Recipe, *,
                 run(True)
 
         def run(accept_config: bool) -> None:
+            if p.packages and installer.missing_tools(recipe, p.backend, shutil.which):
+                if not _run_deps(app, p, log):
+                    return done(False)
+
             def work() -> None:
                 installer.execute(p, app.cfg, run=subprocess.run,
                                   stream=installer.line_stream(_progress(app, log)),
@@ -88,6 +93,40 @@ def install_flow(app: "LlamaCtl", recipe: Recipe, *,
 
     app.run_bg(plan, label=f"Planning {recipe.name}", done=planned,
                failed=lambda _: done(False))
+
+
+def _run_deps(app: "LlamaCtl", plan: installer.InstallPlan,
+              log: Callable[[str], None]) -> bool:
+    """Install a plan's system packages in a suspended shell (sudo asks there).
+
+    Args:
+        app: The running app (`suspend` restores the terminal for the prompt).
+        plan: The confirmed plan.
+        log: Progress-line sink on the UI thread.
+
+    Returns:
+        False when the install could not run or failed (the command is logged).
+    """
+    from .. import deps as deps_mod
+
+    cmds = deps_mod.dep_commands(plan.packages)
+    if not cmds:
+        return True
+    if shutil.which("sudo") is None:
+        for c in cmds:
+            log("run this in a terminal: " + " ".join(c))
+        return False
+    log("installing system packages: " + " ".join(plan.packages))
+    try:
+        with app.suspend():
+            for c in cmds:
+                if subprocess.run(c).returncode != 0:
+                    return False
+        return True
+    except Exception:
+        for c in cmds:
+            log("run this in a terminal: " + " ".join(c))
+        return False
 
 
 def _refresh(app: "LlamaCtl") -> None:

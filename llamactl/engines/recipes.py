@@ -42,6 +42,9 @@ class Recipe:
         targets: ``cmake --build --target`` names.
         smoke: Smoke-check argv run inside the version folder; ``{bin}`` is the
             resolved binary path.
+        deps: Backend -> capability keys of `deps.CAPS` a source build needs
+            (``""`` key applies to every backend); resolved to system packages
+            by `deps.dep_plan`.
     """
 
     name: str
@@ -56,6 +59,14 @@ class Recipe:
     cmake: dict[str, tuple[str, ...]] = field(default_factory=dict)
     targets: tuple[str, ...] = ()
     smoke: tuple[str, ...] = ()
+    deps: dict[str, tuple[str, ...]] = field(
+        default_factory=lambda: {"": ("git", "cmake", "cxx")})
+
+
+def _gpu_deps() -> dict[str, tuple[str, ...]]:
+    """The source-build needs shared by GPU recipes (toolchain + backend toolkits)."""
+    return {"": ("git", "cmake", "cxx"),
+            "cuda": ("cudatk",), "rocm": ("rocm",), "vulkan": ("vulkan",)}
 
 
 def _llama_assets() -> dict[tuple[str, str, str], str]:
@@ -98,6 +109,7 @@ RECIPES: dict[str, Recipe] = {
                "vulkan": ("-DGGML_VULKAN=ON",)},
         targets=("llama-server",),
         smoke=("{bin}", "--version"),
+        deps=_gpu_deps(),
     ),
     "ik_llamacpp": Recipe(
         name="ik_llamacpp",
@@ -113,6 +125,7 @@ RECIPES: dict[str, Recipe] = {
                "vulkan": ("-DGGML_VULKAN=ON",)},
         targets=("llama-server",),
         smoke=("{bin}", "--version"),
+        deps=_gpu_deps(),
     ),
 }
 """Installable engines by name (later phases add theirs)."""

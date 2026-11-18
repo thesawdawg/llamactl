@@ -1676,10 +1676,21 @@ prunes older ones and says which. Pinned versions (`--version`) are never pruned
      `cmake --build build --config Release -j` streamed to the terminal / log. The
      binary lands at the recipe's `bin` path and `<version>/src` is then removed, so a
      version dir holds only the binary and its manifest.
-   - Prerequisites are checked before anything runs: `git`, `cmake`, a C/C++ compiler,
-     and `nvcc` (CUDA, also looked for in `/usr/local/cuda/bin`), `hipcc` (ROCm) or `glslc`
-     (Vulkan). Missing ones are listed with the package that provides them; llamactl does
-     not install them.
+   - Prerequisites (`deps.py`): each recipe declares capability needs per backend
+     (`deps`: ``git``, ``cmake``, ``cxx``, ``cudatk`` / ``rocm`` / ``vulkan``).
+     `dep_plan` skips tools already installed (probing versioned roots such as
+     ``/usr/local/cuda-*/bin``) and resolves the rest to the best apt package
+     set — e.g. a GCC-15 host gets the CUDA 13.1 packages, a GCC-13 host gets
+     `nvidia-cuda-toolkit`, and a host whose compiler is too new for the
+     available toolkit gets a compat ``g++-N`` plus a
+     ``-DCMAKE_CUDA_HOST_COMPILER`` flag added to the build. The resolved
+     packages show in the plan ("system packages:"); on confirm the CLI runs
+     ``sudo apt-get install`` with the terminal attached (sudo prompts there;
+     non-TTY falls back to `sudo -n` or prints the command) and the TUI runs it
+     in a suspended shell. Anything apt cannot satisfy stays listed as a
+     missing tool; `execute` rechecks tools after installing and refuses the
+     build if any remain. `scripts/deps-docker-check.sh` verifies a recipe's
+     package set + cmake configure inside a clean Ubuntu image.
 3. **venv** (Python engines: TabbyAPI, and any recipe marked `python`) - `python -m venv
    <version>/venv`, then `pip install` from the recipe's pinned git tag or package version;
    the CUDA/ROCm wheel index is chosen from the backend. Lands with phase 42.

@@ -493,6 +493,10 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] CLI `engines install|versions|use|uninstall`; config location set or offered
 - [x] `llamactl update` third part for llamactl-installed engines
 - [x] TUI Engines screen with streamed log; onboarding "Install llama.cpp"
+- [x] `deps.py` system-check: capability needs per backend resolved to the best
+  apt package set (CUDA toolkit generation vs host GCC, compat g++ + host-compiler
+  flag); plan shows packages, confirmed installs run `sudo apt-get` (CLI inline,
+  TUI suspended shell); `scripts/deps-docker-check.sh` verifies on clean images
 - [x] Focused checks per 22.12
 - [ ] Owner: `engines install llamacpp` (CUDA release) into a scratch `LLAMACTL_HOME` and serve
   a model through it; `--from-source` ik_llama.cpp build; roll back; uninstall
