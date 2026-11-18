@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="llamactl — a server-only manager for llama.cpp and other local inference engines. Hardware-aware planning, guided tuning, and one OpenAI-compatible gateway. No chat client.">
+<title>llamactl — plan, tune and serve local models</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="index.html"><span class="glyph">▟</span>&nbsp;llamactl <span class="tag">docs</span></a>
+    <div class="nav-links">
+      <a href="index.html" class="active" aria-current="page">Overview</a>
+      <a href="guide.html">TUI guide</a>
+      <a href="reference.html">Reference</a>
+      <a href="agent.md" class="nav-agent">agent.md</a>
+    </div>
+  </nav>
+</header>
+
+<main id="main">
+
+  <!-- ============================== hero ============================== -->
+  <section class="hero">
+    <div class="wrap">
+      <span class="hero-eyebrow">server-only · OpenAI-compatible gateway · TUI + CLI</span>
+      <h1>Plan, tune and serve local models — <span class="hl">one gateway, every engine.</span></h1>
+      <p class="lede">
+        <strong>llamactl</strong> is a manager for llama.cpp and other local inference engines.
+        Tell it what a model is <em>for</em>; it computes launch settings for your hardware,
+        optionally measures them in real benchmark launches, and serves everything through a
+        single OpenAI-compatible gateway. A Textual TUI and a headless CLI share one core.
+      </p>
+      <p class="lede">
+        <strong>There is no chat client.</strong> llamactl starts and manages servers — point
+        Open-WebUI, your scripts or your agents at the gateway and use any client that speaks
+        the OpenAI API.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#quickstart">Quickstart</a>
+        <a class="btn btn-ghost" href="guide.html">Tour the TUI</a>
+        <a class="btn btn-ghost" href="reference.html">CLI reference</a>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/home.svg" width="1726" height="1075"
+               alt="The llamactl Home view: a top bar with six numbered views, VRAM and RAM gauges, a gateway status panel showing the server running at http://127.0.0.1:8080/v1 with two models resident and an idle timeout, a stack panel, and stat cards for loaded models, today's requests, tokens and users.">
+        </div>
+        <figcaption>
+          The Home view: device gauges, the gateway's URL and capacity, request counters and
+          next steps — the whole deployment at a glance.
+        </figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ============================== is / isn't ============================== -->
+  <section id="what">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Scope</p>
+        <h2>What llamactl is — and what it deliberately isn't</h2>
+      </div>
+      <div class="callout-split">
+        <div class="panel yes">
+          <h3>It is</h3>
+          <ul>
+            <li>A <strong>planner</strong>: reads GGUF headers and the devices llama.cpp reports, then computes context, KV cache, offload and threads — with a one-line reason per setting.</li>
+            <li>A <strong>tuner</strong>: launches real <code>llama-server</code> benchmarks and keeps only candidates that beat the reviewed profile (llama.cpp family).</li>
+            <li>A <strong>gateway</strong>: one router-mode <code>llama-server</code> that loads models on demand, plus managed and attached engines — Ollama, ik_llama.cpp, whisper.cpp and more — all behind <code>/v1</code>.</li>
+            <li>A <strong>recorder</strong>: per-request metrics with token counts and per-user attribution for tools like Open-WebUI.</li>
+          </ul>
+        </div>
+        <div class="panel no">
+          <h3>It isn't</h3>
+          <ul>
+            <li><strong>A chat client.</strong> No prompts UI, no conversation history — bring your own client.</li>
+            <li><strong>An inference engine.</strong> It manages servers; it doesn't run models itself.</li>
+            <li><strong>A model zoo.</strong> Discover downloads GGUFs from Hugging Face; llamactl ships none.</li>
+            <li><strong>A daemon babysitter.</strong> The gateway and standalone servers are detached processes that outlive the TUI — but llamactl adds no systemd units or firewall rules.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== install ============================== -->
+  <section id="install">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Install</p>
+        <h2>One package, one command</h2>
+        <p>The PyPI package is <code>llama-tui</code>; the command and Python module are
+        <code>llamactl</code>. Python 3.11+; Linux is the main target, macOS best effort.
+        A <code>llama-server</code> build with router mode (<code>--models-preset</code>,
+        <code>--models-max</code>) and <code>--list-devices</code> is required —
+        <code>llamactl engines install llamacpp</code> can fetch one for you.</p>
+      </div>
+
+      <div class="term">
+        <div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">from PyPI</span></div>
+<pre><code><span class="p">$ </span>uv tool install llama-tui
+<span class="p">$ </span>llamactl            <span class="c"># opens the TUI</span></code></pre>
+      </div>
+
+      <div class="term">
+        <div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">from source</span></div>
+<pre><code><span class="p">$ </span>git clone https://github.com/thesawdawg/llamactl
+<span class="p">$ </span>cd llamactl &amp;&amp; uv sync
+<span class="p">$ </span>.venv/bin/python -m llamactl</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== quickstart ============================== -->
+  <section id="quickstart">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Quickstart</p>
+        <h2>Zero to a served model in seven steps</h2>
+        <p>Every step below also exists in the TUI — this is the headless path.
+        Swap <code>qwen3-8b</code> for any alias <code>llamactl ls</code> reports.</p>
+      </div>
+
+      <ol class="steps">
+        <li><strong>Install</strong> — <code>uv tool install llama-tui</code>.</li>
+        <li><strong>First run</strong> — run <code>llamactl</code> once and step through the
+          five-step onboarding (llama.cpp location → hardware → model folders → default intent →
+          finish), or set <code>bin_dir</code> and <code>model_dirs</code> in
+          <code>config.json</code> directly.</li>
+        <li><strong>Add models</strong> — drop <code>.gguf</code> files into a folder in
+          <code>model_dirs</code> (default <code>~/models</code>), or download from Hugging Face
+          in the TUI's Discover view.</li>
+        <li><strong>Plan</strong> — review the computed launch settings and their reasons
+          (<code>--save</code> stores them as an estimated preset).</li>
+        <li><strong>Serve</strong> — starts the gateway if needed and loads the model.
+          Add <code>llamactl tune qwen3-8b --for agent --yes</code> first if you want measured
+          settings instead of estimates.</li>
+        <li><strong>Gateway</strong> — <code>llamactl up</code> / <code>down</code> manage it
+          explicitly; <code>serve</code> brings it up automatically.</li>
+        <li><strong>Connect a client</strong> — base URL
+          <code>http://127.0.0.1:8080/v1</code>, model name <code>alias</code> or
+          <code>alias@intent</code>. Any OpenAI client works.</li>
+      </ol>
+
+      <div class="term">
+        <div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">end to end</span></div>
+<pre><code><span class="p">$ </span>llamactl ls                                <span class="c"># what fits, per intent</span>
+<span class="p">$ </span>llamactl plan qwen3-8b --for agent         <span class="c"># settings + one-line reasons</span>
+<span class="p">$ </span>llamactl serve qwen3-8b --for agent        <span class="c"># gateway up + model loaded</span>
+<span class="p">$ </span>llamactl ps                                <span class="c"># verify state</span>
+<span class="p">$ </span>curl http://127.0.0.1:8080/v1/chat/completions \
+    -H 'Content-Type: application/json' \
+    -d '{"model": "qwen3-8b", "messages": [{"role":"user","content":"Hello"}]}'</code></pre>
+      </div>
+
+      <div class="note">
+        <strong>LAN or team use:</strong> <code>llamactl config gateway.host=lan --new-api-key</code>,
+        then <code>llamactl down &amp;&amp; llamactl up</code> — rebinding needs a restart, and an
+        API key keeps every request authenticated.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== features ============================== -->
+  <section id="features">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Features</p>
+        <h2>Built around the server lifecycle</h2>
+      </div>
+      <div class="grid grid-3">
+        <div class="card">
+          <span class="card-glyph g-mint">⌗</span>
+          <h3>Hardware-aware planning</h3>
+          <p>The planner reads each model's GGUF header and the devices
+          <code>llama-server --list-devices</code> reports, estimates weights, KV cache,
+          compute and overhead, then returns a verdict — <code>GPU</code>, <code>GPU+CPU</code>,
+          <code>CPU</code>, <code>NO</code>, <code>unsupported</code> — with a reason per setting.</p>
+        </div>
+        <div class="card">
+          <span class="card-glyph g-violet">ƒ</span>
+          <h3>Measured tuning</h3>
+          <p><code>llamactl tune</code> benchmarks candidate profiles in real server launches,
+          searches for the largest context that meets your tok/s and latency goals, and saves
+          only on acceptance. llama.cpp family only: <code>llamacpp</code> and
+          <code>ik_llamacpp</code>.</p>
+        </div>
+        <div class="card">
+          <span class="card-glyph g-mint">⇄</span>
+          <h3>One router gateway</h3>
+          <p>A single router-mode <code>llama-server</code> loads models on first request,
+          keeps <code>models_max</code> resident with LRU eviction, and sleeps idle models.
+          Optional bearer API key; per-preset served names like <code>qwen3-8b@agent</code>.</p>
+        </div>
+        <div class="card">
+          <span class="card-glyph g-lime">≋</span>
+          <h3>Usage metrics per user</h3>
+          <p>Every forwarded request lands in <code>requests.jsonl</code> with token counts —
+          read from upstream <code>usage</code>/<code>timings</code>, even inside SSE streams.
+          Per-user attribution via Open-WebUI headers; explore with <code>llamactl stats</code>
+          or the Usage view.</p>
+        </div>
+        <div class="card">
+          <span class="card-glyph g-violet">▟</span>
+          <h3>Engine-first TUI</h3>
+          <p>Pick the engine llamactl manages when the TUI starts — the model list, presets
+          and tuning are scoped to it. Switching is refused while anything is loaded:
+          unload first, then swap.</p>
+        </div>
+        <div class="card">
+          <span class="card-glyph g-orange">Σ</span>
+          <h3>Agent stack</h3>
+          <p><code>llamactl stack</code> pairs a generative LLM with a System One decision
+          model — both planned, and optionally tuned, with the partner's memory already
+          reserved. Save the pair, activate it, serve the two together.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== state ============================== -->
+  <section id="state">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">State</p>
+        <h2>Where everything lives</h2>
+        <p>One state directory, resolved in order: <code>$LLAMACTL_HOME</code>, then
+        <code>$XDG_CONFIG_HOME/llamactl</code>, then <code>~/.config/llamactl</code>.
+        Set <code>LLAMACTL_HOME</code> to a scratch directory to try llamactl without touching
+        a real setup. Engines llamactl installs itself live in a separate data directory:
+        <code>$LLAMACTL_HOME/data</code>, else <code>$XDG_DATA_HOME/llamactl</code>, else
+        <code>~/.local/share/llamactl</code>.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>File</th><th>Holds</th></tr></thead>
+          <tbody>
+            <tr><td><code>config.json</code></td><td>All settings, presets, aliases, gateway settings, stacks and engine blocks</td></tr>
+            <tr><td><code>gateway.ini</code></td><td>Router presets generated for <code>--models-preset</code></td></tr>
+            <tr><td><code>gateway.json</code></td><td>pid, URL and listen address of the running gateway</td></tr>
+            <tr><td><code>sessions.json</code></td><td>Standalone and attached servers</td></tr>
+            <tr><td><code>requests.jsonl</code></td><td>One JSON line per forwarded request (rotates at 8 MiB)</td></tr>
+            <tr><td><code>tuning.json</code></td><td>Every measured trial; corrects future memory estimates</td></tr>
+            <tr><td><code>secrets.json</code> / <code>hf_token</code></td><td>Engine API keys (mode 0600) and the Hugging Face token</td></tr>
+            <tr><td><code>logs/</code></td><td><code>gateway.log</code> plus one log per managed standalone server</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="note">
+        The gateway and standalone servers are <strong>detached processes</strong>: they keep
+        running when the TUI or CLI exits. <code>llamactl down</code> and
+        <code>llamactl stop</code> are how you end them.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== for agents ============================== -->
+  <section id="agents">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">For agents &amp; LLMs</p>
+        <h2>Machine-readable docs, served alongside these pages</h2>
+        <p>This site is bundled into the wheel and served locally by
+        <code>llamactl docs</code>. Two files are meant for machines — point an agent at them
+        or fetch them straight from the running docs server.</p>
+      </div>
+      <div class="grid grid-2">
+        <div class="card">
+          <span class="card-glyph g-mint">{}</span>
+          <h3><a href="agent.md">agent.md</a></h3>
+          <p>The complete operating reference, verified against the source: every subcommand
+          and flag, <code>--json</code> output shapes, config keys, the gateway API surface,
+          engines, metrics fields, workflows and troubleshooting.</p>
+        </div>
+        <div class="card">
+          <span class="card-glyph g-violet">§</span>
+          <h3><a href="llms.txt">llms.txt</a></h3>
+          <p>A short index of this documentation set with the key facts an agent needs:
+          entry points, exit codes, the state directory, the default gateway URL and model
+          naming rules.</p>
+        </div>
+      </div>
+      <div class="term">
+        <div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">serve &amp; fetch</span></div>
+<pre><code><span class="p">$ </span>llamactl docs --no-browser --port 8901
+<span class="p">$ </span>curl http://127.0.0.1:8901/agent.md     <span class="c"># full reference</span>
+<span class="p">$ </span>curl http://127.0.0.1:8901/llms.txt     <span class="c"># index</span></code></pre>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="index.html"><span class="glyph">▟</span>&nbsp;llamactl</a>
+        <p>Server-only manager for llama.cpp and other local inference engines.
+        These docs ship in the wheel and are served offline by <code>llamactl docs</code>.</p>
+      </div>
+      <div>
+        <h4>Documentation</h4>
+        <ul>
+          <li><a href="index.html">Overview &amp; quickstart</a></li>
+          <li><a href="guide.html">TUI walkthrough</a></li>
+          <li><a href="reference.html">CLI &amp; config reference</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>For agents</h4>
+        <ul>
+          <li><a href="agent.md">agent.md — machine reference</a></li>
+          <li><a href="llms.txt">llms.txt — index</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>llamactl docs · self-contained · works offline</span>
+      <span>default gateway: http://127.0.0.1:8080/v1</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+// Progressive nicety: copy buttons on terminal blocks. Pages are complete without JS.
+document.querySelectorAll(".term").forEach(function (term) {
+  var btn = document.createElement("button");
+  btn.className = "copy-btn";
+  btn.type = "button";
+  btn.textContent = "copy";
+  btn.setAttribute("aria-label", "Copy commands to clipboard");
+  btn.addEventListener("click", function () {
+    var pre = term.querySelector("pre").cloneNode(true);
+    pre.querySelectorAll(".p").forEach(function (p) { p.remove(); });
+    var text = pre.textContent.replace(/\n$/, "");
+    function done() {
+      btn.textContent = "copied";
+      setTimeout(function () { btn.textContent = "copy"; }, 1400);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, done);
+    } else {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (e) { /* no-op */ }
+      ta.remove();
+      done();
+    }
+  });
+  term.appendChild(btn);
+});
+</script>
+</body>
+</html>

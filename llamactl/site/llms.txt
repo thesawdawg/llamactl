@@ -1,0 +1,23 @@
+# llamactl
+
+> llamactl is a server-only manager for llama.cpp and other local inference engines.
+> It plans and tunes model launch settings for the host hardware and serves models
+> through one OpenAI-compatible gateway — it has no chat client. It ships both a
+> Textual TUI (`llamactl`) and a headless CLI (`llamactl <command>`) over the same
+> core, plus a multi-engine router (Ollama, ik_llama.cpp, whisper.cpp, and more).
+
+## Docs
+
+- [User guide](index.html): what llamactl is, install, first run, and concepts
+- [TUI walkthrough](guide.html): the six views and their keybindings, with screenshots
+- [CLI & config reference](reference.html): every subcommand, flag and setting
+- [Agent reference](agent.md): complete machine-readable reference — CLI, JSON shapes,
+  config keys, gateway API, engines, metrics, workflows and troubleshooting
+
+## Key facts for agents
+
+- `llamactl` alone opens the TUI; `llamactl <cmd>` runs headless (`--json` on most).
+- Exit codes: 0 ok, 1 runtime failure, 2 usage error (incl. unknown/ambiguous model).
+- State dir: `$LLAMACTL_HOME` > `$XDG_CONFIG_HOME/llamactl` > `~/.config/llamactl`.
+- Gateway default: `http://127.0.0.1:8080/v1`, no API key unless one is configured.
+- Model names: `alias` (active preset) or `alias@intent`; engines use `<engine>/<alias>`.

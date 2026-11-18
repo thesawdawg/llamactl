@@ -17,7 +17,11 @@ import json
 import subprocess
 import sys
 import time
+import webbrowser
+from contextlib import suppress
 from dataclasses import replace
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence, TextIO
@@ -2033,6 +2037,61 @@ def cmd_update(args: argparse.Namespace, sv: Services) -> int:
     return EXIT_FAILURE if failed else EXIT_OK
 
 
+# --------------------------------------------------------------------------- docs
+
+def _docs_root() -> Path:
+    """The bundled documentation site inside the installed package."""
+    return Path(__file__).resolve().parent / "site"
+
+
+class _DocsHandler(SimpleHTTPRequestHandler):
+    """Serves the bundled site without a log line per request."""
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Stay quiet: ``llamactl docs`` announces its URL and nothing else."""
+
+
+def _docs_server(host: str, port: int) -> ThreadingHTTPServer:
+    """Bind the docs server; raises CliError when the address cannot be taken.
+
+    Args:
+        host: Listen address.
+        port: Port, or 0 for a free one chosen by the OS.
+
+    Returns:
+        A bound (not yet serving) HTTP server whose ``serve_forever`` the caller runs.
+
+    Raises:
+        CliError: When the site is missing or the bind fails.
+    """
+    root = _docs_root()
+    if not (root / "index.html").is_file():
+        raise CliError("the bundled docs site is missing from this install")
+    try:
+        return ThreadingHTTPServer((host, port), partial(_DocsHandler, directory=str(root)))
+    except OSError as e:
+        raise CliError(f"cannot serve the docs on {host}:{port}: {e}") from e
+
+
+def cmd_docs(args: argparse.Namespace, sv: Services) -> int:
+    """``llamactl docs``: serve the bundled documentation site and open it in a browser."""
+    host = _requested_host(args) or "127.0.0.1"
+    httpd = _docs_server(host, args.port)
+    shown = "127.0.0.1" if host == network.WILDCARD else host
+    url = f"http://{shown}:{httpd.server_address[1]}"
+    sv.say(f"docs at {url} (Ctrl-C to stop)")
+    if not args.no_browser and sv.tty():
+        with suppress(Exception):
+            webbrowser.open(url)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        sv.note("docs server stopped")
+    finally:
+        httpd.server_close()
+    return EXIT_OK
+
+
 # --------------------------------------------------------------------------- parser
 
 def _positive(text: str) -> int:
@@ -2130,7 +2189,7 @@ def build_parser() -> argparse.ArgumentParser:
              model=True, intent=True)
     sp.add_argument("--engine", metavar="E",
                     help=f"serve through this engine ({', '.join(engines_mod.KNOWN)}); "
-                         "only llamacpp serves today")
+                         "non-llamacpp engines serve through the gateway")
     sp.add_argument("--standalone", action="store_true",
                     help="run its own llama-server on its own port instead of the gateway")
     sp.add_argument("--port", type=_positive, help="with --standalone: listen port")
@@ -2226,12 +2285,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-y", "--yes", action="store_true", help="apply without asking")
     sp.add_argument("--only", choices=["llamactl", "llama.cpp", "engines"], metavar="PART",
                     help="update only this part")
+    sp = add("docs", cmd_docs, "serve the user documentation site locally and open it")
+    sp.add_argument("--port", type=int, default=0, metavar="PORT",
+                    help="listen on this port (default: a free one)")
+    sp.add_argument("--no-browser", action="store_true",
+                    help="print the URL without opening a browser")
+    _add_bind(sp)
     return p
 
 
 def is_read_only(args: argparse.Namespace) -> bool:
     """True for invocations that must not write any state file."""
-    return args.command in ("hw", "ls", "ps", "logs", "stats") or (
+    return args.command in ("hw", "ls", "ps", "logs", "stats", "docs") or (
         args.command == "plan" and not args.save) or (
         args.command == "stack" and not (args.run or args.yes or args.use or args.off
                                          or args.save)) or (

@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A walkthrough of the llamactl TUI: first-run onboarding, the engine picker, the six views (Home, Models, Serving, Usage, Discover, Settings), engines, the preset editor, tuning, and every keybinding.">
+<title>TUI walkthrough — llamactl docs</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="index.html"><span class="glyph">▟</span>&nbsp;llamactl <span class="tag">docs</span></a>
+    <div class="nav-links">
+      <a href="index.html">Overview</a>
+      <a href="guide.html" class="active" aria-current="page">TUI guide</a>
+      <a href="reference.html">Reference</a>
+      <a href="agent.md" class="nav-agent">agent.md</a>
+    </div>
+  </nav>
+</header>
+
+<main id="main">
+
+  <div class="wrap page-head">
+    <p class="eyebrow">TUI walkthrough</p>
+    <h1>The terminal UI, view by view</h1>
+    <p class="lede">
+      Run <code>llamactl</code> with no arguments to open the TUI. Six views sit in a top
+      nav bar — <kbd>1</kbd>–<kbd>6</kbd> jump between them, <kbd>r</kbd> rescans models,
+      <kbd>q</kbd> quits. The status bar always shows the session engine, gateway state and
+      VRAM/RAM gauges.
+    </p>
+    <nav class="toc" aria-label="On this page">
+      <a href="#first-run">First run</a>
+      <a href="#home">1 · Home</a>
+      <a href="#models">2 · Models</a>
+      <a href="#serving">3 · Serving</a>
+      <a href="#usage">4 · Usage</a>
+      <a href="#discover">5 · Discover</a>
+      <a href="#settings">6 · Settings</a>
+      <a href="#engines">Engines</a>
+      <a href="#presets">Preset editor</a>
+      <a href="#tuning">Tuning</a>
+      <a href="#keys">Keybindings</a>
+    </nav>
+  </div>
+
+  <!-- ============================== first run ============================== -->
+  <section id="first-run">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Onboarding</p>
+        <h2>First run: setup, then pick an engine</h2>
+        <p>The first launch opens a five-step onboarding: llama.cpp location → hardware →
+        model folders → default intent → finish. Every step is skippable (<kbd>Esc</kbd>
+        skips the wizard; <kbd>Ctrl+N</kbd>/<kbd>Ctrl+B</kbd> move between steps), and
+        "Run setup again" in Settings repeats it later.</p>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/engine-picker.svg" width="1726" height="1075"
+               alt="The engine picker modal over the Home view asking 'Which engine does llamactl manage this session?' with a table listing llama.cpp b7201, ik_llama.cpp b4102-ik and KoboldCpp 1.90, each marked recommended. Text explains that Enter picks the engine, the choice is saved, and it scopes models, presets and tuning.">
+        </div>
+        <figcaption>
+          The engine picker: with two or more usable engines and no saved choice, it opens at
+          launch. <kbd>Enter</kbd> picks; the choice is saved as <code>tui_engine</code> and
+          scopes models, presets and tuning for the session.
+        </figcaption>
+      </figure>
+
+      <div class="note">
+        <strong>Switching later:</strong> the session engine can be changed on the
+        <a href="#engines">Engines screen</a> — but only while nothing is loaded and no
+        session is running. Unload all models first.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== home ============================== -->
+  <section id="home">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">View 1</p>
+        <h2>Home — the dashboard</h2>
+        <p>Devices and the calibrated memory estimate, gateway state with client URLs,
+        what's loaded, request counters and a "next steps" hint. This is where you bring the
+        gateway up and copy the endpoint into a client.</p>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/home.svg" width="1726" height="1075"
+               alt="The Home view showing VRAM 14 of 24 GB and RAM 24 of 64 GB gauges, a gateway panel reporting state running at http://127.0.0.1:8080/v1, 2 models loaded at a time, idle unload after 600 seconds, no API key, and 47 requests totalling 459.0k tokens from 4 users today. A stack panel reads 'not set up — press a to pick an LLM + System One pair' and stat cards show 2 of 5 models up, 47 requests today, 459.0k tokens today and 4 users.">
+        </div>
+        <figcaption>
+          Home on a live machine: the gateway is up with two resident models, today's request
+          and token totals are counted, and the agent stack hasn't been set up yet
+          (<kbd>a</kbd> opens it).
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Key</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>u</kbd> / <kbd>d</kbd></td><td>Bring the gateway up / down</td></tr>
+            <tr><td><kbd>y</kbd> / <kbd>c</kbd></td><td>Copy the base URL / a ready curl command</td></tr>
+            <tr><td><kbd>h</kbd></td><td>Hardware details (devices, RAM, CPU, build)</td></tr>
+            <tr><td><kbd>a</kbd></td><td>Open the agent stack screen</td></tr>
+            <tr><td><kbd>e</kbd></td><td>Open the engines screen</td></tr>
+            <tr><td><kbd>w</kbd></td><td>Copy a <code>.wslconfig</code> snippet (WSL)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== models ============================== -->
+  <section id="models">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">View 2</p>
+        <h2>Models — your library and its presets</h2>
+        <p>Every model llamactl finds in <code>model_dirs</code> (plus detected attached
+        stores like Ollama) with size, quant, the intents it fits, its active preset and any
+        measured speed. <kbd>Enter</kbd> opens the model workspace with per-intent detail.</p>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/models.svg" width="1726" height="1075"
+               alt="The Models view: a table of four models — bge-m3 (1.20 GB Q8_0, fits embed, edited preset), gemma-3-4b (2.50 GB Q4_0, fits chat agent context speed, edited preset), llama-3.1-8b (5.70 GB Q5_K_M, estimated preset) and qwen3-32b (19.90 GB Q4_K_M, fits chat and speed, tuned but stale preset, measured at 54.7 effective TPS). A detail panel for bge-m3 shows its GGUF filename.">
+        </div>
+        <figcaption>
+          The model table: <code>qwen3-32b</code> has a tuned preset (marked
+          <em>stale</em> — settings drifted since it was measured) at 54.7 effective tok/s;
+          <code>llama-3.1-8b</code> still carries an unmeasured <em>estimated</em> plan.
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Key</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Enter</kbd></td><td>Open the model workspace</td></tr>
+            <tr><td><kbd>v</kbd></td><td>Serve via the gateway</td></tr>
+            <tr><td><kbd>s</kbd></td><td>Serve as a standalone server</td></tr>
+            <tr><td><kbd>t</kbd> / <kbd>p</kbd></td><td>Tune / plan</td></tr>
+            <tr><td><kbd>e</kbd> / <kbd>a</kbd></td><td>Edit a preset / set it active</td></tr>
+            <tr><td><kbd>E</kbd></td><td>Pick the model's serving engine</td></tr>
+            <tr><td><kbd>Del</kbd> / <kbd>Ctrl+Del</kbd></td><td>Delete a preset / delete model files</td></tr>
+            <tr><td><kbd>D</kbd> / <kbd>g</kbd></td><td>Make preset the default profile / MoE guide</td></tr>
+            <tr><td><kbd>w</kbd> / <kbd>c</kbd></td><td>Won't-load help / copy rebuild commands</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== serving ============================== -->
+  <section id="serving">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">View 3</p>
+        <h2>Serving — what's running right now</h2>
+        <p>The gateway's router models plus any standalone and attached servers, with
+        per-model CPU, RAM, VRAM and resident footprint, URLs and uptime — and a log tail
+        underneath.</p>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/serving.svg" width="1726" height="1075"
+               alt="The Serving view with the gateway running at http://127.0.0.1:8080/v1 and a maximum of 2 models loaded at once. A table lists bge-m3 sleeping with a 0.0 GB measured footprint, gemma-3-4b and llama-3.1-8b unloaded, and qwen3-32b loaded, each row showing state, kind, CPU, RAM, VRAM, footprint, URL and uptime.">
+        </div>
+        <figcaption>
+          Router state per model: <code>bge-m3</code> has gone to sleep after the idle
+          timeout, <code>qwen3-32b</code> is loaded, and the rest wait to load on demand.
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Key</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>l</kbd> / <kbd>x</kbd></td><td>Load / unload a gateway model</td></tr>
+            <tr><td><kbd>s</kbd></td><td>Stop a standalone server (attached ones detach)</td></tr>
+            <tr><td><kbd>u</kbd> / <kbd>d</kbd></td><td>Gateway up / down</td></tr>
+            <tr><td><kbd>a</kbd></td><td>Attach an external server by URL</td></tr>
+            <tr><td><kbd>o</kbd></td><td>Open the full log</td></tr>
+            <tr><td><kbd>y</kbd> / <kbd>c</kbd></td><td>Copy URL / curl</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== usage ============================== -->
+  <section id="usage">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">View 4</p>
+        <h2>Usage — who asked for what</h2>
+        <p>Aggregates of <code>requests.jsonl</code>: headline cards (requests, tokens,
+        errors, users, average generation tok/s), a per-day chart, and a breakdown you can
+        group by user, model, endpoint or day over 7/30/90 days or all history.
+        <kbd>u</kbd> refreshes.</p>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/usage.svg" width="1726" height="1075"
+               alt="The Usage view with a 'Last 7 days' range selector and a 'User' grouping selector, a Refresh (u) hint, and a row of stat cards labelled Requests, Tokens, Errors, Users and Avg gen t/s above a chart and breakdown area.">
+        </div>
+        <figcaption>
+          Usage grouped by user over the last 7 days — the same data
+          <code>llamactl stats --by user --since 7</code> prints headlessly.
+        </figcaption>
+      </figure>
+
+      <div class="note">
+        <strong>Per-user numbers</strong> come from forwarded headers: with Open-WebUI set
+        <code>ENABLE_FORWARD_USER_INFO_HEADERS=true</code> and each user's traffic is
+        attributed by name. Otherwise the OpenAI <code>user</code> body field, proxy headers,
+        or the peer IP are used.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== discover ============================== -->
+  <section id="discover">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">View 5</p>
+        <h2>Discover — search Hugging Face, download GGUFs</h2>
+        <p>Search GGUF repos on Hugging Face, list their files and download straight into a
+        scanned model folder. Files are marked by whether they'd fit your hardware.
+        Set a token with <kbd>k</kbd> (also read from <code>HF_TOKEN</code> /
+        <code>HUGGING_FACE_HUB_TOKEN</code>).</p>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/discover.svg" width="1726" height="1075"
+               alt="The Discover view with a search field reading 'Search GGUF models on Hugging Face (Enter), e.g. qwen3 7b', a results table of three repos — bartowski/Qwen3-32B-GGUF, unsloth/gemma-3-12b-it-GGUF and ggml-org/embeddinggemma-300m-GGUF — with parameter count, architecture, max context, downloads, likes and update date, and below it a file table with quant, size and parts columns.">
+        </div>
+        <figcaption>
+          Search results with parameter count, architecture and trained context at a glance;
+          pick a repo to list its GGUF files, then <kbd>Enter</kbd> downloads.
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Key</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>/</kbd></td><td>Focus the search field</td></tr>
+            <tr><td><kbd>Enter</kbd></td><td>Search / list files / download</td></tr>
+            <tr><td><kbd>k</kbd></td><td>Set the Hugging Face token</td></tr>
+            <tr><td><kbd>x</kbd></td><td>Cancel a running download</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== settings ============================== -->
+  <section id="settings">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">View 6</p>
+        <h2>Settings — everything the CLI's config can't reach</h2>
+        <p>The llama.cpp bin dir, scanned model folders, the default intent, the tuning guide
+        model, every gateway option (listen address, port, API key generator, capacity, idle
+        unload), headroom and the HF token. <kbd>Ctrl+S</kbd> saves. Fields here cover the
+        <code>Config</code> keys that <code>llamactl config KEY=VALUE</code> doesn't accept.</p>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/settings.svg" width="1726" height="1075"
+               alt="The Settings view with sections for llama.cpp (bin dir, model folders list with an add-folder field), Serving defaults (default intent set to Chat, tuning guide model field) and Gateway (listen address set to This machine 127.0.0.1, custom address field, port 8080, an API key Generate button, models loaded at once 2, unload after 600 idle seconds, and a start-gateway-on-launch checkbox).">
+        </div>
+        <figcaption>
+          Settings on a fresh install: gateway bound to loopback on 8080 with no API key,
+          two models resident at once, 600-second idle unload — the same defaults
+          <code>llamactl config</code> reports.
+        </figcaption>
+      </figure>
+
+      <div class="note warn">
+        <strong>Gateway changes that rebind</strong> (listen address, port, API key,
+        capacity, idle timeout) apply after <code>down</code> + <code>up</code>. The metrics
+        toggles apply live.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== engines ============================== -->
+  <section id="engines">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Modal</p>
+        <h2>Engines — detect, install, switch</h2>
+        <p>Open with <kbd>e</kbd> from Home. Every engine llamactl knows — detected or not —
+        with its state, source, installed and newest versions, and whether llamactl can
+        install it. An engine is an inference server the gateway routes to:
+        <em>managed</em> engines are processes llamactl starts; <em>attached</em> ones are
+        daemons you run, like Ollama.</p>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/engines.svg" width="1726" height="1075"
+               alt="The engines screen: a table with columns engine, state, source, installed, newest and installable. llama.cpp shows b7201 in use from a user source with newest b7210; ik_llama.cpp shows b4102-ik; KoboldCpp shows 1.90; Ollama, LM Studio, Lemonade, Strata, TabbyAPI, stable-diffusion.cpp, whisper.cpp and audio.cpp show not configured, most marked installable. A panel below describes llama.cpp as recommended — the default every llamactl feature targets first.">
+        </div>
+        <figcaption>
+          The engines table: llama.cpp and ik_llama.cpp installed and in use, several engines
+          detected or installable, and a detail panel explaining the highlighted engine.
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Key</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>s</kbd></td><td>Use this engine for the session / select a version</td></tr>
+            <tr><td><kbd>i</kbd> / <kbd>u</kbd></td><td>Install / update</td></tr>
+            <tr><td><kbd>r</kbd> / <kbd>x</kbd></td><td>Roll back / uninstall</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note warn">
+        <strong>Switching rule:</strong> the session engine can't change while any model is
+        loaded or a session is running — "unload all models before switching engines".
+        Installs are allowed while serving (activation waits for the next start), but
+        version switches and uninstalls are refused until <code>llamactl down</code>.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== preset editor ============================== -->
+  <section id="presets">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Modal</p>
+        <h2>The preset editor — launch settings with live memory math</h2>
+        <p>Each preset is a typed <strong>Profile</strong> of launch settings — context size,
+        GPU layers, cache types, threads, sampling and more. The editor shows the resolved
+        allocation up top, groups fields into collapsible sections, recomputes the memory
+        estimate as you edit, and explains every field. Saved changes apply on the
+        <em>next</em> load; running models keep their launch settings.</p>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/preset-editor.svg" width="1726" height="1075"
+               alt="The preset editor for qwen3-32b's chat preset. The header reads 'Launch allocation: 8,192 tokens/request × 1 slot(s); 8,192 total' and 'Saving applies on next load'. The Memory and offload group is expanded showing a CPU-only checkbox and a context size field set to 8192. A side panel shows the memory breakdown — weights 19.90G, KV 0.71G, compute 0.27G, overhead 0.54G equals 21.42G — above VRAM and RAM gauge bars and the verdict GPU.">
+        </div>
+        <figcaption>
+          Editing <code>qwen3-32b</code>'s chat preset: context 8,192 × 1 slot, the estimate
+          breaking down to 21.42 GB against usable VRAM, verdict <code>GPU</code>.
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Key</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Ctrl+S</kbd></td><td>Save the preset</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Cancel</td></tr>
+            <tr><td><kbd>F1</kbd> / <kbd>?</kbd></td><td>Field help</td></tr>
+            <tr><td><kbd>F2</kbd> / <kbd>R</kbd></td><td>Apply the current plan to the fields</td></tr>
+            <tr><td><kbd>Ctrl+R</kbd></td><td>Reset a field to its default</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        The editor, planner and tuner speak the llama.cpp Profile dialect — they apply to the
+        <code>llamacpp</code> and <code>ik_llamacpp</code> engines. Other engines carry their
+        knobs in preset <code>settings</code> and their config block instead.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== tuning ============================== -->
+  <section id="tuning">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Modal</p>
+        <h2>Tuning — measured, not guessed</h2>
+        <p>The tuner launches real <code>llama-server</code> benchmarks against your goals:
+        an effective tok/s floor (default 20), optional prompt/generation floors, a context
+        ceiling and — for decision models — a request-latency cap. It raises context until a
+        trial fails, retries more modest layouts, then bisects to the largest proven pass.
+        The best candidate is compared against a fresh measurement of your current preset and
+        saved only if it wins — for the next load.</p>
+      </div>
+
+      <figure class="shot">
+        <div class="frame">
+          <img src="assets/tune.svg" width="1726" height="1075"
+               alt="The tune screen for qwen3-32b targeting Chat, labelled 'up to 32 trials' and 'Tuning without the free-memory check'. A trial table shows columns for trial number, change, ctx, CPU MoE, load seconds, VRAM/RAM, input TPS, generation TPS, effective TPS and outcome. Trial 1 is the baseline with q8_0 KV on GPU at 16384 context reaching 54.7 effective TPS; trial 2 is the plan with q8_0 KV and GPU+CPU split at 8192 context reaching 57.4 effective TPS.">
+        </div>
+        <figcaption>
+          A tune in progress: each row is a real server launch — the baseline at 16k context,
+          then the plan's GPU+CPU candidate already beating it on effective tok/s.
+        </figcaption>
+      </figure>
+
+      <div class="note">
+        Every completed measurement — even from presets you keep — becomes calibration
+        evidence in <code>tuning.json</code> that corrects later memory estimates on this
+        machine. Tuning is <strong>llama.cpp family only</strong>: engines
+        <code>llamacpp</code> and <code>ik_llamacpp</code>.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== keybindings ============================== -->
+  <section id="keys">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Cheat sheet</p>
+        <h2>Keybindings</h2>
+      </div>
+
+      <h3>Global</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Key</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>1</kbd>–<kbd>6</kbd></td><td>Switch view (Home, Models, Serving, Usage, Discover, Settings)</td></tr>
+            <tr><td><kbd>r</kbd></td><td>Rescan models</td></tr>
+            <tr><td><kbd>q</kbd></td><td>Quit (servers keep running — they're detached)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Modal screens</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Screen</th><th>Keys</th></tr></thead>
+          <tbody>
+            <tr><td>Preset editor</td><td><kbd>Ctrl+S</kbd> save · <kbd>Esc</kbd> cancel · <kbd>F1</kbd>/<kbd>?</kbd> field help · <kbd>F2</kbd>/<kbd>R</kbd> apply plan · <kbd>Ctrl+R</kbd> reset field</td></tr>
+            <tr><td>Plan</td><td><kbd>s</kbd> save · <kbd>e</kbd> edit · <kbd>t</kbd> tune · <kbd>v</kbd> serve · <kbd>Esc</kbd> close</td></tr>
+            <tr><td>Tune</td><td><kbd>Esc</kbd> closes / cancels (earlier trials are kept)</td></tr>
+            <tr><td>Stack</td><td><kbd>t</kbd> tune &amp; save · <kbd>e</kbd> save estimates · <kbd>p</kbd> save preset · <kbd>r</kbd> run · <kbd>b</kbd> back</td></tr>
+            <tr><td>Engines</td><td><kbd>s</kbd> use / pick version · <kbd>i</kbd> install · <kbd>u</kbd> update · <kbd>r</kbd> roll back · <kbd>x</kbd> uninstall</td></tr>
+            <tr><td>Hardware</td><td><kbd>Esc</kbd>/<kbd>h</kbd> close · <kbd>w</kbd> copy .wslconfig</td></tr>
+            <tr><td>Onboarding</td><td><kbd>Ctrl+N</kbd>/<kbd>Ctrl+B</kbd> next / back · <kbd>Esc</kbd> skip</td></tr>
+            <tr><td>Confirmations, pickers, logs</td><td><kbd>y</kbd> confirm · <kbd>Esc</kbd> dismiss</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>Per-view keys live with their sections above:
+        <a href="#home">Home</a> · <a href="#models">Models</a> ·
+        <a href="#serving">Serving</a> · <a href="#usage">Usage</a> ·
+        <a href="#discover">Discover</a> · <a href="#settings">Settings</a>.</p>
+    </div>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="index.html"><span class="glyph">▟</span>&nbsp;llamactl</a>
+        <p>Server-only manager for llama.cpp and other local inference engines.
+        These docs ship in the wheel and are served offline by <code>llamactl docs</code>.</p>
+      </div>
+      <div>
+        <h4>Documentation</h4>
+        <ul>
+          <li><a href="index.html">Overview &amp; quickstart</a></li>
+          <li><a href="guide.html">TUI walkthrough</a></li>
+          <li><a href="reference.html">CLI &amp; config reference</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>For agents</h4>
+        <ul>
+          <li><a href="agent.md">agent.md — machine reference</a></li>
+          <li><a href="llms.txt">llms.txt — index</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>llamactl docs · self-contained · works offline</span>
+      <span>default gateway: http://127.0.0.1:8080/v1</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll(".term").forEach(function (term) {
+  var btn = document.createElement("button");
+  btn.className = "copy-btn";
+  btn.type = "button";
+  btn.textContent = "copy";
+  btn.setAttribute("aria-label", "Copy commands to clipboard");
+  btn.addEventListener("click", function () {
+    var pre = term.querySelector("pre").cloneNode(true);
+    pre.querySelectorAll(".p").forEach(function (p) { p.remove(); });
+    var text = pre.textContent.replace(/\n$/, "");
+    function done() {
+      btn.textContent = "copied";
+      setTimeout(function () { btn.textContent = "copy"; }, 1400);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, done);
+    } else {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (e) { /* no-op */ }
+      ta.remove();
+      done();
+    }
+  });
+  term.appendChild(btn);
+});
+</script>
+</body>
+</html>

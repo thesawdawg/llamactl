@@ -1502,3 +1502,28 @@ def test_decision_tune_cli_uses_latency_goals(world, capsys) -> None:
     assert "max_latency_ms" in result.err and "System One" in result.err
     text = render.render_tune(data, render.Style())
     assert "100.0 ms decision latency" in text and "0.0 generation TPS" not in text
+
+
+# --------------------------------------------------------------------------- docs
+
+def test_docs_serves_the_bundled_site() -> None:
+    """The docs server binds a free port and serves the packaged index."""
+    import threading
+    import httpx
+    httpd = cli._docs_server("127.0.0.1", 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        page = httpx.get(f"http://127.0.0.1:{port}/index.html", timeout=5)
+        assert page.status_code == 200 and "llamactl" in page.text
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_docs_missing_site_is_a_cli_error(tmp_path: Path,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stripped install refuses with a message instead of a bare 404."""
+    monkeypatch.setattr(cli, "_docs_root", lambda: tmp_path)
+    with pytest.raises(cli.CliError, match="missing"):
+        cli._docs_server("127.0.0.1", 0)

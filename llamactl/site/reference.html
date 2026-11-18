@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="llamactl CLI and configuration reference: every subcommand and flag, config keys, intents, gateway endpoints, metrics, engines, exit codes and file locations.">
+<title>CLI &amp; config reference — llamactl docs</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="index.html"><span class="glyph">▟</span>&nbsp;llamactl <span class="tag">docs</span></a>
+    <div class="nav-links">
+      <a href="index.html">Overview</a>
+      <a href="guide.html">TUI guide</a>
+      <a href="reference.html" class="active" aria-current="page">Reference</a>
+      <a href="agent.md" class="nav-agent">agent.md</a>
+    </div>
+  </nav>
+</header>
+
+<main id="main">
+
+  <div class="wrap page-head">
+    <p class="eyebrow">Reference</p>
+    <h1>CLI &amp; configuration</h1>
+    <p class="lede">
+      <code>llamactl [--version] COMMAND</code> — no command opens the TUI; every subcommand
+      runs headless. Results go to <strong>stdout</strong>; progress, prompts and trial lines
+      to <strong>stderr</strong>. Data commands accept <code>--json</code> and print exactly
+      one JSON document. <code>NO_COLOR</code> disables ANSI colour.
+      For the machine-readable version of this page — including every
+      <code>--json</code> field — see <a href="agent.md">agent.md</a>.
+    </p>
+    <nav class="toc" aria-label="On this page">
+      <a href="#conventions">Conventions</a>
+      <a href="#commands">Commands</a>
+      <a href="#config">Config keys</a>
+      <a href="#intents">Intents</a>
+      <a href="#presets">Presets &amp; naming</a>
+      <a href="#gateway">Gateway</a>
+      <a href="#metrics">Metrics &amp; stats</a>
+      <a href="#engines">Engines</a>
+      <a href="#planning">Verdicts</a>
+      <a href="#files">Files</a>
+      <a href="#trouble">Troubleshooting</a>
+    </nav>
+  </div>
+
+  <!-- ============================== conventions ============================== -->
+  <section id="conventions">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Conventions</p>
+        <h2>Exit codes, output and name resolution</h2>
+      </div>
+      <div class="grid grid-2">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Code</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>0</code></td><td>Success</td></tr>
+              <tr><td><code>1</code></td><td>Runtime failure (<code>llamactl: error: …</code> on stderr)</td></tr>
+              <tr><td><code>2</code></td><td>Usage error — including unknown or ambiguous model names</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="panel">
+          <h3>Resolving names</h3>
+          <ul>
+            <li><code>MODEL</code> args match by <strong>alias</strong>, file stem or unique substring (exact first). Ambiguity is exit 2.</li>
+            <li>The alias is the lower-cased file stem: shard suffixes like <code>-00001-of-0000N</code> are removed, other characters become <code>-</code>; collisions get <code>-2</code>, <code>-3</code>, …</li>
+            <li><code>load</code>/<code>unload</code> take model ids as <code>llamactl ps</code> lists them; <code>stop</code>/<code>logs</code> take a session name or id.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="note">
+        <strong>Read-only commands</strong> never write state: <code>hw</code>, <code>ls</code>,
+        <code>ps</code>, <code>logs</code>, <code>stats</code>, <code>docs</code>;
+        <code>plan</code> without <code>--save</code>; <code>stack</code> without
+        <code>--run</code>/<code>--yes</code>/<code>--use</code>/<code>--off</code>/<code>--save</code>;
+        <code>config</code> without pairs; <code>engines</code> listing.
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== commands ============================== -->
+  <section id="commands">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">CLI</p>
+        <h2>Subcommands</h2>
+      </div>
+
+      <h3 id="cmd-hw"><code>hw</code> — hardware and build <span class="badge b-dim">read-only</span></h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl hw [--json]</code></pre></div>
+      <p>Devices, RAM, CPU, memory-calibration summaries and the llama.cpp build.</p>
+
+      <h3 id="cmd-ls"><code>ls</code> — model hub <span class="badge b-dim">read-only</span></h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl ls [--kind K] [--engine E] [--json]</code></pre></div>
+      <p>Every model with size, quant, plan verdicts per applicable intent and its presets —
+      plus models from detected attached stores (e.g. Ollama) that have no local files.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Flag</th><th>Effect</th></tr></thead>
+        <tbody>
+          <tr><td><code>--kind {text,embed,decision,image,speech,transcribe}</code></td><td>Only models of this kind</td></tr>
+          <tr><td><code>--engine E</code></td><td>Only models engine <code>E</code> can serve</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3 id="cmd-plan"><code>plan</code> — compute launch settings</h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl plan MODEL [--for INTENT] [--all] [--save [--force]] [--json]</code></pre></div>
+      <p>Shows the profile, memory budget and a one-line reason per setting.
+      Writes nothing unless <code>--save</code>.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Flag</th><th>Effect</th></tr></thead>
+        <tbody>
+          <tr><td><code>--for INTENT</code></td><td>Intent to plan for (default: <code>default_intent</code>, else first applicable)</td></tr>
+          <tr><td><code>--all</code></td><td>Compare every applicable intent (incompatible with <code>--save</code>)</td></tr>
+          <tr><td><code>--save</code></td><td>Store the plan as an <code>estimated</code> preset</td></tr>
+          <tr><td><code>--force</code></td><td>With <code>--save</code>: replace a <code>tuned</code> or <code>edited</code> preset</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3 id="cmd-tune"><code>tune</code> — measure a candidate <span class="badge b-violet">llama.cpp family only</span></h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl tune MODEL [--for INTENT] [--run | --yes] [flags]</code></pre></div>
+      <p>Benchmarks candidate profiles in real <code>llama-server</code> launches, compares the
+      best against a fresh measurement of the reviewed profile, and saves only on acceptance.
+      Requires the model's engine to be <code>llamacpp</code> or <code>ik_llamacpp</code>.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Flag</th><th>Effect</th></tr></thead>
+        <tbody>
+          <tr><td><code>--trials N</code></td><td>Most launches (default 32; the first benchmarks the reviewed profile inside that budget)</td></tr>
+          <tr><td><code>--run</code></td><td>Confirm benchmark launch without accepting a candidate</td></tr>
+          <tr><td><code>-y</code>, <code>--yes</code></td><td>Confirm launch and accept a successful candidate (applies on next load)</td></tr>
+          <tr><td><code>--cpu-only</code></td><td>Tune using CPU/RAM only, even on a GPU host</td></tr>
+          <tr><td><code>--set KEY=VALUE</code></td><td>Override any profile setting in this draft (repeatable)</td></tr>
+          <tr><td><code>--keep-cache</code> · <code>--keep-placement</code> · <code>--keep-threads</code> · <code>--keep-batches</code></td><td>Keep the reviewed cache types &amp; flash attention / GPU &amp; expert placement / generation threads / decision batch &amp; microbatch sizes</td></tr>
+          <tr><td><code>--force</code></td><td>Skip the free-memory preflight check</td></tr>
+          <tr><td><code>--guide</code> / <code>--no-guide</code></td><td>Require / skip the tuning guide (<code>guide.model</code>)</td></tr>
+          <tr><td><code>--min-effective-tps T</code></td><td>Effective output tok/s floor (default 20)</td></tr>
+          <tr><td><code>--min-prompt-tps T</code> · <code>--min-gen-tps T</code></td><td>Optional input-processing / output-generation floors (0 = off)</td></tr>
+          <tr><td><code>--max-context TOKENS</code></td><td>Context ceiling per request (0 = intent ceiling)</td></tr>
+          <tr><td><code>--max-latency-ms MS</code></td><td>Request-latency cap for decision models (0 = off; defaults 500 / 2000 ms)</td></tr>
+          <tr><td><code>--benchmark {quick,normal,full}</code></td><td>Workload level (default <code>normal</code>; <code>full</code> for decision intents)</td></tr>
+        </tbody>
+      </table></div>
+      <div class="note">
+        Non-interactive / <code>--json</code> runs need <code>--run</code> (benchmark, save
+        nothing) or <code>--yes</code> (launch and auto-accept). Ctrl-C stops the current
+        trial and keeps earlier ones. Accepted candidates apply on the <strong>next</strong>
+        load. The tuner refuses on conflicting <code>extra_args</code>, tensor overrides with
+        automatic placement, non-positive <code>ctx_size</code>/<code>parallel</code>, an
+        unsupported architecture, or insufficient free memory (<code>--force</code> bypasses
+        only the last).
+      </div>
+
+      <h3 id="cmd-serve"><code>serve</code> — serve a model</h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl serve MODEL [--for INTENT] [--engine E] [--standalone [--port P]] [--no-wait] [--no-activate] [--lan | --host ADDR]</code></pre></div>
+      <p>Creates a preset when none exists (an <code>estimated</code> plan — suggests
+      <code>llamactl tune</code>), activates it unless <code>--no-activate</code>, starts the
+      gateway if needed and loads the model. <code>MODEL</code> resolves to a local
+      <code>.gguf</code>; attached-store models are loaded by served name with
+      <code>llamactl load &lt;engine&gt;/&lt;alias&gt;</code>.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Flag</th><th>Effect</th></tr></thead>
+        <tbody>
+          <tr><td><code>--engine E</code></td><td>Store <code>E</code> as the model's serving engine; non-llamacpp engines serve as <code>&lt;engine&gt;/&lt;alias&gt;</code></td></tr>
+          <tr><td><code>--standalone</code></td><td>Dedicated <code>llama-server</code> on its own port instead of the gateway (llama.cpp only)</td></tr>
+          <tr><td><code>--port P</code></td><td>Standalone listen port (default: first free port from 8080)</td></tr>
+          <tr><td><code>--no-wait</code></td><td>Don't wait until the model reports loaded</td></tr>
+          <tr><td><code>--no-activate</code></td><td>With <code>--for</code>: serve as <code>alias@INTENT</code> without changing the active preset</td></tr>
+          <tr><td><code>--lan</code> / <code>--host ADDR</code></td><td>Bind this start only (mutually exclusive, never saved; fails if the gateway runs with another bind — <code>down</code> first)</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3 id="cmd-up"><code>up</code> / <code>down</code> — the gateway</h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl up [--lan | --host ADDR]
+<span class="p">$ </span>llamactl down</code></pre></div>
+      <p><code>up</code> writes <code>gateway.ini</code> and launches the router-mode gateway
+      detached; <code>down</code> stops it and its loaded models — standalone servers keep
+      running. Both are idempotent.</p>
+
+      <h3 id="cmd-config"><code>config</code> — show/change settings</h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl config [KEY=VALUE ...] [--new-api-key] [--json]</code></pre></div>
+      <p>All pairs are validated before anything is saved. <code>--new-api-key</code>
+      generates a gateway key, saves it and prints it once — masked everywhere else.
+      Keys marked <em>restart</em> in the <a href="#config">config table</a> reach a running
+      gateway only after <code>down</code> + <code>up</code>.</p>
+
+      <h3 id="cmd-ps"><code>ps</code> — what is running <span class="badge b-dim">read-only</span></h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl ps [--json]</code></pre></div>
+      <p>Gateway state and its router models (state, exit code, CPU, RAM, VRAM, resident
+      footprint) plus standalone/attached sessions. <code>~</code> marks memory the driver
+      doesn't report per process.</p>
+
+      <h3 id="cmd-stats"><code>stats</code> — request usage <span class="badge b-dim">read-only</span></h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl stats [--since DAYS] [--by user|model|day|endpoint|engine] [--json]</code></pre></div>
+      <p>Aggregates <code>requests.jsonl</code>. <code>--since 0</code> means all history
+      (default 7 days); grouping defaults to <code>user</code>. See
+      <a href="#metrics">Metrics</a> for what gets recorded.</p>
+
+      <h3 id="cmd-engines"><code>engines</code> — engine management</h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl engines [--json]
+<span class="p">$ </span>llamactl engines enable|disable NAME
+<span class="p">$ </span>llamactl engines key NAME [--clear]
+<span class="p">$ </span>llamactl engines install NAME [--version V] [--backend B] [--from-source] [-y]
+<span class="p">$ </span>llamactl engines versions NAME
+<span class="p">$ </span>llamactl engines use NAME VERSION
+<span class="p">$ </span>llamactl engines uninstall NAME [--version V] [-y]</code></pre></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Form</th><th>Effect</th></tr></thead>
+        <tbody>
+          <tr><td><code>engines</code></td><td>List detected engines: state, version, location, tier, caps, key set/unset, problems</td></tr>
+          <tr><td><code>enable</code> / <code>disable NAME</code></td><td>Write <code>engines.NAME.enabled</code> — a disabled engine is never probed; <code>llamacpp</code> can't be disabled</td></tr>
+          <tr><td><code>key NAME [--clear]</code></td><td>Store (getpass on TTY, else first stdin line) or remove an upstream API key in <code>secrets.json</code></td></tr>
+          <tr><td><code>install NAME …</code></td><td>Download a release or build from source into the data dir; non-TTY needs <code>-y</code></td></tr>
+          <tr><td><code>versions NAME</code></td><td>Installed versions plus newest available tag</td></tr>
+          <tr><td><code>use NAME VERSION</code></td><td>Switch the current install to an installed version</td></tr>
+          <tr><td><code>uninstall NAME …</code></td><td>Remove a llamactl-managed install</td></tr>
+        </tbody>
+      </table></div>
+      <div class="note">
+        Installable via llamactl: <code>llamacpp</code>, <code>ik_llamacpp</code>,
+        <code>sdcpp</code>, <code>whisper</code>, <code>audiocpp</code>, <code>koboldcpp</code>,
+        <code>strata</code>. Installs are allowed while serving (activation defers to the next
+        start); <code>use</code> and <code>uninstall</code> are refused — <code>down</code> first.
+      </div>
+
+      <h3 id="cmd-stack"><code>stack</code> — LLM + System One pair</h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl stack [--model M] [--decision M] [--intent I] [--decision-intent I]
+    [--trials N] [--benchmark L] [--max-latency-ms MS]
+    [--save NAME] [--use NAME | --off | --presets] [--run | --yes] [--force] [--json]</code></pre></div>
+      <p>Picks a generative LLM and a System One decision model that stay loaded together —
+      each planned (and with <code>--run</code>/<code>--yes</code>, tuned) with the partner's
+      memory already reserved. Interactive runs prompt for each member (<code>c</code>
+      compares viable pairs); non-interactive recommendation exits 0 when a viable pair
+      exists, else 1.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Flag</th><th>Effect</th></tr></thead>
+        <tbody>
+          <tr><td><code>--model M</code> / <code>--decision M</code></td><td>Preselect the LLM / decision member</td></tr>
+          <tr><td><code>--intent I</code> / <code>--decision-intent I</code></td><td>LLM intent (default <code>agent</code>) / <code>decision</code> vs <code>decision-context</code></td></tr>
+          <tr><td><code>--max-latency-ms MS</code></td><td>Cap the decision member's request latency</td></tr>
+          <tr><td><code>--save NAME</code></td><td>Store the pair under <code>stacks</code> in the config</td></tr>
+          <tr><td><code>--use NAME</code></td><td>Activate a saved pair: activates both presets, rewrites <code>gateway.ini</code> to the stack's models only, raises <code>models_max</code>, reloads a running gateway</td></tr>
+          <tr><td><code>--off</code> / <code>--presets</code></td><td>Clear <code>active_stack</code> (the API serves everything again) / list saved stacks</td></tr>
+          <tr><td><code>--run</code> / <code>--yes</code></td><td>Benchmark without saving / tune and save both members</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3 id="cmd-load"><code>load</code> / <code>unload</code> / <code>stop</code> / <code>logs</code></h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Command</th><th>Effect</th></tr></thead>
+        <tbody>
+          <tr><td><code>llamactl load NAME [--no-wait]</code></td><td>Load a model in the gateway (engine-prefixed names wait on the upstream's readiness probe)</td></tr>
+          <tr><td><code>llamactl unload NAME</code></td><td>Unload from the gateway</td></tr>
+          <tr><td><code>llamactl stop [NAME | --all]</code></td><td>Stop standalone servers — never the gateway (use <code>down</code>); attached servers detach, they aren't killed</td></tr>
+          <tr><td><code>llamactl logs NAME [-f] [-n LINES]</code></td><td>Tail a log (default 40 lines); <code>NAME</code> is <code>gateway</code> or a session name/id. Attached servers have no llamactl log</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3 id="cmd-update"><code>update</code> — pull and rebuild</h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl update [--check] [-y] [--only {llamactl,llama.cpp,engines}]</code></pre></div>
+      <p>Reports what's pending, then pulls and rebuilds llamactl itself, the llama.cpp
+      checkout behind <code>bin_dir</code> and llamactl-managed engines. Asks before changing
+      anything; non-TTY needs <code>-y</code>. The only command that writes outside the
+      state/data dirs.</p>
+
+      <h3 id="cmd-docs"><code>docs</code> — local documentation <span class="badge b-dim">read-only</span></h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl docs [--port PORT] [--no-browser] [--lan | --host ADDR]</code></pre></div>
+      <p>Serves this bundled site (including <a href="agent.md">agent.md</a>) on a free port
+      and opens a browser on a TTY. You're reading its output now.</p>
+    </div>
+  </section>
+
+  <!-- ============================== config ============================== -->
+  <section id="config">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Settings</p>
+        <h2><code>config</code> keys</h2>
+        <p><code>llamactl config KEY=VALUE</code> accepts exactly these keys. Other Config
+        fields are edited in the TUI Settings view or <code>config.json</code> directly.</p>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Key</th><th>Type / values</th><th>Default</th><th>Gateway restart?</th></tr></thead>
+        <tbody>
+          <tr><td><code>gateway.host</code></td><td><code>local</code> (127.0.0.1), <code>lan</code> (0.0.0.0), or an address</td><td><code>127.0.0.1</code></td><td>yes</td></tr>
+          <tr><td><code>gateway.port</code></td><td>int 1–65535</td><td><code>8080</code></td><td>yes</td></tr>
+          <tr><td><code>gateway.api_key</code></td><td>string (empty = no key)</td><td><code>""</code></td><td>yes</td></tr>
+          <tr><td><code>gateway.models_max</code></td><td>int ≥ 1 — models kept loaded at once</td><td><code>1</code></td><td>yes</td></tr>
+          <tr><td><code>gateway.sleep_idle</code></td><td>int ≥ 0 — idle seconds before a model sleeps</td><td><code>600</code></td><td>yes</td></tr>
+          <tr><td><code>gateway.autostart</code></td><td>bool — start the gateway when the TUI opens</td><td><code>false</code></td><td>no</td></tr>
+          <tr><td><code>gateway.metrics</code></td><td>bool — record forwarded requests</td><td><code>true</code></td><td>live</td></tr>
+          <tr><td><code>gateway.metrics_users</code></td><td>bool — attribute requests to a user/peer</td><td><code>true</code></td><td>live</td></tr>
+          <tr><td><code>gateway.metrics_exclude</code></td><td>endpoint names or <code>/path</code>-prefixes, comma-separated</td><td><code>health</code></td><td>live</td></tr>
+          <tr><td><code>gateway.evict</code></td><td><code>owned</code> · <code>any</code> · <code>never</code></td><td><code>owned</code></td><td>no</td></tr>
+          <tr><td><code>default_intent</code></td><td>an intent key</td><td><code>chat</code></td><td>—</td></tr>
+          <tr><td><code>headroom_pct</code></td><td>int 0–50 — memory kept free when planning</td><td><code>10</code></td><td>—</td></tr>
+          <tr><td><code>guide.model</code></td><td>served name of a model that proposes tune settings</td><td><code>""</code> (off)</td><td>—</td></tr>
+        </tbody>
+      </table></div>
+      <p>Other <code>Config</code> fields (not <code>config</code>-settable):
+      <code>bin_dir</code> (default <code>~/llama.cpp/build/bin</code>),
+      <code>model_dirs</code> (default <code>~/models</code>), <code>default_profile</code>,
+      per-model <code>models</code>, <code>gauge_interval</code>, <code>onboarded</code>,
+      <code>wsl_windows_ram</code>, <code>stack</code>, <code>stacks</code>,
+      <code>active_stack</code>, <code>tui_engine</code> (<code>""</code> = ask) and per-engine
+      <code>engines</code> blocks (<code>enabled</code>, <code>url</code>, <code>bin</code>,
+      <code>bin_dir</code>, <code>models_dir</code>, <code>command</code>, <code>health</code>,
+      <code>caps</code>, <code>env</code>).</p>
+    </div>
+  </section>
+
+  <!-- ============================== intents ============================== -->
+  <section id="intents">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Intents</p>
+        <h2>What a model is for</h2>
+        <p>An intent states the workload; the planner turns it into settings. Context sizes
+        are <strong>per slot</strong> — total <code>-c</code> = <code>ctx_per_slot ×
+        slots</code>; 0 means the model's trained context. Applicability comes from GGUF
+        metadata: <code>embed</code> for pooling models, the decision intents for native
+        <code>*.decision.type</code> metadata (<code>clef</code>), generative intents for
+        everything else.</p>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Intent</th><th>For</th><th>ctx min/target/max</th><th>Slots</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>chat</code></td><td>interactive frontends</td><td>8k / 16k / 32k</td><td>1</td><td>KV quant if needed; stays on GPU</td></tr>
+          <tr><td><code>agent</code></td><td>coding agents, tool harnesses</td><td>32k / 64k / 128k</td><td>1</td><td>prefers KV quant; <code>cache_reuse=256</code></td></tr>
+          <tr><td><code>context</code></td><td>largest usable window</td><td>32k / trained / trained</td><td>1</td><td>prefers KV quant; CPU spill allowed</td></tr>
+          <tr><td><code>speed</code></td><td>highest tokens/s</td><td>4k / 8k / 16k</td><td>1</td><td>f16 KV only; stays on GPU</td></tr>
+          <tr><td><code>api</code></td><td>concurrent clients</td><td>4k / 8k / 16k</td><td>4</td><td><code>metrics</code> on</td></tr>
+          <tr><td><code>embed</code></td><td>embedding models</td><td>trained</td><td>4</td><td><code>embedding=true</code></td></tr>
+          <tr><td><code>decision</code></td><td>System One routing/classification</td><td>512 / 2k / 4k</td><td>1</td><td>500 ms latency goal</td></tr>
+          <tr><td><code>decision-context</code></td><td>decisions over larger state</td><td>1k / 8k / 16k</td><td>1</td><td>2,000 ms latency goal</td></tr>
+          <tr><td><code>image</code> · <code>speech</code> · <code>transcribe</code></td><td>media kinds for non-GGUF engine models</td><td>—</td><td>—</td><td>kind markers only; never auto-apply to GGUF</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <!-- ============================== presets ============================== -->
+  <section id="presets">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Presets</p>
+        <h2>Presets, profiles and served names</h2>
+      </div>
+      <ul class="tight">
+        <li>A model holds several <strong>presets</strong> (one per intent, plus hand-edited); one is <strong>active</strong>.</li>
+        <li>Preset <code>source</code>: <code>estimated</code> (from the planner, unmeasured), <code>tuned</code> (measured) or <code>edited</code>.</li>
+        <li>A preset carries a <strong>Profile</strong> — the typed launch settings
+          (<code>ctx_size</code>, <code>gpu_layers</code>, <code>cache_type_k/v</code>,
+          <code>flash_attn</code>, threads, sampling, <code>extra_args</code>, …) — plus
+          optional measured results, tuning goals and engine-scoped <code>settings</code>.</li>
+        <li><strong>Served names</strong> (what clients send in <code>model</code>):
+          <code>alias</code> for the active preset, <code>alias@preset</code> for others;
+          non-llamacpp engines serve as <code>&lt;engine&gt;/&lt;alias&gt;</code>.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== gateway ============================== -->
+  <section id="gateway">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Gateway</p>
+        <h2>One router, one endpoint</h2>
+        <p>The gateway is a single <code>llama-server</code> in router mode behind a small
+        Python admission/supervisor process. Each model loads on demand on first request;
+        <code>gateway.models_max</code> bounds residency (LRU eviction honouring
+        <code>gateway.evict</code>) and idle models sleep after
+        <code>gateway.sleep_idle</code> seconds.</p>
+      </div>
+
+      <h3>Endpoints the supervisor answers itself</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Endpoint</th><th>Behaviour</th></tr></thead>
+        <tbody>
+          <tr><td><code>POST /__llamactl/control</code></td><td><strong>Private</strong>: load/unload/reload for llamactl itself; requires the <code>X-Llamactl-Control</code> launch token; never recorded</td></tr>
+          <tr><td><code>GET /models?reload</code></td><td>Re-render presets into the router</td></tr>
+          <tr><td><code>POST /models/load</code> · <code>POST /models/unload</code></td><td>Admitted load/unload (<code>{"model": name}</code>)</td></tr>
+          <tr><td><code>GET /v1/models</code></td><td>Router list merged with non-router engine models; each llamactl entry gains a <code>llamactl</code> detail block</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>Forwarded traffic</h3>
+      <p>Everything else streams through unchanged to the private router
+      (<code>/v1/chat/completions</code>, <code>/v1/completions</code>,
+      <code>/v1/embeddings</code>, <code>/v1/systemone</code>, <code>/models</code>,
+      <code>/health</code>, …). POSTs whose <code>model</code> is an
+      <code>&lt;engine&gt;/&lt;alias&gt;</code> name go to that engine's upstream instead —
+      restricted to capability-mapped paths:</p>
+      <p><code>/v1/chat/completions</code> · <code>/v1/completions</code> ·
+      <code>/v1/responses</code> · <code>/v1/messages</code> · <code>/v1/embeddings</code> ·
+      <code>/v1/systemone</code> · <code>/v1/images/generations</code> ·
+      <code>/v1/images/edits</code> · <code>/v1/audio/speech</code> ·
+      <code>/v1/audio/transcriptions</code></p>
+      <div class="note">
+        For engine-upstream calls the <code>model</code> field is rewritten to the
+        engine-native id and the client's <code>Authorization</code>/<code>x-api-key</code>
+        is replaced by the engine's stored key — <strong>the gateway key is never forwarded
+        to third-party engines</strong>.
+      </div>
+
+      <h3>API key &amp; clients</h3>
+      <ul class="tight">
+        <li>With <code>gateway.api_key</code> set, every request needs
+          <code>Authorization: Bearer KEY</code> (constant-time compare; 401 otherwise).
+          Default: <strong>no key</strong>. Binding non-loopback with no key warns but starts.</li>
+        <li><code>llamactl config --new-api-key</code> creates and saves one — shown once.</li>
+        <li>Base URL: <code>http://127.0.0.1:8080/v1</code> (or the LAN URLs
+          <code>config</code>/<code>ps</code>/<code>up</code> show).</li>
+        <li>Model: <code>alias</code> or <code>alias@intent</code> (or
+          <code>&lt;engine&gt;/&lt;alias&gt;</code>); an unloaded model loads on first request.</li>
+        <li><code>/v1/embeddings</code> for <code>embed</code> presets;
+          <code>/v1/systemone</code> for <code>decision</code> presets.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== metrics ============================== -->
+  <section id="metrics">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Metrics</p>
+        <h2>What <code>stats</code> counts</h2>
+        <p>The supervisor appends one JSON line per forwarded request to
+        <code>requests.jsonl</code> (rotates to <code>.1</code> past 8 MiB; standalone
+        servers are <strong>not</strong> recorded). Token counts come from the upstream's
+        <code>usage</code>/<code>timings</code> objects — including inside SSE streams even
+        when the client didn't ask for <code>include_usage</code>.</p>
+      </div>
+      <div class="grid grid-2">
+        <div class="panel">
+          <h3>Record fields</h3>
+          <ul>
+            <li><code>ts</code>, <code>ms</code>, <code>ttfb_ms</code>, <code>method</code>, <code>path</code>, <code>endpoint</code>, <code>model</code>, <code>engine</code>, <code>stream</code>, <code>status</code></li>
+            <li><code>user</code>, <code>user_id</code>, <code>chat_id</code>, <code>client</code></li>
+            <li><code>prompt_tokens</code>, <code>completion_tokens</code>, <code>total_tokens</code>, <code>cached_tokens</code>, <code>prompt_tps</code>, <code>gen_tps</code></li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>User resolution order</h3>
+          <ul>
+            <li>Open-WebUI <code>X-OpenWebUI-User-*</code> headers (set <code>ENABLE_FORWARD_USER_INFO_HEADERS=true</code> upstream)</li>
+            <li>Generic <code>X-Forwarded-User</code>-style proxy headers</li>
+            <li>The OpenAI <code>user</code> body field</li>
+            <li><code>local</code> (loopback peer) or the peer IP</li>
+          </ul>
+        </div>
+      </div>
+      <ul class="tight">
+        <li><code>endpoint</code> is classified <code>chat</code>, <code>completion</code>,
+          <code>embeddings</code>, <code>rerank</code>, <code>models</code>,
+          <code>health</code> or <code>other</code>; errors are status ≥ 400.</li>
+        <li><code>gateway.metrics</code>, <code>gateway.metrics_users</code> and
+          <code>gateway.metrics_exclude</code> apply <strong>live</strong> — no restart.
+          Excluded routes still respond normally.</li>
+        <li><code>llamactl stats</code> groups by <code>user</code> (default),
+          <code>model</code>, <code>day</code>, <code>endpoint</code> or <code>engine</code>.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== engines ============================== -->
+  <section id="engines">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Engines</p>
+        <h2>What the gateway can route to</h2>
+        <p><em>Managed</em> engines are processes llamactl starts/stops; <em>attached</em>
+        ones are daemons you run. Detection covers llama.cpp plus every engine with a config
+        block; a disabled block is listed but never probed.</p>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Key</th><th>Label</th><th>Tier</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>llamacpp</code></td><td>llama.cpp</td><td>managed</td><td>The router gateway itself; always enabled</td></tr>
+          <tr><td><code>ik_llamacpp</code></td><td>ik_llama.cpp</td><td>managed</td><td>llama.cpp dialect; tunable</td></tr>
+          <tr><td><code>ollama</code></td><td>Ollama</td><td>attached</td><td>Probes the daemon (default <code>http://127.0.0.1:11434</code>); serves <code>ollama/&lt;alias&gt;</code></td></tr>
+          <tr><td><code>koboldcpp</code></td><td>KoboldCpp</td><td>managed</td><td></td></tr>
+          <tr><td><code>strata</code></td><td>Strata</td><td>managed</td><td></td></tr>
+          <tr><td><code>sdcpp</code></td><td>stable-diffusion.cpp</td><td>managed</td><td>Image gen (<code>/v1/images/*</code>)</td></tr>
+          <tr><td><code>whisper</code></td><td>whisper.cpp</td><td>managed</td><td>Transcription (<code>/v1/audio/transcriptions</code>)</td></tr>
+          <tr><td><code>audiocpp</code></td><td>audio.cpp</td><td>managed</td><td>Speech (<code>/v1/audio/speech</code>)</td></tr>
+          <tr><td><code>lmstudio</code> · <code>lemonade</code> · <code>tabby</code></td><td>LM Studio · Lemonade · TabbyAPI</td><td>—</td><td>Known keys; support lands in a later phase</td></tr>
+          <tr><td><em>custom name</em></td><td>generic</td><td>managed</td><td>Config block with a <code>command</code> argv template (<code>{model}</code>/<code>{port}</code>/<code>{host}</code>) + <code>caps</code></td></tr>
+        </tbody>
+      </table></div>
+      <ul class="tight">
+        <li>Only the <strong>llama.cpp family</strong> (<code>llamacpp</code>,
+          <code>ik_llamacpp</code>) uses the Profile dialect: the preset editor, planner and
+          <code>tune</code> apply to them. Other engines carry knobs in preset
+          <code>settings</code> and serve as <code>&lt;engine&gt;/&lt;alias&gt;</code>.</li>
+        <li>Per-model engine choice: <code>serve --engine E</code> persists it.</li>
+        <li><code>engines key NAME</code> stores an upstream API key the gateway sends in
+          place of the client's.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== planning ============================== -->
+  <section id="planning">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Planning</p>
+        <h2>Verdicts</h2>
+        <p><code>plan</code> estimates weights + KV cache + compute + overhead, applies
+        calibration evidence from <code>tuning.json</code>, keeps
+        <code>headroom_pct</code> (default 10%) free, and returns:</p>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Verdict</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>GPU</code></td><td>Fits in VRAM</td></tr>
+          <tr><td><code>GPU+CPU</code></td><td>Weights spill to RAM (<code>GPU+experts</code> for MoE expert splits)</td></tr>
+          <tr><td><code>CPU</code></td><td>CPU-only; fits RAM</td></tr>
+          <tr><td><code>NO</code></td><td>Does not fit</td></tr>
+          <tr><td><code>unsupported</code></td><td>The configured build can't load the architecture</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <!-- ============================== files ============================== -->
+  <section id="files">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Files</p>
+        <h2>State directory layout</h2>
+        <p>Resolved in order: <code>$LLAMACTL_HOME</code> →
+        <code>$XDG_CONFIG_HOME/llamactl</code> → <code>~/.config/llamactl</code>.
+        llamactl-installed engines live under <code>$LLAMACTL_HOME/data</code> →
+        <code>$XDG_DATA_HOME/llamactl</code> → <code>~/.local/share/llamactl</code>.</p>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>File</th><th>Holds</th></tr></thead>
+        <tbody>
+          <tr><td><code>config.json</code></td><td>Settings, default profile, aliases/presets, gateway settings, stacks, engine blocks (version 3)</td></tr>
+          <tr><td><code>gateway.ini</code></td><td>Router presets generated from config (<code>--models-preset</code> file)</td></tr>
+          <tr><td><code>gateway.json</code> · <code>gateway-launch.json</code></td><td>Running gateway's pid/URL/bind · launch record with control token (mode 0600)</td></tr>
+          <tr><td><code>sessions.json</code></td><td>Standalone and attached servers</td></tr>
+          <tr><td><code>requests.jsonl</code></td><td>One JSON line per forwarded request (rotates past 8 MiB)</td></tr>
+          <tr><td><code>tuning.json</code></td><td>Every measured trial; calibrates memory estimates</td></tr>
+          <tr><td><code>gguf_cache.json</code></td><td>Parsed GGUF headers</td></tr>
+          <tr><td><code>secrets.json</code> · <code>hf_token</code></td><td>Engine API keys (0600) · Hugging Face token (<code>HF_TOKEN</code>/<code>HUGGING_FACE_HUB_TOKEN</code> env also work)</td></tr>
+          <tr><td><code>logs/</code></td><td><code>gateway.log</code> + one <code>&lt;session-id&gt;.log</code> per managed standalone</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <!-- ============================== troubleshooting ============================== -->
+  <section id="trouble">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Troubleshooting</p>
+        <h2>Common symptoms</h2>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Symptom</th><th>Cause / fix</th></tr></thead>
+        <tbody>
+          <tr><td>Unknown/ambiguous model (exit 2)</td><td>Not in <code>model_dirs</code> or the substring matches several — check <code>llamactl ls</code>, use the full alias.</td></tr>
+          <tr><td><code>llama-server not found</code></td><td>Point <code>bin_dir</code> at the build's bin folder, or <code>llamactl engines install llamacpp</code>.</td></tr>
+          <tr><td>Gateway won't start</td><td><code>llamactl logs gateway</code> — usually a rejected <code>gateway.ini</code> or a taken port. Rebinds need <code>down</code> + <code>up</code>.</td></tr>
+          <tr><td>Model loads, requests fail</td><td><code>llamactl ps</code> shows state/exit code; <code>unsupported</code> means the build lacks the arch — try <code>llamactl update</code>.</td></tr>
+          <tr><td><code>cannot tune …</code></td><td>llama.cpp-family only; give <code>--set ctx_size=N --set parallel=N</code>; move typed settings out of <code>extra_args</code>; <code>--force</code> skips only the memory preflight.</td></tr>
+          <tr><td>Engine switch refused</td><td>Unload all gateway models and stop sessions first.</td></tr>
+          <tr><td>Requests missing from <code>stats</code></td><td><code>gateway.metrics=false</code>, endpoint excluded (default excludes <code>health</code>), or the request hit a standalone server.</td></tr>
+          <tr><td>401 from the gateway</td><td>An API key is set — send <code>Authorization: Bearer KEY</code>; <code>--new-api-key</code> mints a new one.</td></tr>
+          <tr><td>LAN clients can't connect</td><td>Default bind is loopback: <code>config gateway.host=lan</code> then <code>down</code>+<code>up</code>. Under WSL2 NAT use mirrored networking or <code>netsh portproxy</code>; llamactl never touches the firewall.</td></tr>
+          <tr><td>Stack preset serves "nothing"</td><td>An active stack limits the API to its members — <code>llamactl stack --off</code> restores everything.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Deeper detail — <code>--json</code> field lists, workflow scripts and the full
+      troubleshooting table — lives in <a href="agent.md">agent.md</a>.</p>
+    </div>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="index.html"><span class="glyph">▟</span>&nbsp;llamactl</a>
+        <p>Server-only manager for llama.cpp and other local inference engines.
+        These docs ship in the wheel and are served offline by <code>llamactl docs</code>.</p>
+      </div>
+      <div>
+        <h4>Documentation</h4>
+        <ul>
+          <li><a href="index.html">Overview &amp; quickstart</a></li>
+          <li><a href="guide.html">TUI walkthrough</a></li>
+          <li><a href="reference.html">CLI &amp; config reference</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>For agents</h4>
+        <ul>
+          <li><a href="agent.md">agent.md — machine reference</a></li>
+          <li><a href="llms.txt">llms.txt — index</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>llamactl docs · self-contained · works offline</span>
+      <span>default gateway: http://127.0.0.1:8080/v1</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll(".term").forEach(function (term) {
+  var btn = document.createElement("button");
+  btn.className = "copy-btn";
+  btn.type = "button";
+  btn.textContent = "copy";
+  btn.setAttribute("aria-label", "Copy commands to clipboard");
+  btn.addEventListener("click", function () {
+    var pre = term.querySelector("pre").cloneNode(true);
+    pre.querySelectorAll(".p").forEach(function (p) { p.remove(); });
+    var text = pre.textContent.replace(/\n$/, "");
+    function done() {
+      btn.textContent = "copied";
+      setTimeout(function () { btn.textContent = "copy"; }, 1400);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, done);
+    } else {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (e) { /* no-op */ }
+      ta.remove();
+      done();
+    }
+  });
+  term.appendChild(btn);
+});
+</script>
+</body>
+</html>
