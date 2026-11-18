@@ -119,3 +119,14 @@ def test_missing_caps_labels_match_legacy(no_cuda_on_disk: None) -> None:
     got = deps.missing_caps(NEEDS, _none)
     assert got == ("git", "cmake", "a C/C++ compiler (gcc or clang)",
                    "nvcc (CUDA toolkit)")
+
+
+def test_vulkan_headers_need_libvulkan_dev(monkeypatch: pytest.MonkeyPatch) -> None:
+    """glslc alone does not satisfy a Vulkan build: without vulkan.h the plan
+    must add libvulkan-dev/vulkan-headers."""
+    monkeypatch.setitem(deps.CAPS, "vulkandev",
+                        replace(deps.CAPS["vulkandev"], probe_dirs=()))
+    which = lambda t: "/usr/bin/" + t if t == "glslc" else None
+    plan = deps.dep_plan(("vulkan", "vulkandev"), which=which, apt=lambda p: "1.0")
+    assert plan.packages == ("libvulkan-dev",)
+    assert plan.missing == ()

@@ -37,6 +37,7 @@ def main(argv: list[str]) -> int:
     print("PACKAGES=" + shlex.quote(" ".join(plan.packages)))
     print("FLAGS=" + shlex.quote(" ".join(flags)))
     print("CLONE=" + shlex.quote(recipe.source))
+    print("SUBMODULES=" + shlex.quote(" ".join(recipe.submodules)))
     for m in plan.missing:
         print(f"# unresolved: {m}", file=sys.stderr)
     return 1 if plan.missing else 0

@@ -48,6 +48,8 @@ class Recipe:
         space: Backend -> MiB a source build occupies at peak in ``.partial/``
             (clone + build tree + staged binaries); ``""`` is the default and
             `installer.DEFAULT_SOURCE_MB` applies when nothing matches.
+        submodules: Git submodule paths a source build must init after the
+            shallow fetch (e.g. sd.cpp's vendored ``ggml`` and ``libwebp``).
     """
 
     name: str
@@ -65,12 +67,14 @@ class Recipe:
     smoke: tuple[str, ...] = ()
     deps: dict[str, tuple[str, ...]] = field(
         default_factory=lambda: {"": ("git", "cmake", "cxx")})
+    submodules: tuple[str, ...] = ()
 
 
 def _gpu_deps() -> dict[str, tuple[str, ...]]:
     """The source-build needs shared by GPU recipes (toolchain + backend toolkits)."""
     return {"": ("git", "cmake", "cxx"),
-            "cuda": ("cudatk",), "rocm": ("rocm",), "vulkan": ("vulkan",)}
+            "cuda": ("cudatk",), "rocm": ("rocm",),
+            "vulkan": ("vulkan", "vulkandev", "glslang", "spirvhdr")}
 
 
 def _gpu_space() -> dict[str, int]:
@@ -138,6 +142,79 @@ RECIPES: dict[str, Recipe] = {
         smoke=("{bin}", "--version"),
         deps=_gpu_deps(),
         space=_gpu_space(),
+    ),
+    "sdcpp": Recipe(
+        name="sdcpp",
+        repo="leejet/stable-diffusion.cpp",
+        methods=("release", "source"),
+        tag=r"master-\d+-\w+",
+        # Linux ships cpu/vulkan/rocm builds only — CUDA hosts take the vulkan
+        # release or a --from-source build.
+        assets={
+            ("linux", "x64", "cpu"):
+                r"sd-master-.*-bin-Linux-Ubuntu-.*-x86_64\.zip",
+            ("linux", "x64", "vulkan"):
+                r"sd-master-.*-bin-Linux-Ubuntu-.*-x86_64-vulkan\.zip",
+            ("linux", "x64", "rocm"):
+                r"sd-master-.*-bin-Linux-Ubuntu-.*-x86_64-rocm-.*\.zip",
+            ("macos", "arm64", "metal"):
+                r"sd-master-.*-bin-Darwin-macOS-.*-arm64\.zip",
+        },
+        bin="sd-server",
+        source="https://github.com/leejet/stable-diffusion.cpp",
+        # The server frontend is pnpm-built; skip it so the build stays
+        # toolchain-only (the HTTP API is unaffected).
+        cmake={"": ("-DBUILD_SHARED_LIBS=OFF", "-DSD_SERVER_BUILD_FRONTEND=OFF"),
+               "cuda": ("-DSD_CUDA=ON",),
+               "rocm": ("-DSD_HIPBLAS=ON",),
+               "vulkan": ("-DSD_VULKAN=ON",)},
+        targets=("sd-server",),
+        deps=_gpu_deps(),
+        space=_gpu_space(),
+        # ggml is a submodule; libwebp is needed by the default SD_WEBP=ON.
+        # The server-frontend submodule stays out (frontend build is off).
+        submodules=("ggml", "thirdparty/libwebp"),
+    ),
+    "whisper": Recipe(
+        name="whisper",
+        repo="ggml-org/whisper.cpp",
+        methods=("release", "source"),
+        # Only bNNNN build tags carry the linux binary bundle; vX.Y.Z tags are
+        # release notes without assets.
+        tag=r"b\d+",
+        assets={("linux", "x64", "cpu"): r"whisper-bin-ubuntu-x64\.tar\.gz"},
+        bin="whisper-server",
+        source="https://github.com/ggml-org/whisper.cpp",
+        cmake={"": ("-DBUILD_SHARED_LIBS=OFF", "-DWHISPER_BUILD_SERVER=ON"),
+               "cuda": ("-DGGML_CUDA=ON",),
+               "vulkan": ("-DGGML_VULKAN=ON",)},
+        targets=("whisper-server",),
+        deps=_gpu_deps(),
+        space={"": 2048, "cuda": 6144, "vulkan": 4096},
+    ),
+    "audiocpp": Recipe(
+        name="audiocpp",
+        repo="0xShug0/audio.cpp",
+        methods=("release",),
+        tag=r"v\d+\.\d+\.\d+",
+        assets={
+            ("linux", "x64", "cpu"): r"audio-{tag}-bin-ubuntu-x64-cpu\.tar\.gz",
+            ("linux", "x64", "vulkan"):
+                r"audio-{tag}-bin-ubuntu-x64-vulkan\.tar\.gz",
+            # The only Linux CUDA bundle is the colab build; it pairs with the
+            # matching cudart companion below.
+            ("linux", "x64", "cuda-12.8"):
+                r"audio-{tag}-bin-ubuntu-x64-cuda12\.8-colab\.tar\.gz",
+            ("linux", "x64", "rocm"):
+                r"audio-{tag}-bin-ubuntu-x64-rocm.*\.tar\.gz",
+            ("macos", "arm64", "metal"):
+                r"audio-{tag}-bin-macos-arm64-metal\.tar\.gz",
+            ("macos", "x64", "metal"):
+                r"audio-{tag}-bin-macos-x64-metal\.tar\.gz",
+        },
+        companions={("linux", "x64", "cuda-12.8"):
+                    r"audio-{tag}-cudart-ubuntu-x64-cuda12\.8\.tar\.gz"},
+        bin="audiocpp_server",
     ),
 }
 """Installable engines by name (later phases add theirs)."""

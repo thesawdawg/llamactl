@@ -19,25 +19,25 @@ mainline binary. A *running* ik server identifies itself with the
 """
 from __future__ import annotations
 
-import json
 import os
 import secrets
 import subprocess
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
 from .. import library, schema
 from ..command import build_command
 from ..config import CONFIG_DIR, DATA_DIR, LOG_DIR, Config, Preset
-from ..gateway import GatewayError, log_reason, terminate_group
+from ..gateway import GatewayError, log_reason
 from ..gguf import GGUFError
 from ..sessions import SessionStore, next_free_port, pid_alive
 from ..serving import STATE_READY, http_health
 from ..tuner import ServerRunner, classify_failure, health_timeout
 from .base import EngineInfo, EngineModel, Residency, Upstream
 from .llamacpp import KIND_CAPS, SERVER_CAPS, LlamaCpp
+from .procs import Proc, ProcBook
 
 NAME = "ik_llamacpp"
 """Config and engine key of ik_llama.cpp."""
@@ -68,31 +68,6 @@ def bin_dir(cfg: Config) -> Path | None:
             candidates.append(Path(block.bin_dir).expanduser() / "llama-server")
     candidates.append(DATA_DIR / "engines" / NAME / "current" / "bin" / "llama-server")
     return next((p.parent for p in candidates if p.is_file()), None)
-
-
-@dataclass
-class _Proc:
-    """One tracked ik llama-server process (a row of `STATE_FILE`).
-
-    Attributes:
-        ref: Model file the process serves.
-        served: Served name (``ik_llamacpp/<alias>``).
-        pid: Process id (0 until launched).
-        port: Loopback port it listens on.
-        url: Base URL.
-        key: Per-launch ``--api-key`` the supervisor forwards with.
-        log: Log file path.
-        started: Unix time of the launch.
-    """
-
-    ref: str
-    served: str
-    pid: int
-    port: int
-    url: str
-    key: str
-    log: str
-    started: float
 
 
 class IkLlamaCpp(LlamaCpp):
@@ -128,8 +103,8 @@ class IkLlamaCpp(LlamaCpp):
         super().__init__(**kw)
         self._popen, self._health = popen, health
         self._alive, self._sleep, self._clock = alive, sleep, clock
-        self._state_file = Path(state_file)
-        self._sessions = sessions
+        self._book = ProcBook(state_file, alive=alive, health=health,
+                              clock=clock, sessions=sessions)
         self._store = store
 
     # -- detection and catalog -----------------------------------------------------
@@ -173,58 +148,6 @@ class IkLlamaCpp(LlamaCpp):
 
     # -- process registry ----------------------------------------------------------
 
-    def _entries(self) -> list[_Proc]:
-        """Every tracked process, dead or alive; [] on a missing/corrupt file."""
-        try:
-            raw = json.loads(self._state_file.read_text())
-        except (OSError, ValueError):
-            return []
-        return [_Proc(**e) for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
-
-    def _save(self, entries: list[_Proc]) -> None:
-        """Write the registry (the supervisor is the only writer; last wins)."""
-        self._state_file.parent.mkdir(parents=True, exist_ok=True)
-        self._state_file.write_text(
-            json.dumps([asdict(e) for e in entries], indent=1) + "\n")
-
-    def _put(self, proc: _Proc) -> None:
-        """Record `proc`, replacing entries of its model (dead ones included)."""
-        self._save([e for e in self._entries() if e.ref != proc.ref] + [proc])
-
-    def _drop(self, ref: str) -> None:
-        """Forget every entry of a model."""
-        entries = [e for e in self._entries() if e.ref != ref]
-        if len(entries) != len(self._entries()):
-            self._save(entries)
-
-    def _kill(self, entry: _Proc) -> None:
-        """Terminate a tracked process's group and forget it."""
-        self._drop(entry.ref)
-        if self._alive(entry.pid):
-            terminate_group(entry.pid)
-
-    def _live(self, ref: str) -> _Proc | None:
-        """The healthy tracked process for `ref`; prunes dead or wedged entries."""
-        entry = next((e for e in self._entries() if e.ref == ref), None)
-        if entry is None:
-            return None
-        if not self._alive(entry.pid):
-            self._drop(ref)
-            return None
-        if self._health(entry.url) != STATE_READY:
-            self._kill(entry)            # alive but unreachable: wedged, relaunch it
-            return None
-        return entry
-
-    def _taken(self) -> set[int]:
-        """Ports not to hand to a new process: tracked ones plus session ports."""
-        taken = {e.port for e in self._entries()}
-        try:
-            taken |= self._sessions()._ports()
-        except Exception:
-            pass
-        return taken
-
     def _alias_of(self, cfg: Config, ref: str) -> str:
         """The configured alias of a model file, else its file stem."""
         ent = cfg.models.get(ref)
@@ -254,11 +177,11 @@ class IkLlamaCpp(LlamaCpp):
         if d is None:
             raise GatewayError(
                 "ik_llama.cpp is not installed (llamactl engines install ik_llamacpp)")
-        live = self._live(model.ref)
+        live = self._book.live(model.ref)
         if live is not None:
             return Upstream(live.url, f"Bearer {live.key}",
-                            start=lambda: None, stop=lambda: self._kill(live))
-        port = next_free_port(self._taken())
+                            start=lambda: None, stop=lambda: self._book.kill(live))
+        port = next_free_port(self._book.taken_ports())
         key = secrets.token_urlsafe(24)
         url = f"http://127.0.0.1:{port}"
         alias = self._alias_of(cfg, model.ref)
@@ -274,28 +197,28 @@ class IkLlamaCpp(LlamaCpp):
             with log.open("ab") as fh:
                 p = self._popen(argv, stdout=fh, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
-            proc = _Proc(model.ref, served, p.pid, port, url, key, str(log),
-                         self._clock())
-            self._put(proc)
+            proc = Proc(model.ref, served, p.pid, port, url, key, str(log),
+                        self._clock())
+            self._book.put(proc)
             timeout = health_timeout(model.size)
             deadline = self._clock() + timeout
             while self._clock() < deadline:
                 if not self._alive(p.pid):
-                    self._drop(proc.ref)
+                    self._book.drop(proc.ref)
                     raise GatewayError(f"{served} exited: "
                                        f"{classify_failure(log_reason(log))} (log: {log})")
                 if self._health(url) == STATE_READY:
                     return
                 self._sleep(0.5)
-            self._kill(proc)
+            self._book.kill(proc)
             raise GatewayError(f"{served} did not answer /health within {timeout:.0f}s "
                                f"(log: {log})")
 
         def stop() -> None:
             """Stop the tracked process (its pid is read from the registry)."""
-            entry = next((e for e in self._entries() if e.ref == model.ref), None)
+            entry = next((e for e in self._book.entries() if e.ref == model.ref), None)
             if entry is not None:
-                self._kill(entry)
+                self._book.kill(entry)
 
         return Upstream(url, f"Bearer {key}", start=start, stop=stop)
 
@@ -310,9 +233,9 @@ class IkLlamaCpp(LlamaCpp):
 
     def unload(self, cfg: Config, served: str) -> None:
         """Stop the tracked process serving `served` (a stray after a restart)."""
-        for e in self._entries():
+        for e in self._book.entries():
             if e.served == served:
-                self._kill(e)
+                self._book.kill(e)
 
     def resident(self, cfg: Config) -> list[Residency]:
         """The tracked live processes, measured footprints where recorded."""
@@ -320,7 +243,7 @@ class IkLlamaCpp(LlamaCpp):
 
         store = (self._store or ResidencyStore)()
         out: list[Residency] = []
-        for e in self._entries():
+        for e in self._book.entries():
             if not self._alive(e.pid):
                 continue
             fp = store.get(e.served)

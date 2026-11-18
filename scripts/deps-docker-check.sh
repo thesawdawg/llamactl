@@ -31,7 +31,16 @@ docker run --rm -e "ENGINE=$ENGINE" -e "BACKEND=$BACKEND" \
     g++ --version | head -1
     command -v nvcc >/dev/null && nvcc --version | tail -1 || true
     git clone --depth 1 "$CLONE" /tmp/engine
+    if [ -n "$SUBMODULES" ]; then
+        git -C /tmp/engine submodule update --init --depth 1 $SUBMODULES
+    fi
     echo "== cmake configure"
-    cmake -S /tmp/engine -B /tmp/engine/build $FLAGS 2>&1 | tail -15
-    echo "== OK: $ENGINE/$BACKEND dependency set configures clean on $0"
+    if cmake -S /tmp/engine -B /tmp/engine/build $FLAGS >/tmp/cmake.log 2>&1; then
+        tail -15 /tmp/cmake.log
+        echo "== OK: $ENGINE/$BACKEND dependency set configures clean on $0"
+    else
+        tail -30 /tmp/cmake.log
+        echo "== FAIL: $ENGINE/$BACKEND configure failed on $0" >&2
+        exit 1
+    fi
 ' -- "$IMAGE"

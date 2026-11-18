@@ -12,7 +12,7 @@ from typing import Callable, Mapping
 from .. import onboarding
 from ..config import Config
 from ..credentials import get_key as _get_key
-from . import ik_llamacpp, llamacpp, ollama
+from . import audiocpp, ik_llamacpp, llamacpp, ollama, sdcpp, whisper
 from .base import (CAPS, TIERS, Engine, EngineInfo, EngineModel, Residency, Upstream,
                    validate_settings)
 
@@ -39,6 +39,9 @@ IMPLEMENTED: dict[str, Callable[[], Engine]] = {
     "llamacpp": llamacpp.LlamaCpp,
     "ik_llamacpp": ik_llamacpp.IkLlamaCpp,
     "ollama": ollama.Ollama,
+    "sdcpp": sdcpp.SdCpp,
+    "whisper": whisper.WhisperCpp,
+    "audiocpp": audiocpp.AudioCpp,
 }
 """Engines with a real adapter so far (phases 36-44 add the rest)."""
 
@@ -82,7 +85,11 @@ def _missing_problems(name: str, cfg: Config) -> tuple[str, ...]:
                 "start it with `ollama serve`",)
     if name == ik_llamacpp.NAME:
         return ("ik_llama.cpp is not installed; install it with "
-                "`llamactl engines install ik_llamacpp --from-source`",)
+                "`llamactl engines install ik_llamacpp`",)
+    if name in (sdcpp.NAME, whisper.NAME, audiocpp.NAME):
+        return (f"{KNOWN[name]} is not installed; install it with "
+                f"`llamactl engines install {name}` or set engines.{name}.bin_dir "
+                "and engines.{name}.models_dir",)
     return (f"{KNOWN[name]} was not found",)
 
 

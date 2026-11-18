@@ -402,8 +402,8 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 38 - Images (SPEC 22.7, 22.8)
 
-- [ ] `Intent.kind`; `image` intent
-- [ ] `engines/sdcpp.py`: one process per image preset, component flags, `offload_to_cpu`
+- [x] `Intent.kind`; `image` intent
+- [x] `engines/sdcpp.py`: one process per image model, component flags, `offload_to_cpu`
   default when VRAM is short, `extra_args`
 - [ ] Verify diffusion GGUF/safetensors kind detection against real files; hub source
 - [ ] Hub bundles: image entry with component paths, editable in the Models view
@@ -412,11 +412,12 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 39 - Audio (SPEC 22.7, 22.8)
 
-- [ ] `speech` and `transcribe` intents
-- [ ] `engines/whisper.py`: argv with `--inference-path /v1/audio/transcriptions`,
-  `--convert` when ffmpeg is present, per-upstream queue
+- [x] `speech` and `transcribe` intents
+- [x] `engines/whisper.py`: argv with `--inference-path /v1/audio/transcriptions`,
+  `--convert` when ffmpeg is present, per-upstream queue (`max_concurrent=1`)
 - [ ] Verify whisper `ggml-*.bin` and audio.cpp GGUF kind detection; hub sources
-- [ ] `engines/audiocpp.py`: render the server JSON config from audio presets
+- [x] `engines/audiocpp.py`: render the server JSON config from scanned audio models
+  (config keys and `family` names verified against the server README)
 - [ ] Multipart model-name rewrite: `routing.rewrite_model` only handles JSON bodies;
   `multipart/form-data` `model` form fields still pass through unchanged
 - [ ] Media measurement for a 10 s utterance and a 30 s clip
@@ -505,5 +506,8 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Focused checks per 22.12
 - [ ] Owner: `engines install llamacpp` (CUDA release) into a scratch `LLAMACTL_HOME` and serve
   a model through it; `--from-source` ik_llama.cpp build; roll back; uninstall
-- [ ] Later phases add their recipes: sd.cpp (38), whisper.cpp/audio.cpp (39), Strata (40),
-  TabbyAPI venv (42), KoboldCpp (43), Lemonade (44)
+- [x] sd.cpp, whisper.cpp and audio.cpp recipes (verified asset names/CMake targets
+  against the upstream repos; sd.cpp Linux has no CUDA release — vulkan or
+  `--from-source`)
+- [ ] Later phases add their recipes: Strata (40), TabbyAPI venv (42), KoboldCpp (43),
+  Lemonade (44)

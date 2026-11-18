@@ -31,7 +31,8 @@ FIT_FITS, FIT_SPILLS, FIT_TOO_BIG, FIT_UNKNOWN = "fits", "spills", "too_big", "u
 _PATH_KEYED = ("llamacpp", "ik_llamacpp")
 """llama.cpp-family engines: their hub keys are absolute paths, not ``<engine>:<ref>``."""
 
-_KIND_INTENT = {"embed": "embed", "decision": "decision"}
+_KIND_INTENT = {"embed": "embed", "decision": "decision", "image": "image",
+                "speech": "speech", "transcribe": "transcribe"}
 """Fit intent for non-text kinds (text uses the configured default intent)."""
 
 HEAD_BYTES = 4 << 20

@@ -86,6 +86,27 @@ CAPS: dict[str, Capability] = {
                        probe_dirs=("/opt/rocm/bin",), apt=(("rocm-hip-sdk",),)),
     "vulkan": Capability("vulkan", "glslc (Vulkan SDK)", ("glslc",),
                          apt=(("glslc",), ("shaderc",))),
+    # Some builds (sd.cpp) require glslangValidator alongside glslc; separate
+    # capability since a capability is satisfied by ANY of its tools.
+    "glslang": Capability("glslang", "glslangValidator (glslang-tools)",
+                          ("glslangValidator",), apt=(("glslang-tools",),)),
+    # sd.cpp's ggml-vulkan find_package(SPIRV-Headers CONFIG REQUIRED); the
+    # spirv-headers deb ships the cmake config file, probed directly.
+    "spirvhdr": Capability("spirvhdr", "SPIRV-Headers cmake package",
+                           ("SPIRV-HeadersConfig.cmake",),
+                           probe_dirs=("/usr/lib/cmake/SPIRV-Headers",
+                                       "/usr/lib/x86_64-linux-gnu/cmake/SPIRV-Headers",
+                                       "/usr/local/lib/cmake/SPIRV-Headers"),
+                           apt=(("spirv-headers",),)),
+    # find_package(Vulkan) needs headers + the loader lib, which a bare glslc
+    # install does not provide; probed through the header file itself.
+    # libvulkan-dev pulls the headers as a dependency (the bare vulkan-headers
+    # package has no apt candidate on Ubuntu 26.04).
+    "vulkandev": Capability("vulkandev", "Vulkan headers (libvulkan-dev)",
+                            ("vulkan.h",),
+                            probe_dirs=("/usr/include/vulkan",
+                                        "/usr/local/include/vulkan"),
+                            apt=(("libvulkan-dev",),)),
 }
 
 # CUDA toolkit package sets apt may offer, newest first. The number is the

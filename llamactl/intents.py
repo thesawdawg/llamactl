@@ -58,6 +58,9 @@ class Intent:
         spill: "avoid" or "allow" moving weights off the GPU to reach ``ctx_target``.
         extra: Fixed Profile settings the intent applies (keys are schema keys).
         applies: Predicate telling whether the intent suits a model.
+        kind: The `HubModel` kind the intent serves: "text" for all the planner
+            intents; media kinds ("image", "speech", "transcribe") name the
+            intent served names resolve to for non-GGUF models.
     """
 
     key: str
@@ -71,6 +74,7 @@ class Intent:
     spill: str
     extra: dict[str, Any] = field(default_factory=dict, hash=False)
     applies: Callable[[ModelInfo], bool] = _generative
+    kind: str = "text"
 
 
 INTENTS: tuple[Intent, ...] = (
@@ -90,6 +94,18 @@ INTENTS: tuple[Intent, ...] = (
            512, 2048, 4096, 1, KV_NEVER, SPILL_AVOID, {}, _decision),
     Intent("decision-context", "Decision context", "larger state and schemas within a latency limit",
            1024, 8192, 16384, 1, KV_NEVER, SPILL_AVOID, {}, _decision),
+    # Media intents mark the kind they serve; they never auto-apply to GGUF
+    # text models (those are planned through the llama.cpp-family planner) —
+    # they exist so --for and kind lookups resolve for media models.
+    Intent("image", "Image", "image generation and edits",
+           TRAINED, TRAINED, TRAINED, 1, KV_NEVER, SPILL_AVOID, {},
+           lambda info: False, "image"),
+    Intent("speech", "Speech", "text to speech",
+           TRAINED, TRAINED, TRAINED, 1, KV_NEVER, SPILL_AVOID, {},
+           lambda info: False, "speech"),
+    Intent("transcribe", "Transcription", "speech to text",
+           TRAINED, TRAINED, TRAINED, 1, KV_NEVER, SPILL_AVOID, {},
+           lambda info: False, "transcribe"),
 )
 
 by_key: dict[str, Intent] = {i.key: i for i in INTENTS}

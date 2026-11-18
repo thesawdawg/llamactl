@@ -27,6 +27,9 @@ TABLE = {
     "embed": (0, 0, 0, 4, "never", "avoid", {"embedding": True}),
     "decision": (512, 2048, 4096, 1, "never", "avoid", {}),
     "decision-context": (1024, 8192, 16384, 1, "never", "avoid", {}),
+    "image": (0, 0, 0, 1, "never", "avoid", {}),
+    "speech": (0, 0, 0, 1, "never", "avoid", {}),
+    "transcribe": (0, 0, 0, 1, "never", "avoid", {}),
 }
 
 

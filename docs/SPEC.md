@@ -1531,16 +1531,26 @@ Each engine lists its control surface, what llamactl does with it, and what must
 - **KoboldCpp** (managed, `:5001` default, llamactl picks the port). One process per preset;
   settings map to its flags, including image, whisper and TTS model paths **(verify flag
   names against `--help`)**. Caps follow the models attached to the preset.
-- **stable-diffusion.cpp `sd-server`** (managed). One process per image preset:
-  `-m` or `--diffusion-model` + `--vae` + `--llm` components, `--offload-to-cpu`,
-  `--cfg-scale`, plus `extra_args`. Multi-file models are hub *bundles*: the image entry lists
-  its component paths and the Models view edits them. Caps: images, image_edits.
-- **whisper.cpp `whisper-server`** (managed). `-m MODEL --host 127.0.0.1 --port P
-  --inference-path /v1/audio/transcriptions [--convert]`. It serves one request at a time;
-  the supervisor queues per upstream rather than starting a second process.
-- **audio.cpp `audiocpp_server`** (managed). llamactl renders its JSON config (`host`, `port`,
-  `backend`, `lazy_load: true`, `max_loaded_models`, `models[]` with `id`, `family`, `path`,
-  `task`, `mode`) from the hub's audio presets, like `gateway.ini`. Caps: speech, transcribe.
+- **stable-diffusion.cpp `sd-server`** (managed, `engines/sdcpp.py`). One process per
+  image model: `-m` the diffusion file + `--vae` + `--llm` components, `--offload-to-cpu`
+  auto-added when the model exceeds free VRAM (preset can force yes/no), `--cfg-scale`,
+  `--steps`, `extra_args`. Models come from `engines.sdcpp.models_dir` only — shared text
+  dirs hold GGUFs sd-server cannot read. Caps: images, image_edits.
+- **whisper.cpp `whisper-server`** (managed, `engines/whisper.py`). `-m MODEL --host
+  127.0.0.1 --port P --inference-path /v1/audio/transcriptions [--convert]` — `--convert`
+  auto-added when ffmpeg is on PATH (preset can force yes/no) so WebM/MP3/OGG are accepted.
+  It serves one request at a time (`max_concurrent=1`): the supervisor queues per upstream
+  rather than starting a second process. Scans `ggml-*.bin` in the shared `model_dirs`
+  plus the engine's own `models_dir`. No auth — loopback only behind the gateway.
+- **audio.cpp `audiocpp_server`** (managed, `engines/audiocpp.py`). One shared process for
+  every audio model: llamactl renders `config/<name>-<port>.json` (`host`, `port`,
+  `backend`, `lazy_load: true`, `max_loaded_models`, `models[]` with `id` = the rewritten
+  served ref, `family`, `path`, `task` `tts|asr`, `mode` `offline` — schema verified
+  against the server README) from the files in `engines.audiocpp.models_dir`, launched as
+  `audiocpp_server --config`. Family names map from filename hints (kokoro, pocket_tts,
+  qwen3_tts/asr, voxcpm2, yue2, parakeet_asr, ...). Caps: speech, transcribe.
+  `engines/managed.py` + `engines/procs.py` hold the shared process registry and the
+  Engine-protocol base these three adapters are built on.
 - **Generic adapter** (managed). A config block with `command` (template with `{model}`,
   `{port}`, `{host}`), `health` path, `caps`, `models_dir` and optional `env`. Covers hipfire,
   TensorFold, Basalt and future single-GPU engines without code. llamactl validates the
@@ -1670,14 +1680,21 @@ prunes older ones and says which. Pinned versions (`--version`) are never pruned
      resolved target is one, else the sha's first 12 chars.
    - Fetch: `git init <version>/src`, `git fetch --depth 1 <url> <sha>`,
      `git checkout --detach FETCH_HEAD`, then record `rev-parse HEAD` as the manifest's
-     `source.commit`. Then `cmake -B build` with backend flags (`-DGGML_CUDA=ON`,
+     `source.commit`. Recipes listing `submodules` get a
+     `git submodule update --init --depth 1 <paths>` after checkout (sd.cpp needs
+     `ggml` + `thirdparty/libwebp`; its server-frontend submodule stays out since the
+     build sets `-DSD_SERVER_BUILD_FRONTEND=OFF`). Then `cmake -B build` with backend flags (`-DGGML_CUDA=ON`,
      `-DGGML_HIP=ON`, `-DGGML_VULKAN=ON`, none for CPU) plus recipe flags — always
      `-DBUILD_SHARED_LIBS=OFF` so the copied binary is self-contained — and
      `cmake --build build --config Release -j` streamed to the terminal / log. The
      binary lands at the recipe's `bin` path and `<version>/src` is then removed, so a
      version dir holds only the binary and its manifest.
    - Prerequisites (`deps.py`): each recipe declares capability needs per backend
-     (`deps`: ``git``, ``cmake``, ``cxx``, ``cudatk`` / ``rocm`` / ``vulkan``).
+     (`deps`: ``git``, ``cmake``, ``cxx``, ``cudatk`` / ``rocm``, and for Vulkan
+     ``vulkan`` (glslc) + ``vulkandev`` (libvulkan-dev headers, probed via
+     ``vulkan.h``) + ``glslang`` (glslangValidator) + ``spirvhdr``
+     (SPIRV-Headers cmake config — sd.cpp requires all four, verified on a clean
+     ubuntu:26.04 configure)).
      `dep_plan` skips tools already installed (probing versioned roots such as
      ``/usr/local/cuda-*/bin``) and resolves the rest to the best apt package
      set — e.g. a GCC-15 host gets the CUDA 13.1 packages, a GCC-13 host gets
@@ -1711,9 +1728,9 @@ targets, smoke command. Surveyed 2026-11-16:
 |---|---|---|---|
 | llama.cpp | `llama-bN-bin-ubuntu-{cuda-12.8,cuda-13.5,rocm-10.0,vulkan,}-x64.tar.gz` (+ `cudart-` companion for CUDA); macOS arm64/x64 | yes | tags `bNNNNN` |
 | ik_llama.cpp | none | yes (only method) | tracks `main` (`t000N` tags lag ~16 months, verified 2026-11-16) |
-| whisper.cpp | `whisper-bin-ubuntu-x64.tar.gz` (CPU only) | yes (CUDA/Vulkan) | phase 39 |
-| stable-diffusion.cpp | `sd-master-*-bin-Linux-Ubuntu-*-x86_64{-vulkan,-rocm-*,}.zip` | yes (CUDA) | tags `master-N-sha`; phase 38 |
-| audio.cpp | `audio-vX-bin-ubuntu-x64-{cpu,vulkan,cuda*}.tar.gz` (+ `cudart-` companion) | - | phase 39 **(verify cuda asset naming)** |
+| whisper.cpp | `whisper-bin-ubuntu-x64.tar.gz` (CPU only; only `bNNNN` tags carry assets) | yes (CUDA/Vulkan) | done: `whisper-server` target verified |
+| stable-diffusion.cpp | `sd-master-*-bin-Linux-Ubuntu-*-x86_64{-vulkan,-rocm-*,}.zip` | yes (CUDA/Vulkan/ROCm; needs `ggml`+`libwebp` submodules, `spirv-headers`, `glslang-tools`) | tags `master-N-sha`; done — no Linux CUDA release, Vulkan or source |
+| audio.cpp | `audio-{tag}-bin-ubuntu-x64-{cpu,vulkan,cuda12.8-colab,rocm*}.tar.gz` (+ `cudart-ubuntu-x64-cuda12.8` companion) | - | done (v0.9.5 verified); repo `0xShug0/audio.cpp` |
 | KoboldCpp | single binary `koboldcpp-linux-x64{,-nocuda,-oldpc}` | - | phase 43 |
 | Strata | AppImage / `strata-*` tarballs | - | phase 40 **(verify which artifact runs headless)** |
 | Lemonade | `lemonade-embeddable-*-ubuntu-x64.tar.gz` | - | phase 44 |

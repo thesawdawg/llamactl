@@ -11,7 +11,7 @@ import pytest
 from llamactl import schema
 from llamactl.command import build_command
 from llamactl.config import Config, EngineSettings, Preset, Profile
-from llamactl.engines import ik_llamacpp
+from llamactl.engines import ik_llamacpp, procs
 from llamactl.engines.base import EngineModel
 from llamactl.installer import _build_jobs
 from llamactl.serving import STATE_READY
@@ -81,7 +81,7 @@ def test_build_jobs_throttled(ram: int, cpus: int, want: int) -> None:
 def _engine(tmp_path: Path, launched: list[list[str]], killed: list[int],
             monkeypatch: pytest.MonkeyPatch) -> ik_llamacpp.IkLlamaCpp:
     """An ik engine whose processes are faked: launch argv is recorded, never run."""
-    monkeypatch.setattr(ik_llamacpp, "terminate_group", lambda pid: killed.append(pid))
+    monkeypatch.setattr(procs, "terminate_group", lambda pid: killed.append(pid))
     return ik_llamacpp.IkLlamaCpp(
         state_file=tmp_path / "ik.json",
         popen=lambda argv, **kw: (launched.append(argv), SimpleNamespace(pid=4242))[1],

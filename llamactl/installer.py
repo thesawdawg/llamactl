@@ -942,6 +942,13 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
                 if r.returncode != 0:
                     raise InstallError(f"git failed ({' '.join(argv[:4])}): "
                                        f"{r.stderr.strip()}")
+            if plan.recipe.submodules:
+                argv = ["git", "-C", str(src), "submodule", "update", "--init",
+                        "--depth", "1", *plan.recipe.submodules]
+                r = run(argv, capture_output=True, text=True)
+                if r.returncode != 0:
+                    raise InstallError(f"git submodule update failed: "
+                                       f"{r.stderr.strip()}")
             r = run(["git", "-C", str(src), "rev-parse", "HEAD"],
                     capture_output=True, text=True)
             commit = r.stdout.strip() if r.returncode == 0 else ""
