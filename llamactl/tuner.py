@@ -844,19 +844,47 @@ def goal_failure(goals: TuningGoals, measurement: Measurement) -> str:
     """
     if not measurement.ok:
         return measurement.error
-    workloads = measurement.workloads or (measurement,)
-    for workload in workloads:
-        label = getattr(workload, "label", "benchmark")
-        if goals.max_latency_ms:
-            latency = workload.request_s * 1000
-            if not math.isfinite(latency) or latency <= 0 or latency > goals.max_latency_ms:
-                return f"{label}: latency {latency:.1f} ms exceeds {goals.max_latency_ms:g} ms maximum"
-        for name, value, floor in (("effective", workload.effective_tps, goals.min_effective_tps),
-                                   ("input", workload.prompt_tps, goals.min_prompt_tps),
-                                   ("generation", workload.gen_tps, goals.min_gen_tps)):
-            if floor and (not math.isfinite(value) or value < floor):
-                return f"{label}: {name} {value:.1f} TPS below {floor:g} minimum"
+    for workload in measurement.workloads or (measurement,):
+        if failure := workload_failure(goals, workload):
+            return failure
     return ""
+
+
+def workload_failure(goals: TuningGoals,
+                     workload: Measurement | WorkloadMeasurement) -> str:
+    """The first enabled floor or latency limit one workload violates.
+
+    Args:
+        goals: Preset throughput floors and latency limit.
+        workload: One measured workload (or a whole legacy measurement).
+
+    Returns:
+        The violation, or "" when the workload passes.
+    """
+    label = getattr(workload, "label", "benchmark")
+    if goals.max_latency_ms:
+        latency = workload.request_s * 1000
+        if not math.isfinite(latency) or latency <= 0 or latency > goals.max_latency_ms:
+            return f"{label}: latency {latency:.1f} ms exceeds {goals.max_latency_ms:g} ms maximum"
+    for name, value, floor in (("effective", workload.effective_tps, goals.min_effective_tps),
+                               ("input", workload.prompt_tps, goals.min_prompt_tps),
+                               ("generation", workload.gen_tps, goals.min_gen_tps)):
+        if floor and (not math.isfinite(value) or value < floor):
+            return f"{label}: {name} {value:.1f} TPS below {floor:g} minimum"
+    return ""
+
+
+def turn_budget(context: int) -> tuple[int, int]:
+    """Output and input room of one measured turn at a context per request.
+
+    Args:
+        context: Context per request (slot).
+
+    Returns:
+        (output tokens generated per turn, largest input in tokens the turn may use).
+    """
+    output = min(128, max(1, context // 20))
+    return output, max(1, int(context * 0.95) - output - 8)
 
 
 def _bisect_next(lo: int, hi: int, *, minimum_interval: int = 1024) -> int | None:
@@ -967,6 +995,8 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     seen: set[tuple] = set()
     lo = 0                      # largest context per slot that passed every floor
     hi: int | None = None       # smallest context that provably failed
+    speed_failure: tuple[Candidate, Measurement] | None = None   # the trial behind `hi`, if slow
+    skipped: list[int] = []     # lower probes inferred to repeat that failure
     cancelled = complete = False
     last_failure = ""
     budget = trial_budget(info, max_trials)
@@ -1044,6 +1074,50 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         if hi <= floor:
             return None
         return floor if nxt is None or nxt < floor else nxt
+
+    def repeats_failure(cand: Candidate, failed: tuple[Candidate, Measurement]) -> bool:
+        """True when `cand` would measure exactly what failed a speed floor.
+
+        Lowering context only changes speed when it changes placement or shrinks the
+        workload, so a probe with the failing trial's placement whose failing workloads
+        all fit unchanged at its context would repeat the failure.
+
+        Args:
+            cand: The proposed lower probe.
+            failed: The trial that failed a speed floor or latency limit.
+
+        Returns:
+            Whether the probe can be skipped.
+        """
+        c0, m0 = failed
+        if info.is_decision or not m0.workloads:
+            return False
+        if profile_key(cand.profile.merged(ctx_size=0)) != profile_key(c0.profile.merged(ctx_size=0)):
+            return False
+        output, available = turn_budget(cand.ctx_per_slot)
+        bad = [w for w in m0.workloads if workload_failure(goals, w)]
+        return bool(bad) and all(w.generated_tokens == output
+                                 and w.prompt_tokens + w.cached_tokens <= available for w in bad)
+
+    def probe_down(how: str) -> Candidate | None:
+        """The next bisection probe, skipping probes that would repeat a speed failure.
+
+        A skipped probe is not launched; its context becomes the new failing bound.
+
+        Args:
+            how: Reason shown for the probe.
+
+        Returns:
+            The candidate to launch, or None when the search is finished.
+        """
+        nonlocal hi
+        while hi is not None and (nxt := next_down(lo, hi)) is not None:
+            cand = at_context(nxt, how)
+            if speed_failure is None or not repeats_failure(cand, speed_failure):
+                return cand
+            skipped.append(nxt)
+            hi = nxt
+        return None
 
     def at_context(context: int, how: str) -> Candidate:
         """Replan placement for the candidate's actual context, keeping unrelated edits,
@@ -1123,11 +1197,14 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
             if lo >= ceiling:
                 complete = True
                 break
-            nxt = min(ceiling, max(lo + 1, lo * 2)) if hi is None else next_down(lo, hi)
-            if nxt is None or nxt <= lo:
+            if hi is None:
+                candidate = at_context(min(ceiling, max(lo + 1, lo * 2)), HOW_CTX_UP)
+                continue
+            probe = probe_down(HOW_BISECT)
+            if probe is None:
                 complete = True
                 break
-            candidate = at_context(nxt, HOW_CTX_UP if hi is None else HOW_BISECT)
+            candidate = probe
             continue
         # Memory failures get the placement ladder first (same context); anything else
         # that cannot be retried at this context bounds the bisection.
@@ -1139,18 +1216,22 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
             smaller = space.down(candidate, measurement)
             if (smaller is not None and profile_key(smaller.profile) not in seen
                     and smaller.ctx_per_slot > lo):
-                if smaller.ctx_per_slot < candidate.ctx_per_slot:
-                    hi = min(hi, candidate.ctx_per_slot) if hi is not None \
-                        else candidate.ctx_per_slot
+                if smaller.ctx_per_slot < candidate.ctx_per_slot and \
+                        (hi is None or candidate.ctx_per_slot < hi):
+                    hi, speed_failure = candidate.ctx_per_slot, None
                 candidate = smaller
                 continue
-        hi = min(hi, candidate.ctx_per_slot) if hi is not None else candidate.ctx_per_slot
-        nxt = next_down(lo, hi)
-        if nxt is None:
+        if hi is None or candidate.ctx_per_slot <= hi:
+            hi = candidate.ctx_per_slot
+            speed_failure = None if resource else (candidate, measurement)
+        probe = probe_down(HOW_BISECT)
+        if probe is None:
             complete = True
             break
-        candidate = at_context(nxt, HOW_BISECT)
+        candidate = probe
     status = "cancelled; " if cancelled else "" if complete else "trial budget reached; "
+    inferred = (f" Skipped {len(skipped)} lower context(s) ({', '.join(map(str, skipped))}): "
+                "same placement and workload would repeat the speed failure." if skipped else "")
     below = [cm for cm in passing if cm[0].ctx_per_slot < floor]
     passing = [cm for cm in passing if cm[0].ctx_per_slot >= floor]
     if below and not passing:
@@ -1159,7 +1240,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
                         f"minimum of {floor}; lower the context goal to accept it")
     if not passing:
         return TuneResult(intent.key, None, None, trials=trials, ok=False,
-                          message=f"{status}goals unmet: {last_failure or 'no passing trial'}",
+                          message=f"{status}goals unmet: {last_failure or 'no passing trial'}.{inferred}",
                           cancelled=cancelled, notes=tuple(notes),
                           baseline=baseline_measurement, baseline_profile=base if baseline else None)
     best, measurement = max(passing, key=lambda cm: (cm[0].ctx_per_slot,
@@ -1176,6 +1257,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     reduced = [w.label for w in measurement.workloads if "reduced" in w.label]
     if reduced:
         why += " Reduced workload coverage: " + "; ".join(reduced) + "."
+    why += inferred
     message = f"{status}{why}"
     return TuneResult(intent.key, best, measurement, trials, True, message, cancelled,
                       tuple(notes), why, baseline_measurement, base if baseline else None)
@@ -1771,8 +1853,7 @@ class ServerRunner:
             ValueError: If tokenization or completion fails or no tokens are generated.
         """
         assert self.goals is not None
-        output = min(128, max(1, context // 20))
-        available = max(1, int(context * 0.95) - output - 8)
+        output, available = turn_budget(context)
         if self.goals.benchmark == "full":
             requested = [(f"{pct}% context", int(context * pct / 100))
                          for pct in (5, 25, 50, 75, 95)]

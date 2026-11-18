@@ -199,3 +199,13 @@ def test_search_never_goes_below_the_intent_minimum() -> None:
                   goals=TuningGoals(benchmark="quick"), max_trials=10)
     assert min(p.ctx_size for p in runner.profiles) == 32768        # agent minimum
     assert not result.ok and result.best is None
+
+
+def test_speed_failure_skips_lower_probes_that_would_measure_the_same_turn() -> None:
+    """A slow 2k turn with unchanged placement stays slow at a lower context: no launch."""
+    slow = WorkloadMeasurement("Quick 2k", 2048, 128, 12.8, 300, 15)      # 10 effective TPS
+    runner = Scripted(lambda p: ok(vram=2, effective_tps=10, workloads=(slow,)))
+    result = tune(by_key["chat"], _info(1e9, 4, 1, 131072), _host(), Profile(), runner,
+                  goals=TuningGoals(benchmark="quick"), max_trials=10)
+    assert [p.ctx_size for p in runner.profiles] == [16384] and not result.ok
+    assert "Skipped 1 lower context(s) (8192)" in result.message
