@@ -196,11 +196,56 @@ class Services:
             self._probe = UsageProbe()
         return self._probe
 
-    def runner(self) -> Runner:
-        """A new tune runner."""
-        if self._runner_factory is None:
+    def runner(self, engine: str = engines_mod.llamacpp.NAME) -> Runner:
+        """A new tune runner for `engine` (ik tunes on its own binary and dialect).
+
+        Raises:
+            CliError: When the engine's binary is missing or it cannot be tuned.
+        """
+        if self._runner_factory is not None:
+            return self._runner_factory()
+        if engine == engines_mod.llamacpp.NAME:
             return ServerRunner(self.cfg, support=self.support)
-        return self._runner_factory()
+        return ServerRunner(self._engine_cfg(engine), support=self._engine_support(engine),
+                            engine=engine)
+
+    def _engine_cfg(self, engine: str) -> Config:
+        """The config with ``bin_dir`` pointed at a llama.cpp-family engine's binary.
+
+        Raises:
+            CliError: When the engine is not installed.
+        """
+        d = self._engine_bin_dir(engine)
+        return replace(self.cfg, bin_dir=str(d))
+
+    def _engine_bin_dir(self, engine: str) -> Path:
+        """The folder holding `engine`'s server binary.
+
+        Raises:
+            CliError: When it is not installed.
+        """
+        if engine == engines_mod.ik_llamacpp.NAME:
+            d = engines_mod.ik_llamacpp.bin_dir(self.cfg)
+            if d is not None:
+                return d
+            raise CliError("ik_llama.cpp is not installed; install it with "
+                           "`llamactl engines install ik_llamacpp --from-source`")
+        raise CliError(f"{engine} cannot run or tune models")
+
+    def _engine_support(self, engine: str) -> support_mod.SupportChecker:
+        """A support checker bound to `engine`'s binary folder."""
+        return support_mod.SupportChecker(str(self._engine_bin_dir(engine)),
+                                          writable=not self.read_only)
+
+    def require_engine_binary(self, engine: str) -> None:
+        """Fail with one actionable line when `engine`'s server binary is missing.
+
+        Raises:
+            CliError: When the binary cannot be found.
+        """
+        if engine == engines_mod.llamacpp.NAME:
+            return self.require_binary()
+        self._engine_bin_dir(engine)
 
     @property
     def engine_statuses(self) -> list[engines_mod.EngineStatus]:
@@ -544,9 +589,14 @@ def cmd_hw(args: argparse.Namespace, sv: Services) -> int:
     return EXIT_OK
 
 
-def _support_check(sv: Services, info: ModelInfo) -> support_mod.ArchSupport:
-    """The architecture support verdict of a model for the configured build."""
-    return sv.support.check(info.architecture, sv.build())
+def _support_check(sv: Services, info: ModelInfo,
+                   engine: str = engines_mod.llamacpp.NAME) -> support_mod.ArchSupport:
+    """The architecture support verdict of a model for `engine`'s build."""
+    if engine == engines_mod.llamacpp.NAME:
+        return sv.support.check(info.architecture, sv.build())
+    cfg = sv._engine_cfg(engine)
+    return sv._engine_support(engine).check(
+        info.architecture, ServerRunner(cfg).build())
 
 
 def _maybe_refresh(sv: Services, checks: Iterable[support_mod.ArchSupport]) -> bool:
@@ -713,13 +763,14 @@ def cmd_plan(args: argparse.Namespace, sv: Services) -> int:
 def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
     """Measure a candidate, compare it, and save only with explicit acceptance."""
     path, alias, info = _model_and_info(args, sv)
-    s = _support_check(sv, info)
+    engine = _model_engine(sv, str(path))
+    s = _support_check(sv, info, engine)
     if _maybe_refresh(sv, (s,)):
-        s = _support_check(sv, info)
+        s = _support_check(sv, info, engine)
     if s.blocks:
         raise CliError(f"cannot tune {alias}: {s.reason()}")
     intent = _intent(args, sv, info)
-    sv.require_binary()
+    sv.require_engine_binary(engine)
     host = sv.fresh_host()
     overrides = {key: getattr(args, key) for key in (
         "min_effective_tps", "min_prompt_tps", "min_gen_tps", "max_context", "benchmark", "max_latency_ms")
@@ -800,7 +851,7 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
     sv.note(f"tuning {alias} for {intent.key}: up to {args.trials} trials, each launches "
             "llama-server (Ctrl-C cancels)")
     try:
-        outcome = actions.run_tune(sv.cfg, info, host, intent, sv.runner(), sv.calibration,
+        outcome = actions.run_tune(sv.cfg, info, host, intent, sv.runner(engine), sv.calibration,
                                    sv.gateway, trials=args.trials, force=args.force,
                                    progress=lambda e: sv.note(report.event_line(e)),
                                    goals=goals, save=False, base=base, policy=policy)
@@ -848,20 +899,27 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
 def cmd_serve(args: argparse.Namespace, sv: Services) -> int:
     """``llamactl serve MODEL``: ensure a preset, then load it in the gateway or run standalone.
 
-    ``--engine E`` picks the serving engine of a model several engines can serve; only
-    llama.cpp actually serves today.
+    ``--engine E`` picks the serving engine of a model several engines can serve; the
+    choice is stored on the model and non-router engines serve through the gateway as
+    ``<engine>/<alias>``.
     """
     if args.engine is not None:
         _choose_engine(args, sv)
     path, alias, info = _model_and_info(args, sv)
-    if (s := _support_check(sv, info)).blocks:
+    engine = _model_engine(sv, str(path))
+    if engine not in engines_mod.IMPLEMENTED:
+        raise CliError(f"{alias} is set to be served by {engine}, which is not implemented "
+                       f"yet (`serve --engine` picks another)")
+    if (s := _support_check(sv, info, engine)).blocks:
         raise CliError(f"cannot serve {alias}: {s.reason()}")
     if args.intent is not None:
         _intent(args, sv, info)
     if args.port is not None and not args.standalone:
         raise UsageError("--port applies to --standalone; the gateway port is a gateway setting")
     host = _requested_host(args)
-    sv.require_binary()
+    if args.standalone and engine != engines_mod.llamacpp.NAME:
+        raise UsageError("--standalone runs llama.cpp only; serve through the gateway instead")
+    sv.require_engine_binary(engine)
     cfg = sv.cfg
     try:
         chosen = actions.pick_preset(cfg, info, sv.fresh_host(), sv.calibration, args.intent,
@@ -875,6 +933,8 @@ def cmd_serve(args: argparse.Namespace, sv: Services) -> int:
     timeout = _load_timeout(info.size)
     if args.standalone:
         return _serve_standalone(args, sv, path, chosen.name, info, timeout, host)
+    if engine != engines_mod.llamacpp.NAME:
+        return _serve_engine(sv, path, engine, info, timeout, host)
     with Waiting(sv, "starting the gateway") as w:
         name = actions.serve_gateway(cfg, sv.gateway, str(path), chosen.name, clock=sv.clock,
                                      sleep=sv.sleep, tick=w.tick, host=host,
@@ -889,12 +949,18 @@ def cmd_serve(args: argparse.Namespace, sv: Services) -> int:
     return EXIT_OK
 
 
+def _model_engine(sv: Services, path: str) -> str:
+    """The serving engine stored on a model entry (llama.cpp when unset)."""
+    ent = sv.cfg.models.get(path)
+    return ent.engine if ent is not None and ent.engine else engines_mod.llamacpp.NAME
+
+
 def _choose_engine(args: argparse.Namespace, sv: Services) -> None:
     """``serve --engine E``: check E can serve the model, store it, then serve as usual.
 
     Raises:
         UsageError: E is not one of the model's engines (the message names them).
-        CliError: E is not llama.cpp — other engines serve in a later phase.
+        CliError: E has no implemented adapter yet.
     """
     try:
         m = hub_mod.resolve(args.model, sv.hub())
@@ -908,8 +974,47 @@ def _choose_engine(args: argparse.Namespace, sv: Services) -> None:
         ent = sv.cfg.models[m.key] = ModelEntry(alias=m.alias)
     ent.engine = args.engine
     sv.cfg.save()
-    if args.engine != engines_mod.llamacpp.NAME:
+    if args.engine not in engines_mod.IMPLEMENTED:
         raise CliError(f"serving through {args.engine} lands in a later phase")
+
+
+def _serve_engine(sv: Services, path: Path, engine: str, info: ModelInfo,
+                  timeout: float, host: str | None) -> int:
+    """Serve through a non-router engine: ensure the gateway, then load its served name.
+
+    The supervisor's control action starts the managed upstream and returns once it
+    answers ``/health``, so no separate wait is needed.
+
+    Args:
+        sv: Services.
+        path: Model path.
+        engine: The stored engine choice.
+        info: Model metadata.
+        timeout: Unused (the control call owns the wait); kept for symmetry.
+        host: Gateway listen override, or None.
+
+    Returns:
+        Exit code.
+    """
+    try:
+        m = hub_mod.resolve(str(path), sv.hub())
+    except LookupError as e:
+        raise UsageError(str(e)) from None
+    with Waiting(sv, "starting the gateway") as w:
+        try:
+            actions.ensure_gateway(sv.gateway, clock=sv.clock, sleep=sv.sleep, tick=w.tick,
+                                   host=host, learn=sv.learn_log)
+        except GatewayError as e:
+            raise CliError(str(e)) from None
+    try:
+        sv.gateway.load(m.served)
+    except GatewayError as e:
+        raise CliError(str(e)) from None
+    sv.say(f"serving {m.served}")
+    _serve_hint(sv, actions.gateway_urls(sv.gateway, host), m.served, info,
+                bool(sv.cfg.gateway.api_key))
+    _warn_exposed(sv, _gateway_host(sv), sv.cfg.gateway.api_key)
+    return EXIT_OK
 
 
 def _serve_standalone(args: argparse.Namespace, sv: Services, path: Path, preset: str,
@@ -1632,9 +1737,25 @@ def _require_gateway(sv: Services) -> list[str]:
     return [m.name for m in sv.gateway.models()]
 
 
+def _served_names(sv: Services) -> list[str]:
+    """Every id the gateway serves: router names plus engine-prefixed ones."""
+    names = _require_gateway(sv)
+    served = getattr(sv.gateway, "served_names", None)   # older test doubles lack it
+    if served is None:
+        return names
+    try:
+        return names + [n for n in served() if n not in names]
+    except GatewayError:
+        return names
+
+
 def cmd_load(args: argparse.Namespace, sv: Services) -> int:
     """``llamactl load NAME``: ask the gateway to load a model and wait until it has."""
-    name = _match(args.name, _require_gateway(sv), "gateway model")
+    name = _match(args.name, _served_names(sv), "gateway model")
+    if "/" in name:
+        sv.gateway.load(name)       # the control action waits for the upstream's /health
+        sv.say(f"{name} is loaded")
+        return EXIT_OK
     if why := _blocked_reason(sv, name):
         raise CliError(f"cannot load {name}: {why}")
     current = next(m for m in sv.gateway.models() if m.name == name)
@@ -1654,8 +1775,11 @@ def cmd_load(args: argparse.Namespace, sv: Services) -> int:
 
 def cmd_unload(args: argparse.Namespace, sv: Services) -> int:
     """``llamactl unload NAME``: ask the gateway to unload a model."""
-    name = _match(args.name, _require_gateway(sv), "gateway model")
+    name = _match(args.name, _served_names(sv), "gateway model")
     sv.gateway.unload(name)
+    if "/" in name:
+        sv.say(f"{name} unloaded")  # a managed upstream stops synchronously
+        return EXIT_OK
     if actions.wait_unloaded(sv.gateway, name, UNLOAD_TIMEOUT, clock=sv.clock, sleep=sv.sleep):
         sv.say(f"{name} unloaded")
     else:

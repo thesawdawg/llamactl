@@ -786,6 +786,20 @@ class Gateway:
             return self._parse(self._call("GET", "/models"))
         return self.synchronize()
 
+    def served_names(self) -> list[str]:
+        """Model ids the public ``/v1/models`` lists, engine-prefixed ones included.
+
+        A supervised gateway merges its non-router routes into the listing, so the
+        result covers names like ``ollama/...`` and ``ik_llamacpp/...`` too.
+
+        Raises:
+            GatewayError: When the gateway is not running or answers badly.
+        """
+        data = self._call("GET", "/v1/models")
+        items = data.get("data") if isinstance(data, dict) else None
+        return [m["id"] for m in items or []
+                if isinstance(m, dict) and isinstance(m.get("id"), str)]
+
     def residency(self) -> list[dict[str, Any]]:
         """Resident models and their footprints from a supervised gateway.
 

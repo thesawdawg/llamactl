@@ -14,6 +14,7 @@ from __future__ import annotations
 import shutil
 import threading
 import time
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping
@@ -1050,6 +1051,25 @@ class LlamaCtl(App):
         info = self.infos.get(path)
         if info is None:
             return self.say("Still reading the model header - try again in a moment.")
+        engine = self._model_engine(path)
+        if engine != "llamacpp":
+            if standalone:
+                return self.say("Standalone runs llama.cpp only; serve through the gateway.")
+            if self._engine_bin(engine) is None:
+                return self.fail(f"{engine} is not installed; install it in Engines")
+            try:
+                chosen = actions.pick_preset(
+                    self.cfg, info, self.host, self.calibration, intent_key,
+                    activate=self.cfg.preset(path) is None, save=False)
+            except LookupError as e:
+                return self.fail(str(e))
+            if chosen.created:
+                self.presets_changed(path, reload=False)
+            name = f"{engine}/{self.alias_of(path)}"
+            self.say(f"Serving {name}...")
+            self.views["serving"].focus_model(name)     # type: ignore[attr-defined]
+            self.switch_view("serving")
+            return self._serve_engine(path, name)
         if not binary_found(self.cfg):
             return self.fail(f"llama-server not found in {self.cfg.bin_dir}; set the llama.cpp "
                              "folder in Settings")
@@ -1073,6 +1093,51 @@ class LlamaCtl(App):
         self.views["serving"].focus_model(name)         # type: ignore[attr-defined]
         self.switch_view("serving")
         self._serve_gateway(path, chosen.name, timeout)
+
+    def _model_engine(self, path: str) -> str:
+        """The engine stored on a model's config entry (llama.cpp when unset)."""
+        ent = self.cfg.models.get(path)
+        return ent.engine if ent is not None and ent.engine else "llamacpp"
+
+    def _engine_bin(self, engine: str) -> "Path | None":
+        """A llama.cpp-family engine's binary folder, or None when it is not installed."""
+        from . import engines as engines_mod
+
+        if engine == engines_mod.ik_llamacpp.NAME:
+            return engines_mod.ik_llamacpp.bin_dir(self.cfg)
+        return None
+
+    def engine_runner(self, engine: str) -> Runner:
+        """A tune runner for `engine` (ik tunes on its own binary and dialect).
+
+        Raises:
+            ActionError: When the engine's binary is missing.
+        """
+        d = self._engine_bin(engine)
+        if d is None:
+            raise ActionError(f"{engine} is not installed; install it in Engines")
+        return ServerRunner(replace(self.cfg, bin_dir=str(d)),
+                            support=SupportChecker(str(d)), engine=engine)
+
+    def _serve_engine(self, path: str, name: str) -> None:
+        """Load an engine-prefixed name in the gateway; the control action waits for health."""
+        fresh = not self.gateway.running
+
+        def work() -> str:
+            with self._gw_lock:
+                actions.ensure_gateway(self.gateway, learn=self._learn_log,
+                                       tick=lambda: self.ui(
+                                           self.say, "Starting the gateway..."))
+                self.gateway.load(name)
+            return name
+
+        def loaded(n: str) -> None:
+            self._loaded(n)
+            if fresh:
+                self.warn_exposed(self.gateway_host(), self.cfg.gateway.api_key)
+
+        self.run_bg(work, label=f"Serving {name}", group="serve", done=loaded,
+                    always=self.refresh_serving)
 
     def _serve_gateway(self, path: str, preset: str, timeout: float) -> None:
         """Load a preset in the gateway in a worker and wait until it is loaded."""
@@ -1208,16 +1273,21 @@ class LlamaCtl(App):
         info = self.infos.get(path)
         if info is None:
             return self.say("Still reading the model header - try again in a moment.")
-        if not binary_found(self.cfg):
+        engine = self._model_engine(path)
+        if engine != "llamacpp":
+            if self._engine_bin(engine) is None:
+                return self.fail(f"{engine} is not installed; install it in Engines")
+        elif not binary_found(self.cfg):
             return self.fail(f"llama-server not found in {self.cfg.bin_dir}; set the llama.cpp "
                              "folder in Settings")
-        if (s := self.support.check(info.architecture, self.build)).blocks:
+        elif (s := self.support.check(info.architecture, self.build)).blocks:
             return self.fail(f"cannot tune {Path(path).stem}: {s.reason()}")
         try:
             intent = actions.choose_intent(intent_key, self.cfg.default_intent, info)
         except LookupError as e:
             return self.fail(str(e))
-        self.push_screen(TuneScreen(path, info, intent, goals=goals, partner=partner), done)
+        self.push_screen(TuneScreen(path, info, intent, goals=goals, partner=partner,
+                                    engine=engine), done)
 
     def open_stack(self) -> None:
         """Recommend an LLM + System One pair, then optionally tune and save it."""

@@ -9,8 +9,8 @@ from llamactl.config import Config, Profile
 MODEL = "/models/m.gguf"
 
 
-def argv(prof: Profile, port: int = 8080) -> list[str]:
-    return build_command(Config(bin_dir="/bin"), MODEL, prof, port)
+def argv(prof: Profile, port: int = 8080, engine: str = "llamacpp") -> list[str]:
+    return build_command(Config(bin_dir="/bin"), MODEL, prof, port, engine=engine)
 
 
 def test_default_server_shape() -> None:
@@ -87,7 +87,8 @@ def test_bool_handling_is_generic() -> None:
         if s.kind != schema.Kind.BOOL or not s.flag:
             continue
         flipped = not s.default
-        cmd = argv(Profile(**{s.key: flipped}))
+        engine = next(iter(s.engines)) if s.engines else "llamacpp"
+        cmd = argv(Profile(**{s.key: flipped}), engine=engine)
         want = s.negate_flag if s.default else s.flag
         assert want and want in cmd
         assert (s.flag if s.default else s.negate_flag) not in cmd
@@ -144,7 +145,8 @@ def test_preset_items_keys_come_from_the_registry() -> None:
                                 ("x" if s.kind in (schema.Kind.STR, schema.Kind.PATH) else 7)))
                        for s in schema.SETTINGS if s.key not in ("extra_args", "cpu_only")})
     keys = [k for k, _ in preset_items(every)]
-    want = [s.preset_key for s in schema.SETTINGS if s.preset_key and not s.router_owned]
+    want = [s.preset_key for s in schema.SETTINGS if s.preset_key and not s.router_owned
+            and (not s.engines or "llamacpp" in s.engines)]
     assert keys == want and len(set(keys)) == len(keys)
 
 

@@ -1371,6 +1371,8 @@ class ServerRunner:
         support: Records a failed load's ``unknown model architecture`` for this build
             (or None).
         goals: Optional workload suite and goals for measured requests.
+        engine: Engine dialect `build_command` renders argv for (a llama.cpp-family
+            engine name; the binary itself always comes from ``cfg.bin_dir``).
     """
 
     def __init__(self, cfg: Config, *, popen: Callable[..., Any] = subprocess.Popen,
@@ -1381,10 +1383,12 @@ class ServerRunner:
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep,
                  support: SupportChecker | None = None,
-                 goals: TuningGoals | None = None) -> None:
+                 goals: TuningGoals | None = None,
+                 engine: str = "llamacpp") -> None:
         self.cfg = cfg
         self.goals = goals
         self.decision_model: bool = False
+        self.engine = engine
         self._popen = popen
         self._http = http
         self._devices = devices or (lambda: live_devices(cfg.bin_dir))
@@ -1506,7 +1510,7 @@ class ServerRunner:
         except RuntimeError as e:
             return Measurement(error=f"{ERR_LOAD}: {e}", at=_now(), build=build)
         prof = profile.merged(host=LOOPBACK, port=port, api_key="", sleep_idle=0)
-        argv = build_command(self.cfg, str(model), prof, port)
+        argv = build_command(self.cfg, str(model), prof, port, engine=self.engine)
         log = self._new_log(model)
         vram_before, ram_before = self._snapshot(prof.cpu_only)
         start = self._clock()

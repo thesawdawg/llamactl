@@ -386,12 +386,19 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 37 - ik_llama.cpp (SPEC 22.8)
 
-- [ ] Verify the `--version` identifying string and router-mode support
-- [ ] Dialect overlay in `schema.py` (`engines={"ik"}`) so llama.cpp presets never emit ik flags
-- [ ] Router mode or one managed upstream per model, depending on the check
-- [ ] Models view engine picker (first engine that can serve the same file as llama.cpp)
-- [ ] Planner and tuner reuse for ik models; calibration kept separate per engine
-- [ ] Owner: tune a MoE model on ik_llama.cpp and compare with llama.cpp
+- [x] Verify the `--version` identifying string and router-mode support — version output
+  is format-identical to mainline (detection is by configured/installed location) and ik
+  has no router mode, so each model gets one managed upstream
+- [x] Dialect overlay in `schema.py` (`Setting.engines`) so llama.cpp presets never emit
+  ik flags and ik launches never emit flags ik lacks (`-fit`, `--load-mode`,
+  `--cache-reuse`, `--sleep-idle-seconds`, `--no-op-offload`)
+- [x] One managed upstream per model (`engines/ik_llamacpp.py`), served as
+  `ik_llamacpp/<alias>`; `serve --engine`, `load`/`unload` of engine-qualified names
+- [x] Models view engine picker (first engine that can serve the same file as llama.cpp)
+- [x] Planner and tuner reuse for ik models (`ServerRunner(engine=...)` on ik's bin_dir
+  and dialect); source builds throttled by free RAM (`installer._build_jobs`)
+- [ ] Owner: install ik_llama.cpp from source on the throttled build, serve a GGUF
+  through it, then tune a MoE model on ik_llama.cpp and compare with llama.cpp
 
 ## Phase 38 - Images (SPEC 22.7, 22.8)
 

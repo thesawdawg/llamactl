@@ -136,6 +136,11 @@ class Profile:
     device: str = ""
     threads: int = 0
     threads_batch: int = 0
+    run_time_repack: bool = False
+    attn_max_batch: int = 0
+    offload_active_experts: bool = True
+    fused_moe: bool = True
+    cuda_params: str = ""
     temp: float = -1.0
     top_k: int = -1
     top_p: float = -1.0

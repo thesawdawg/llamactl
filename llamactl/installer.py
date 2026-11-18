@@ -43,6 +43,48 @@ class InstallError(Exception):
     """A refused or failed install; the message is meant for the user."""
 
 
+def _available_ram() -> int:
+    """Bytes of RAM currently free for a build, or 0 when unknown.
+
+    Reads Linux /proc/meminfo MemAvailable, then the POSIX sysconf counters.
+
+    Returns:
+        Available bytes, or 0 when neither source works.
+    """
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGESIZE")
+    except (OSError, ValueError, AttributeError):
+        return 0
+
+
+def _build_jobs(available_ram: Callable[[], int] = _available_ram,
+                cpu_count: Callable[[], "int | None"] = os.cpu_count) -> int:
+    """Parallel build jobs for a source build, throttled by free RAM.
+
+    An unbounded ``cmake --build -j`` on a CUDA/ROCm build can launch enough
+    compiler jobs to OOM or freeze the host; each C++/nvcc job needs roughly
+    3-4 GB. The count is capped at free-RAM / 4 GB and at the CPU count, with
+    a floor of 2 jobs (and 1 on very small hosts).
+
+    Args:
+        available_ram: Reports bytes of RAM free for the build (injectable).
+        cpu_count: Reports the host CPU count (injectable).
+
+    Returns:
+        The job count to pass to ``cmake --build -j``.
+    """
+    cpus = cpu_count() or 4
+    ram = available_ram()
+    by_ram = int(ram // (4 * 1024 ** 3)) if ram else cpus
+    return min(cpus, max(2, by_ram) if cpus > 1 else 1)
+
+
 @dataclass(frozen=True)
 class Asset:
     """One release asset to download.
@@ -854,8 +896,10 @@ def execute(plan: InstallPlan, cfg: Config, *, http: Http | None = None,
             flags = list(plan.recipe.cmake.get("", ())) + \
                 list(plan.recipe.cmake.get(plan.backend, ()))
             build = src / "build"
+            jobs = str(_build_jobs())
             for argv in (["cmake", "-S", str(src), "-B", str(build), *flags],
-                         ["cmake", "--build", str(build), "--config", "Release", "-j",
+                         ["cmake", "--build", str(build), "--config", "Release",
+                          "-j", jobs,
                           *(["--target", *plan.recipe.targets] if plan.recipe.targets else [])]):
                 progress(f"  $ {' '.join(argv)}")
                 if stream(argv) != 0:

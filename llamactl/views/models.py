@@ -12,9 +12,9 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.timer import Timer
 from textual.widgets import Button, DataTable, Static
 
-from .. import actions, hf, planner, support
+from .. import actions, engines as engines_mod, hf, planner, support
 from ..command import build_command, command_string
-from ..config import Preset, Profile
+from ..config import ModelEntry, Preset, Profile
 from ..fmt import FITS_STYLE, human, params_str
 from ..gguf import ModelInfo
 from ..goals import TuningGoals
@@ -106,6 +106,7 @@ class ModelsView(BaseView):
         Binding("p", "plan", "Plan"),
         Binding("e", "edit", "Edit preset"),
         Binding("a", "activate", "Set active"),
+        Binding("E", "pick_engine", "Engine"),
         Binding("delete", "delete_preset", "Delete preset"),
         Binding("ctrl+delete", "delete_model", "Delete model files"),
         Binding("D", "edit_default", "Defaults"),
@@ -141,6 +142,7 @@ class ModelsView(BaseView):
         self._unreadable: set[str] = set()
         self._detail_timer: Timer | None = None
         self._plan_timer: Timer | None = None
+        self._engines: dict[str, tuple[str, ...]] = {}   # model path -> engines that can serve it
 
     def compose(self) -> ComposeResult:
         """Model table on top; metadata, intent table and command below; budget on the side."""
@@ -168,6 +170,34 @@ class ModelsView(BaseView):
             self._row(p)
         self._empty_state()
         self.plan_async()
+        self.detect_engines()
+
+    def detect_engines(self) -> None:
+        """Map each model path to the engines that can serve it, in a worker."""
+        cfg = self.app.cfg
+
+        def work() -> dict[str, tuple[str, ...]]:
+            out: dict[str, tuple[str, ...]] = {}
+            for s in engines_mod.detect_all(cfg):
+                if s.engine is None:
+                    continue
+                try:
+                    for m in s.engine.models(cfg):
+                        for f in m.files:
+                            key = str(f)
+                            out[key] = tuple(
+                                dict.fromkeys((*out.get(key, ()), s.engine.name)))
+                except Exception:
+                    continue                # a broken engine hides its candidates
+            return out
+
+        self.app.run_bg(work, label="Detecting engines", group="engines", exclusive=True,
+                        done=self._engines_ready, quiet=True)
+
+    def _engines_ready(self, engines: dict[str, tuple[str, ...]]) -> None:
+        """Engine candidates arrived: the detail pane shows the picker hint."""
+        self._engines = engines
+        self.update_detail()
 
     # -- accessors ---------------------------------------------------------------------
 
@@ -416,6 +446,12 @@ class ModelsView(BaseView):
             ram = (f"; experts {human(sum(info.expert_bytes))} of {human(info.size)} "
                    "can live in RAM" if info.expert_bytes else "")
             t.append(f"\nMoE: {info.expert_count} experts{used}{ram}")
+        engines = self._engines.get(model, ())
+        ent_engine = ent.engine if ent is not None and ent.engine else "llamacpp"
+        if len(engines) > 1:
+            t.append(f"\nserve via {engines_mod.KNOWN.get(ent_engine, ent_engine)} "
+                     f"(E changes; options: {', '.join(engines_mod.KNOWN.get(e, e) for e in engines)})",
+                     style="cyan")
         s = a.support.check(info.architecture, a.build)
         if s.blocks:
             t.append(f"\n{s.reason()}", style="red")
@@ -594,6 +630,31 @@ class ModelsView(BaseView):
         if got:
             self.edit(got[0], got[2])
 
+    def action_pick_engine(self) -> None:
+        """Cycle the serving engine of the highlighted model through its candidates."""
+        model = self.selected_model()
+        if model is None:
+            return self.say("No model selected.")
+        engines = self._engines.get(model, ())
+        if len(engines) < 2:
+            return self.say("Only llama.cpp can serve this model "
+                            "(install another engine to choose).")
+        a = self.app
+        ent = a.cfg.models.get(model)
+        if ent is None:
+            ent = a.cfg.models[model] = ModelEntry(alias=a.alias_of(model))
+        current = ent.engine if ent.engine else "llamacpp"
+        nxt = engines[(engines.index(current) + 1) % len(engines)] \
+            if current in engines else engines[0]
+        ent.engine = "" if nxt == "llamacpp" else nxt
+        try:
+            a.cfg.save()
+        except OSError as e:
+            return a.fail(f"cannot save the config: {e}")
+        self.say(f"{a.alias_of(model)} will be served by {engines_mod.KNOWN.get(nxt, nxt)} "
+                 f"as {nxt + '/' + a.alias_of(model) if nxt != 'llamacpp' else a.alias_of(model)}")
+        self.update_detail()
+
     def action_guide(self) -> None:
         """Open the MoE guide."""
         self.app.push_screen(GuideScreen())
@@ -669,9 +730,12 @@ class ModelsView(BaseView):
                                         old.profile if old else None, new,
                                         "Advanced settings draft."), accepted)
 
+        ent = a.cfg.models.get(model)
         a.push_screen(PresetEditor(a.cfg, prof, a.host, info, f"{a.alias_of(model)} - {key}",
                                    intent=by_key[key], apply_plan=old is None,
-                                   calibration=a.calibration), done)
+                                   calibration=a.calibration,
+                                   engine=ent.engine if ent is not None and ent.engine
+                                   else "llamacpp"), done)
 
     def action_edit_default(self) -> None:
         """Edit the default profile every plan starts from."""

@@ -51,6 +51,8 @@ def fit_conflict(prof: Profile) -> bool:
 CPU_ONLY_OPTIONS: tuple[tuple[str, str], ...] = (("no-kv-offload", "true"), ("no-op-offload", "true"),
                     ("no-mmproj-offload", "true"), ("device-draft", "none"),
                     ("gpu-layers-draft", "0"))
+# CPU-only options an engine dialect lacks; dropped when rendering its argv.
+CPU_ONLY_ENGINE_SKIP: dict[str, frozenset[str]] = {"ik_llamacpp": frozenset({"no-op-offload"})}
 CPU_PLACEMENT: dict[str, str | int] = {"gpu_layers": "0", "device": "none", "fit": "off", "fit_target": 0,
                  "n_cpu_moe": 0, "override_tensor": "", "tensor_split": ""}
 CPU_EXTRA_CONFLICTS: frozenset[str] = frozenset({
@@ -83,21 +85,25 @@ def effective_profile(prof: Profile) -> Profile:
     return prof.merged(fit="off") if fit_conflict(prof) else prof
 
 
-def build_command(cfg: Config, model: str, prof: Profile, port: int) -> list[str]:
+def build_command(cfg: Config, model: str, prof: Profile, port: int,
+                  engine: str = "llamacpp") -> list[str]:
     """Build the llama-server argv for a model + profile.
 
     Iterates the settings registry in order: values equal to their unset value
-    are skipped, port uses the resolved port, extra_args is appended last. When the
-    profile places tensors by hand while auto-fit is on, fit is forced off (see
-    `effective_profile`): llama.cpp's --fit aborts with "already set by user" when
-    tensor overrides or layers are set, logs a warning and loads unfitted
-    (common/fit.cpp).
+    are skipped, port uses the resolved port, extra_args is appended last. Settings
+    scoped to another engine (see `Setting.engines`) are skipped: llama.cpp presets
+    never emit ik-only flags and ik_llamacpp launches never emit flags ik lacks
+    (fit, load mode, cache reuse, sleep idle, op offload). When the profile places
+    tensors by hand while auto-fit is on, fit is forced off (see `effective_profile`):
+    llama.cpp's --fit aborts with "already set by user" when tensor overrides or
+    layers are set, logs a warning and loads unfitted (common/fit.cpp).
 
     Args:
         cfg: Global config (for bin_dir).
         model: Path to the GGUF file.
         prof: Profile to apply.
         port: Resolved listen port.
+        engine: Engine dialect the argv is rendered for.
 
     Returns:
         The argv list.
@@ -105,7 +111,7 @@ def build_command(cfg: Config, model: str, prof: Profile, port: int) -> list[str
     prof = effective_profile(prof)
     argv = [str(Path(cfg.bin_dir) / "llama-server"), "-m", model]
     for s in SETTINGS:
-        if not s.flag:
+        if not s.flag or (s.engines and engine not in s.engines):
             continue
         v = getattr(prof, s.key)
         if v == s.unset:
@@ -119,7 +125,10 @@ def build_command(cfg: Config, model: str, prof: Profile, port: int) -> list[str
             argv += [s.flag, str(v)]
     argv += shlex.split(prof.extra_args)
     if prof.cpu_only:
+        skip = CPU_ONLY_ENGINE_SKIP.get(engine, frozenset())
         for key, value in CPU_ONLY_OPTIONS:
+            if key in skip:
+                continue
             argv += ["--" + key] if value == "true" else ["--" + key, value]
     return argv
 
@@ -201,18 +210,20 @@ def extra_args_items(extra_args: str) -> list[tuple[str, str]]:
     return items
 
 
-def preset_items(prof: Profile) -> list[tuple[str, str]]:
+def preset_items(prof: Profile, engine: str = "llamacpp") -> list[tuple[str, str]]:
     """Render a profile as key/value pairs of a llama-server router preset (INI section).
 
     Uses the same registry as `build_command`: unset values are skipped, as are settings the
-    router owns (host, port, api_key, alias) and settings with no preset key. Booleans are
-    written ``true`` / ``false``: llama.cpp turns ``cont-batching = false`` into
-    ``--no-cont-batching`` itself. extra_args is parsed into further pairs; an option named
-    there replaces the registry's value for the same option. Like `build_command`, a
-    manual tensor placement forces ``fit = off`` (see `effective_profile`).
+    router owns (host, port, api_key, alias), settings with no preset key, and settings
+    scoped to another engine. Booleans are written ``true`` / ``false``: llama.cpp turns
+    ``cont-batching = false`` into ``--no-cont-batching`` itself. extra_args is parsed into
+    further pairs; an option named there replaces the registry's value for the same option.
+    Like `build_command`, a manual tensor placement forces ``fit = off`` (see
+    `effective_profile`).
 
     Args:
         prof: Profile to render.
+        engine: Engine dialect the preset is rendered for.
 
     Returns:
         Key/value pairs in registry order, then those from extra_args.
@@ -224,7 +235,7 @@ def preset_items(prof: Profile) -> list[tuple[str, str]]:
     prof = effective_profile(prof)
     items: list[tuple[str, str]] = []
     for s in SETTINGS:
-        if not s.preset_key or s.router_owned:
+        if not s.preset_key or s.router_owned or (s.engines and engine not in s.engines):
             continue
         v = getattr(prof, s.key)
         if v == s.unset:

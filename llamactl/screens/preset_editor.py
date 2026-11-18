@@ -85,13 +85,15 @@ class PresetEditor(Screen[Profile | None]):
     def __init__(self, cfg: Config, prof: Profile, host: Host,
                  info: ModelInfo | None, title: str, *, intent: Intent | None = None,
                  apply_plan: bool = False, calibration: Calibration | None = None,
-                 goals: TuningGoals | None = None, save_label: str | None = None) -> None:
+                 goals: TuningGoals | None = None, save_label: str | None = None,
+                 engine: str = "llamacpp") -> None:
         super().__init__()
         self.cfg = cfg
         self.host = host
         self.info = info
         self.title_text = title
         self.intent = intent
+        self.engine = engine
         self._apply_plan_on_open = apply_plan
         self.calibration = calibration
         self.goals = goals
@@ -125,7 +127,8 @@ class PresetEditor(Screen[Profile | None]):
                 for group in Group:
                     with Collapsible(title=GROUP_TITLES[group],
                                      collapsed=(group != Group.MEMORY)):
-                        for s in schema.for_group(group):
+                        for s in (s for s in schema.for_group(group)
+                                  if not s.engines or self.engine in s.engines):
                             f = SettingField(s, getattr(self._draft, s.key), self.info,
                                              self.host, self._disabled_reason(s))
                             self.fields[s.key] = f

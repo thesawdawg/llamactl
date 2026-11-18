@@ -67,6 +67,9 @@ class Setting:
         router_owned: True when the router overrides the setting (host, port, api_key, alias),
             so gateway presets omit it.
         negate_flag: Flag emitted when a BOOL whose unset value is True is False ("-nocb").
+        engines: Engine names the flag is emitted for; empty means every llama.cpp-family
+            engine. Settings scoped to one engine are stored in the shared profile but
+            never emitted for engines that do not understand them.
     """
 
     key: str
@@ -87,6 +90,7 @@ class Setting:
     router_owned: bool = False
     negate_flag: str = ""
     details: str = ""
+    engines: frozenset[str] = frozenset()
 
     @property
     def scope(self) -> str:
@@ -305,7 +309,7 @@ SETTINGS: tuple[Setting, ...] = (
               "hand-made tensor split); loading then fails instead of adjusting when memory\n"
               "is short. 'on' is the llama.cpp default and is not emitted.\n\n"
               "Flag: -fit, --fit [on|off]"),
-        default="on", unset="on", choices=FIT_MODES,
+        default="on", unset="on", choices=FIT_MODES, engines=frozenset({"llamacpp"}),
         details=("What this affects: whether the model loads at all when memory is short.\n\n"
                  "on: llama.cpp lowers settings you left unset ('all' layers to fewer, "
                  "context 0 to smaller) until it fits, keeping the fit margin free per "
@@ -322,7 +326,7 @@ SETTINGS: tuple[Setting, ...] = (
               "value applies to every device. 0 leaves the flag out and uses the llama.cpp\n"
               "default of 1024 MiB. Only has an effect while auto-fit is on.\n\n"
               "Flag: -fitt, --fit-target MiB0,MiB1,..."),
-        default=0, unset=0, step=256, minimum=0,
+        default=0, unset=0, step=256, minimum=0, engines=frozenset({"llamacpp"}),
         details=("What this affects: how much headroom auto-fit leaves on each device.\n\n"
                  "Levels: 0 uses the llama.cpp default of 1024 MiB - right for a dedicated "
                  "machine; 2048-4096 keeps a desktop or compositor responsive; lower gives "
@@ -410,7 +414,7 @@ SETTINGS: tuple[Setting, ...] = (
               "mmap memory-maps the file; mlock pins it in RAM so it cannot be swapped;\n"
               "dio uses DirectIO when available. The default is almost always right.\n\n"
               "Flag: --load-mode MODE"),
-        default="auto", unset="auto", choices=LOAD_MODES),
+        default="auto", unset="auto", choices=LOAD_MODES, engines=frozenset({"llamacpp"})),
     Setting(
         key="tensor_split", flag="-ts", preset_key="tensor-split", kind=Kind.STR, label="Tensor split", group=Group.MEMORY,
         hint="Comma-separated VRAM fractions per GPU, e.g. 3,1. Only useful with >1 GPU.",
@@ -470,6 +474,52 @@ SETTINGS: tuple[Setting, ...] = (
                  "so it can use more threads than generation, which is memory-bound - on "
                  "CPU-heavy setups a higher batch thread count than CPU threads is a real "
                  "win.")),
+    Setting(
+        key="run_time_repack", flag="-rtr", preset_key="run-time-repack", kind=Kind.BOOL,
+        label="Run-time repack", group=Group.MEMORY, engines=frozenset({"ik_llamacpp"}),
+        hint="ik_llama.cpp only: repack weights for interleaved layouts at load. Disables mmap.",
+        help=("Repack model tensors for ik_llama.cpp's interleaved layouts on supported\n"
+              "backends. Slower loads but faster inference on some models. Implies\n"
+              "--no-mmap, so weights are loaded through memory instead of mapped.\n\n"
+              "Flag: -rtr, --run-time-repack"),
+        default=False, unset=False),
+    Setting(
+        key="attn_max_batch", flag="-amb", preset_key="attention-max-batch", kind=Kind.INT,
+        label="Attention max batch", group=Group.MEMORY, engines=frozenset({"ik_llamacpp"}),
+        hint="ik_llama.cpp only: max tokens attention computes in one step. 0 = ik default (512).",
+        help=("ik_llama.cpp splits attention into chunks of at most this many tokens,\n"
+              "lowering the compute buffer when memory is tight at the cost of speed.\n"
+              "Values below 128 are clamped to 128. 0 uses the ik default of 512.\n\n"
+              "Flag: -amb, --attention-max-batch N"),
+        default=0, unset=0, step=128, minimum=0),
+    Setting(
+        key="offload_active_experts", flag="-ooae", preset_key="offload-only-active-experts",
+        kind=Kind.BOOL, label="Offload active experts only", group=Group.MEMORY,
+        engines=frozenset({"ik_llamacpp"}),
+        hint="ik_llama.cpp only: with partial CPU MoE, GPU-loads only the experts that fire. On is right.",
+        help=("ik_llama.cpp optimization for partially offloaded MoE models: only the\n"
+              "experts that actually fire are computed on the GPU. Turning it off emits\n"
+              "-no-ooae. On is the ik default and almost always right.\n\n"
+              "Flag: -no-ooae, --no-offload-only-active-experts"),
+        default=True, unset=True, negate_flag="-no-ooae"),
+    Setting(
+        key="fused_moe", flag="-fmoe", preset_key="fused-moe", kind=Kind.BOOL,
+        label="Fused MoE", group=Group.MEMORY, engines=frozenset({"ik_llamacpp"}),
+        hint="ik_llama.cpp only: fused expert kernels for MoE models. On is right.",
+        help=("ik_llama.cpp's fused Mixture-of-Experts kernels, the headline ik feature for\n"
+              "MoE models on limited VRAM. Turning it off emits -no-fmoe. On is the ik\n"
+              "default and almost always right.\n\n"
+              "Flag: -fmoe / -no-fmoe, --fused-moe / --no-fused-moe"),
+        default=True, unset=True, negate_flag="-no-fmoe"),
+    Setting(
+        key="cuda_params", flag="-cuda", preset_key="cuda-params", kind=Kind.STR,
+        label="CUDA params", group=Group.MEMORY, engines=frozenset({"ik_llamacpp"}),
+        hint="ik_llama.cpp only: CUDA driver params, e.g. offload-batch-size=512. Empty = default.",
+        help=("ik_llama.cpp CUDA tuning parameters as a comma/space separated string passed\n"
+              "to -cuda / --cuda-params, e.g. 'offload-batch-size=512' raises the batch of\n"
+              "tensors moved to the GPU per step. Empty uses the ik defaults.\n\n"
+              "Flag: -cuda, --cuda-params PARAMS"),
+        default="", unset=""),
     Setting(
         key="temp", flag="--temp", preset_key="temp", kind=Kind.FLOAT, label="Temperature", group=Group.SAMPLING,
         hint="Randomness of the output. -1 = llama.cpp default (0.8). Range 0-2.",
@@ -563,7 +613,7 @@ SETTINGS: tuple[Setting, ...] = (
               "and tools that resend a long, slightly edited prompt benefit most; 256 is a\n"
               "good start. Needs prompt caching (on by default). 0 disables.\n\n"
               "Flag: --cache-reuse N"),
-        default=0, unset=0, step=64, minimum=0,
+        default=0, unset=0, step=64, minimum=0, engines=frozenset({"llamacpp"}),
         details=("What this affects: how much of a re-sent prompt is recomputed.\n\n"
                  "Levels: 0 disables; 256 is a good start - when the new prompt shares "
                  "chunks of at least this size with the cached one, the KV is shifted "
@@ -617,7 +667,7 @@ SETTINGS: tuple[Setting, ...] = (
               "to minutes depending on the model. 0 leaves the flag out (llama.cpp default:\n"
               "never sleep).\n\n"
               "Flag: --sleep-idle-seconds SECONDS"),
-        default=0, unset=0, step=60, minimum=0),
+        default=0, unset=0, step=60, minimum=0, engines=frozenset({"llamacpp"})),
     Setting(
         key="alias", flag="--alias", preset_key="alias", router_owned=True, kind=Kind.STR, label="Alias", group=Group.SERVER,
         hint="Model name reported by the API instead of the file name.",
@@ -696,3 +746,15 @@ def for_group(group: Group) -> list[Setting]:
         Settings belonging to `group`.
     """
     return [s for s in SETTINGS if s.group == group]
+
+
+def for_engine(engine: str) -> list[Setting]:
+    """Settings whose flags an engine understands, registry order.
+
+    Args:
+        engine: Engine name ("llamacpp", "ik_llamacpp", ...).
+
+    Returns:
+        Settings with an empty engines scope or one containing `engine`.
+    """
+    return [s for s in SETTINGS if not s.engines or engine in s.engines]

@@ -211,9 +211,10 @@ class TuneScreen(ModalScreen[str | None]):
 
     def __init__(self, model: str, info: ModelInfo, intent: Intent,
                  trials: int = DEFAULT_TRIALS, *, goals: TuningGoals | None = None,
-                 partner: Plan | None = None) -> None:
+                 partner: Plan | None = None, engine: str = "llamacpp") -> None:
         super().__init__()
         self.model, self.info, self.intent, self.trials = model, info, intent, trials
+        self.engine = engine
         self.goals = goals
         self.partner = partner          # a co-resident model's plan; its memory is reserved
         self._saved: Preset | None = None
@@ -839,8 +840,10 @@ class TuneScreen(ModalScreen[str | None]):
 
         def work() -> tuple[TuneOutcome | None, str]:
             try:
+                runner = (a.runner_factory() if self.engine == "llamacpp"
+                          else a.engine_runner(self.engine))
                 outcome = actions.run_tune(
-                    a.cfg, self.info, host, self.intent, a.runner_factory(), a.calibration,
+                    a.cfg, self.info, host, self.intent, runner, a.calibration,
                     a.gateway, trials=self.trials, force=force,
                     progress=lambda e: a.ui(self._event, e), cancel=cancel.is_set, save=False, goals=self.goals,
                     base=self.base, policy=self.policy)

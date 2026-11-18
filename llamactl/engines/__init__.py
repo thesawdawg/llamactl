@@ -12,7 +12,7 @@ from typing import Callable, Mapping
 from .. import onboarding
 from ..config import Config
 from ..credentials import get_key as _get_key
-from . import llamacpp, ollama
+from . import ik_llamacpp, llamacpp, ollama
 from .base import (CAPS, TIERS, Engine, EngineInfo, EngineModel, Residency, Upstream,
                    validate_settings)
 
@@ -37,6 +37,7 @@ KNOWN: dict[str, str] = {
 
 IMPLEMENTED: dict[str, Callable[[], Engine]] = {
     "llamacpp": llamacpp.LlamaCpp,
+    "ik_llamacpp": ik_llamacpp.IkLlamaCpp,
     "ollama": ollama.Ollama,
 }
 """Engines with a real adapter so far (phases 36-44 add the rest)."""
@@ -79,6 +80,9 @@ def _missing_problems(name: str, cfg: Config) -> tuple[str, ...]:
         return (f"Ollama is not answering at "
                 f"{url.url if url is not None and url.url else ollama.DEFAULT_URL}; "
                 "start it with `ollama serve`",)
+    if name == ik_llamacpp.NAME:
+        return ("ik_llama.cpp is not installed; install it with "
+                "`llamactl engines install ik_llamacpp --from-source`",)
     return (f"{KNOWN[name]} was not found",)
 
 

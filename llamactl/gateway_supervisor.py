@@ -26,6 +26,7 @@ import httpx
 from . import budget as budget_mod, config, gateway, hardware, hub as hub_mod, routing
 from .calibration import Calibration
 from .config import PRESET_SEP, Config
+from .engines import llamacpp as llamacpp_engine
 from .engines.base import Residency
 from .gateway import FAILED, LOADED, LOADING, SLEEPING, UNLOADED, Gateway, GatewayError
 from .gguf import ModelInfoCache, read_model_info
@@ -176,6 +177,8 @@ class AdmissionController:
             report = self.residency() if self.residency is not None else []
             return {"residents": [asdict(r) for r in report]}
         if action == "load" and model:
+            if "/" in model:
+                return self._engine_control(action, model)
             # `_prepare` synchronizes itself; keeping it outside the lock lets budget
             # admission (which can wait for driver settle) run without holding it.
             self._prepare(model)
@@ -188,10 +191,57 @@ class AdmissionController:
             elif action == "sync":
                 self.backend.synchronize()
             elif action == "unload" and model:
+                if "/" in model:
+                    return self._engine_control(action, model)
                 self.backend.unload(model)
             else:
                 raise GatewayError("invalid gateway control action")
             return self.backend._call("GET", "/models")
+
+    def _engine_control(self, action: str, model: str) -> dict[str, Any]:
+        """Load or unload a non-router model through the route table's upstreams.
+
+        A load takes and releases a lease: the managed upstream starts (blocking
+        until it answers) and stays open for future requests. An unload drops its
+        slot and, for a resident with no slot (a stray after a restart), asks the
+        engine to stop it.
+
+        Args:
+            action: "load" or "unload".
+            model: ``<engine>/<alias>`` served name.
+
+        Returns:
+            ``{"model", "engine", "loaded"}``.
+
+        Raises:
+            GatewayError: No route serves the name, routing is unavailable, or the
+                upstream refuses to start/stop.
+        """
+        routes = getattr(self, "routes", None)
+        if routes is None:
+            raise GatewayError(f"'{model}' needs the supervisor's engine routing")
+        cfg_now = self.backend.cfg
+        table = routes.current(cfg_now)
+        try:
+            route = table.resolve(model)
+        except routing.RouteNotFound as e:
+            raise GatewayError(f"unknown model '{model}'") from e
+        except routing.RouteForbidden as e:
+            raise GatewayError(str(e)) from e
+        if route is None:
+            raise GatewayError(f"'{model}' is not an engine model")
+        if action == "load":
+            upstream = routes.upstreams.acquire(route)
+            routes.upstreams.release(route)
+            return {"model": route.served, "engine": route.engine, "loaded": True}
+        outcome = routes.upstreams.stop(route.served)
+        if outcome == "busy":
+            raise GatewayError(f"'{model}' has a request in flight; try again")
+        if outcome != "stopped":
+            engine = table.engines.get(route.engine)
+            if engine is not None:
+                engine.unload(cfg_now, route.served)
+        return {"model": route.served, "engine": route.engine, "loaded": False}
 
     def _ready(self, model: str, reserve: bool) -> str:
         """Lease bookkeeping for a ready model (called under the condition lock)."""
@@ -327,6 +377,7 @@ class SupervisorServer(ThreadingHTTPServer):
         self.metrics = metrics if metrics is not None else MetricsLog()
         self.routes = routes if routes is not None else \
             routing.RouteCache(config.CONFIG_FILE, controller.backend.cfg)
+        controller.routes = self.routes         # engine load/unload control actions
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, SupervisorHandler)
@@ -746,8 +797,8 @@ def _residents(server: "SupervisorServer", store: budget_mod.ResidencyStore,
         idle = 0.0 if busy else now - controller.last_used.get(m.name, 0.0)
         out.append(Residency("llamacpp", m.name, fp.vram, fp.ram, fp.source, idle, True))
     for name, eng in ups.engines.items():
-        if name in hub_mod._PATH_KEYED:
-            continue
+        if name == llamacpp_engine.NAME:
+            continue                    # router residents come from the router's own list
         try:
             theirs = eng.resident(cfg_now)
         except Exception:
@@ -774,7 +825,7 @@ def _unload(server: "SupervisorServer", resident: Residency) -> bool:
         True when the resident was actually dropped, False when it went busy.
     """
     controller = server.controller
-    if resident.engine in hub_mod._PATH_KEYED:
+    if resident.engine == llamacpp_engine.NAME:
         with controller.condition:
             if controller.active.get(resident.served, 0):
                 return False            # a lease started while candidates were picked

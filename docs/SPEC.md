@@ -1489,11 +1489,18 @@ Each engine lists its control surface, what llamactl does with it, and what must
 
 - **llama.cpp** (managed, router). Wrapped as an `Engine` with no behaviour change; all of
   sections 4-21 continue to apply.
-- **ik_llama.cpp** (managed). Own `bin_dir`. Detected by `llama-server --version` output
-  **(verify the identifying string)**. Shares GGUF planning; a dialect overlay in `schema.py`
-  adds its flags (`-rtr`, `-amb`, `-ooae`, `-cuda offload-batch-size`) with `engines={"ik"}`
-  so llama.cpp presets never emit them. Router mode support **(verify)**: if absent, each ik
-  model runs as its own managed upstream behind the supervisor.
+- **ik_llama.cpp** (managed). Own `bin_dir` (a `engines.ik_llamacpp` block or llamactl's
+  own install) — its `--version` is format-identical to mainline's, so location is the
+  only reliable detector; a running server reports `Server: ik_llama.cpp`. Shares GGUF
+  planning and path-keyed presets; a dialect overlay in `schema.py` (`Setting.engines`)
+  adds its flags (`-rtr`, `-amb`, `-no-ooae`, `-no-fmoe`, `-cuda`) and drops the ones it
+  lacks (`-fit`, `--load-mode`, `--cache-reuse`, `--sleep-idle-seconds`,
+  `--no-op-offload`), so neither side emits a flag the other rejects. ik has **no router
+  mode** (verified against its server source): each ik model runs as its own managed
+  single-model upstream behind the supervisor, served as `ik_llamacpp/<alias>` on a
+  loopback port with a per-launch API key, adopted after a supervisor restart and
+  stopped on unload or idle reaping. Source builds are throttled by free RAM
+  (`installer._build_jobs`, ~4 GiB per compiler job) because an unbounded `-j` OOMs.
 - **Ollama** (attached, `:11434`; verified on 0.40.15). Models from `/api/tags` (each
   entry already carries `capabilities`; `/api/show` confirms them and is cached per
   name+digest); load and unload through `POST /api/embed` with an empty input — the

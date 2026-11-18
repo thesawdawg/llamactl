@@ -264,7 +264,9 @@ def _hub_model(cfg: Config, host: Host | None, g: list[_Contribution], taken: se
         alias = derive_alias(chosen_c.model.ref, taken)
         taken.add(alias)
     kind, size = chosen_c.model.kind, max((c.model.size for c in g), default=0)
-    served = alias if chosen in _PATH_KEYED else f"{chosen}/{alias}"
+    # Only the private router serves bare aliases; ik is llama.cpp-family for keys
+    # and fit but has no router mode, so it routes like every other engine.
+    served = alias if chosen == "llamacpp" else f"{chosen}/{alias}"
     if assess_fit:
         fit, source, reason = _fit(cfg, host, paths, names, chosen_c, kind, size, fit_gguf)
     else:
