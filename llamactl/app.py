@@ -154,10 +154,12 @@ class LlamaCtl(App):
     Footer FooterKey { background: $boost; color: $muted; }
     Footer FooterLabel { background: $boost; color: $muted; }
 
-    /* selection stays a quiet raised row; green is reserved for live state */
-    OptionList .option-list--option-highlighted { background: $boost;
+    /* selection is a clear violet row; green stays reserved for live state */
+    OptionList .option-list--option-highlighted { background: $sel;
         color: $text; }
-    DataTable > .datatable--cursor { background: $boost; color: $text; }
+    DataTable > .datatable--cursor { background: $sel; color: $text;
+        text-style: bold; }
+    DataTable > .datatable--hover { background: $boost; }
 
     /* flat chip buttons everywhere; -primary stays the filled accent chip */
     Button { border: none; height: 1; min-width: 0; padding: 0 1;

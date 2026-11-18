@@ -17,6 +17,7 @@ LIVE_BG = "#0b3d2a"    # filled "live" pill
 LIVE_FG = "#c9ffe6"
 ON_LIVE = "#002716"    # text on a solid LIVE chip
 DATA = "#a79bff"       # numbers, URLs, code
+SEL = "#322e52"        # focused/selected row: dark tint of DATA, never "live"
 WARN = "#ffc857"
 ERROR = "#ff6b6b"
 
@@ -38,6 +39,7 @@ SIGNAL = Theme(
         "line": LINE,
         "muted": MUTED,
         "faint": FAINT,
+        "sel": SEL,
         "live-bg": LIVE_BG,
         "live-fg": LIVE_FG,
         "on-live": ON_LIVE,
