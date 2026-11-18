@@ -582,3 +582,12 @@ def test_slow_prompt_note_fires_only_for_ram_moe_work(dense8b: ModelInfo) -> Non
     assert not slow_prompt_note(moe, Profile(n_cpu_moe=4), "quick")
     assert not slow_prompt_note(moe, Profile(gpu_layers="all"), "normal")
     assert not slow_prompt_note(dense8b, Profile(n_cpu_moe=4), "normal")
+
+
+def test_spill_check_ignores_faster_trials_at_a_smaller_context(dense8b: ModelInfo) -> None:
+    """A smaller context is expected to be faster; only a larger one is evidence of a spill."""
+    space = SearchSpace(intents.by_key["agent"], dense8b, _host(24))
+    small, large = _cand(space, 8192), _cand(space, 65536)
+    history = [(small, ok(10, gen=90.0)), (large, ok(12, gen=20.0))]
+    assert space.reject_reason(large, history[1][1], history) == ""
+    assert space.reject_reason(small, ok(10, gen=20.0), [(large, ok(12, gen=90.0))]).startswith("spilled")

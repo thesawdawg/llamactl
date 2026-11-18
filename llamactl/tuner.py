@@ -397,8 +397,9 @@ class SearchSpace:
         allocation with system memory instead of failing, so a load that ate into the
         headroom does not prove the model really is on the GPU — or when it generated far
         slower than the best loaded trial of the same profile family (context aside) that
-        kept at least as many expert layers in RAM, which suggests the same silent spill
-        (more experts on the GPU should never be that much slower).
+        kept at least as many expert layers in RAM and at least as much context, which
+        suggests the same silent spill (more experts on the GPU should never be that much
+        slower; a smaller context is expected to be faster, so it is no evidence).
 
         Args:
             c: The tried candidate.
@@ -422,6 +423,7 @@ class SearchSpace:
             key = profile_key(c.profile.merged(ctx_size=0, n_cpu_moe=0))
             family = [mm for cc, mm in history if mm.ok
                       and cc.profile.n_cpu_moe >= c.profile.n_cpu_moe
+                      and cc.ctx_per_slot >= c.ctx_per_slot
                       and profile_key(cc.profile.merged(ctx_size=0, n_cpu_moe=0)) == key]
             best = max((mm.gen_tps for mm in family), default=0.0)
             if best > 0 and m.gen_tps < SPILL_RATIO * best:

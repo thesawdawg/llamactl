@@ -533,7 +533,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 
 ## Phase 50 - Tuning search review (SPEC 23)
 
-- [ ] Spill check compares only against trials with at least as much context
+- [x] Spill check compares only against trials with at least as much context
 - [ ] Winners never fall below the intent's minimum context; bisection stops there and reports unmet goals
 - [ ] A speed-floor failure skips lower probes that would repeat the same placement and workload
 - [ ] Winner follows the intent: `speed` takes the fastest at the target; others take extra context only within ~5% speed
