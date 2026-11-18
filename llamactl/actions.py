@@ -849,7 +849,7 @@ def tune_refusal(cfg: Config, model: str, intent_key: str, *, base: Profile | No
 
 
 def search_tune(cfg: Config, info: ModelInfo, host: Host, intent: Intent, runner: tuner.Runner,
-                calibration: Calibration, *, trials: int = 6, force: bool = False,
+                calibration: Calibration, *, trials: int = tuner.DEFAULT_TRIALS, force: bool = False,
                 progress: Callable[[tuner.TrialEvent], None] | None = None,
                 cancel: Callable[[], bool] | None = None,
                 goals: TuningGoals | None = None, base: Profile | None = None,
@@ -959,7 +959,7 @@ def reload_after_tune(gw: Gateway, result: tuner.TuneResult) -> TuneOutcome:
 
 
 def run_tune(cfg: Config, info: ModelInfo, host: Host, intent: Intent, runner: tuner.Runner,
-             calibration: Calibration, gw: Gateway, *, trials: int = 6, force: bool = False,
+             calibration: Calibration, gw: Gateway, *, trials: int = tuner.DEFAULT_TRIALS, force: bool = False,
              progress: Callable[[tuner.TrialEvent], None] | None = None,
              cancel: Callable[[], bool] | None = None, save: bool = True,
              goals: TuningGoals | None = None, base: Profile | None = None,

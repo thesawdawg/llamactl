@@ -24,6 +24,7 @@ from ..gguf import ModelInfo
 from ..goals import TuningGoals, TuningPolicy
 from ..guidance import BENCHMARK_HELP, SPEED_HELP, context_guidance, launch_guidance, measurement_guidance
 from ..command import effective_profile
+from ..fmt import duration_str
 from ..config import Preset, Profile
 from .model_workspace import goal_changes, profile_changes
 from .preset_editor import PresetEditor
@@ -41,7 +42,7 @@ COLUMNS = (("#", "n"), ("change", "how"), ("ctx", "ctx"), ("CPU MoE", "moe"),
            ("effective TPS", "effective"), ("outcome", "out"))
 SUMMARY_RE = re.compile(r"^(?P<how>[^:]+): (?P<ctx>\d+) ctx, (?P<kv>\S+) KV, (?P<verdict>[^,]+)"
                         r"(?:, (?P<threads>\d+) threads)?$")
-DEFAULT_TRIALS = 32
+DEFAULT_TRIALS = tuner.DEFAULT_TRIALS
 ERRORS = (GatewayError, ActionError, LookupError, ValueError, OSError)
 ELAPSED_EVERY = 1.0          # seconds between progress line refreshes while running
 OUTCOME_WIDTH = 60           # characters of an error shown in the outcome column
@@ -941,7 +942,8 @@ class TuneScreen(ModalScreen[str | None]):
             t.add_row(*cells, key=key)
             t.move_cursor(row=t.row_count - 1)
         self._trials[e.index] = (e.summary, e.measurement, e.n_cpu_moe)
-        self._last = f"trial {e.index} of up to {e.total}: {e.summary}"
+        eta = f"; at most ~{duration_str(e.eta_s)} left" if e.phase == "start" and e.eta_s else ""
+        self._last = f"trial {e.index} of up to {e.total}: {e.summary}{eta}"
         self._tick()
 
     def _tick(self) -> None:

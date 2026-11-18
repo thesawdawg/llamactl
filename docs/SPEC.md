@@ -825,7 +825,7 @@ llamactl chose is shown with why, in the place the user looks at it:
   `SPEED_TOLERANCE`, then higher speed.
 - The GPU+CPU threads trial also sets `threads_batch` to all logical cores (prompt speed with
   experts on the CPU depends on it).
-- Trial budget: `--trials` default stays 6; MoE models get 3 more.
+- Trial budget: `--trials` default 10 (section 23); MoE models get 3 more.
 - UI:
   - TuneScreen gains a `CPU MoE` column; change labels read "more experts to RAM" and "experts
     back to GPU"; the summary names the winner and the reason ("n_cpu_moe 12: fastest that kept

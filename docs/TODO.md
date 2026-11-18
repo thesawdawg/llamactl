@@ -541,7 +541,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Nothing passes: report the closest trial and the relaxed goals it meets; CLI and TUI offer to save both
 - [x] Default goals follow the planned placement (20 effective TPS on GPU; 10 TPS generation floor when offloaded or CPU-only)
 - [x] Pre-flight refuses only for memory held by others; an oversized baseline is a note
-- [ ] Default budget 10 (MoE +3), remaining-time estimate in progress, no extra launch when the baseline reaches the ceiling
+- [x] Default budget 10 (MoE +3), remaining-time estimate in progress, no extra launch when the baseline reaches the ceiling
 - [ ] Result names the occupancy speed was verified at when the winning context is larger
 - [ ] Later: per-device multi-GPU headroom (needs per-device measured VRAM)
 - [ ] Owner: tune a MoE model for agent (CPU MoE drops, default goals pass), an 8B for speed

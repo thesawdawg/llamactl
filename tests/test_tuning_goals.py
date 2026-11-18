@@ -243,3 +243,22 @@ def test_default_goals_follow_the_planned_placement() -> None:
     for placement in ("GPU+CPU", "CPU"):
         goals = TuningGoals.for_intent("agent", placement)
         assert goals.min_effective_tps == 0 and goals.min_gen_tps == 10
+
+
+def test_start_events_estimate_the_remaining_time() -> None:
+    """After one trial the estimate is the mean trial time times the launches left."""
+    clock = iter(range(0, 1000, 30))                  # every clock read advances 30 s
+    events: list[tuner.TrialEvent] = []
+    tune(by_key["chat"], _info(1e9, 4, 1, 131072), _host(), Profile(),
+         Scripted(lambda p: ok(vram=2, effective_tps=25)), goals=TuningGoals(benchmark="quick"),
+         max_trials=4, progress=events.append, clock=lambda: float(next(clock)))
+    assert [e.eta_s for e in events if e.phase == "start"] == [0.0, 30.0 * 3]
+
+
+def test_a_baseline_at_the_ceiling_is_not_replanned() -> None:
+    """Nothing larger to search: no replanned duplicate of a passing ceiling baseline."""
+    runner = Scripted(lambda p: ok(vram=2, effective_tps=25))
+    result = tune(by_key["chat"], _info(1e9, 4, 1, 131072), _host(),
+                  Profile(ctx_size=32768, parallel=1, gpu_layers="all"), runner,
+                  goals=TuningGoals(benchmark="quick"), baseline=True)
+    assert len(runner.profiles) == 1 and result.ok

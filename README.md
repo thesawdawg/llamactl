@@ -274,7 +274,7 @@ llamactl down
 `hw`, `ls`, `plan` (without `--save`), `ps`, `logs` and `config` without arguments never write
 state. `ps` samples CPU over half a second and shows each server's RAM and VRAM; a `~` marks
 memory the GPU driver does not report per process (a tuned measurement or an estimate instead).
-`tune` runs up to 32 trials by default, prints one line per trial to stderr, and compares the
+`tune` runs up to 10 trials by default (MoE models 13), prints one line per trial to stderr, and compares the
 candidate with a fresh measurement of the reviewed starting profile. The first launch counts
 as a baseline within the trial budget; identical profiles are not launched twice. Interactive
 runs print all starting settings and ask for launch confirmation. Headless/JSON runs require

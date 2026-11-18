@@ -22,3 +22,18 @@ def tokens_str(n: int) -> str:
 FITS_STYLE = {"GPU": "green", "GPU+CPU": "yellow", "GPU+experts": "cyan", "CPU": "yellow",
               "NO": "red", "update llama.cpp": "red", "unsupported": "red",
               "not a text model": "red"}
+
+
+def duration_str(seconds: float) -> str:
+    """A rough duration for progress lines, e.g. ``40 s``, ``12 min`` or ``1 h 05 min``.
+
+    Args:
+        seconds: Duration in seconds.
+
+    Returns:
+        The text; seconds under a minute, whole minutes under an hour, else hours and minutes.
+    """
+    if seconds < 60:
+        return f"{seconds:.0f} s"
+    minutes = round(seconds / 60)
+    return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60:02d} min"

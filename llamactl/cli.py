@@ -2188,7 +2188,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --save: replace a tuned or edited preset")
     sp = add("tune", cmd_tune, "measure and compare a candidate; save after acceptance",
              json_out=True, model=True, intent=True)
-    sp.add_argument("--trials", type=_positive, default=32, metavar="N", help="most launches (default 32)")
+    sp.add_argument("--trials", type=_positive, default=tuner.DEFAULT_TRIALS, metavar="N",
+                    help=f"most launches (default {tuner.DEFAULT_TRIALS}; MoE models get {tuner.MOE_EXTRA_TRIALS} more)")
     sp.add_argument("--cpu-only", action="store_true", help="tune using CPU/RAM only, even on a GPU host")
     sp.add_argument("--run", action="store_true", help="confirm benchmark launch without accepting a candidate")
     sp.add_argument("--set", dest="settings", action="append", default=[], metavar="KEY=VALUE",
@@ -2271,8 +2272,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--decision-intent", choices=stack.DECISION_INTENTS, default=None,
                     metavar="INTENT", help="force the System One intent "
                     "(default: recommended from the hardware)")
-    sp.add_argument("--trials", type=_positive, default=32, metavar="N",
-                    help="most launches per member (default 32)")
+    sp.add_argument("--trials", type=_positive, default=tuner.DEFAULT_TRIALS, metavar="N",
+                    help=f"most launches per member (default {tuner.DEFAULT_TRIALS})")
     sp.add_argument("--benchmark", choices=("quick", "normal", "full"),
                     help="benchmark workload level")
     sp.add_argument("--max-latency-ms", type=float, metavar="MS",

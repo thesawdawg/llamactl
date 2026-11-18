@@ -14,7 +14,7 @@ from . import actions, hardware, hf, metrics, network, planner, stack
 from .calibration import Calibration
 from .command import build_command, command_string
 from .config import PRESET_SEP, Config, ModelEntry
-from .fmt import params_str
+from .fmt import duration_str, params_str
 from .gateway import GatewayModel, GatewayStatus
 from .gguf import ModelInfo
 from .guidance import context_guidance, measurement_guidance
@@ -317,7 +317,8 @@ def event_line(e: TrialEvent) -> str:
     """
     head = f"[{e.index}/{e.total}]"
     if e.phase == "start" or e.measurement is None:
-        return f"{head} trying  {e.summary}"
+        eta = f"  (at most ~{duration_str(e.eta_s)} left)" if e.eta_s else ""
+        return f"{head} trying  {e.summary}{eta}"
     m = e.measurement
     if not m.ok:
         return f"{head} failed  {e.summary}: {m.error}"

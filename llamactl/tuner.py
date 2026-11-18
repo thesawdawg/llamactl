@@ -57,6 +57,7 @@ CTX_STEP = 4096             # context probes are multiples of this
 SPEED_TOLERANCE = 0.05      # extra context beyond the target may cost at most ~5% speed
 SPILL_RATIO = 1 / 3         # below this share of the family best a trial probably spilled
 MOE_EXTRA_TRIALS = 3        # MoE models get this many launches beyond --trials for the split
+DEFAULT_TRIALS = 10         # launches per tune: baseline, context search and speed variants
 
 # ServerRunner timing (seconds).
 HEALTH_BASE = 60.0        # health timeout = HEALTH_BASE + HEALTH_PER_GB per GB of model file,
@@ -160,6 +161,9 @@ class TrialEvent:
         note: On "done", why the trial did not count as fitting (`SearchSpace.reject_reason`);
             "" when it did, and always "" for a trial that did not load.
         n_cpu_moe: The candidate's ``--n-cpu-moe`` (0 when not a MoE split).
+        eta_s: On "start", the most time the tune can still take in seconds: the mean
+            duration of the trials so far times the launches left, this one included;
+            0.0 before the first trial finished.
     """
 
     index: int
@@ -169,6 +173,7 @@ class TrialEvent:
     measurement: Measurement | None = None
     note: str = ""
     n_cpu_moe: int = 0
+    eta_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -627,11 +632,12 @@ def measured_trial(intent: str, info: ModelInfo, host: Host, candidate: Candidat
 
 
 def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Runner, *,
-         headroom_pct: float = 10, calibration: Calibration | None = None, max_trials: int = 6,
+         headroom_pct: float = 10, calibration: Calibration | None = None, max_trials: int = DEFAULT_TRIALS,
          progress: Callable[[TrialEvent], None] | None = None,
          cancel: Callable[[], bool] | None = None,
          goals: TuningGoals | None = None,
-         baseline: bool = False, policy: TuningPolicy | None = None) -> TuneResult:
+         baseline: bool = False, policy: TuningPolicy | None = None,
+         clock: Callable[[], float] = time.monotonic) -> TuneResult:
     """Find the best measured profile for an intent by launching real candidates.
 
     The search is `tune_goals`; without goals it uses the intent's default goals.
@@ -650,6 +656,7 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
         goals: Speed floors and context ceiling; None uses `TuningGoals.for_intent`.
         baseline: Measure the reviewed base first and keep it as a possible winner.
         policy: Groups the search may recalculate; other parameters stay fixed.
+        clock: Monotonic clock for the remaining-time estimate.
 
     Returns:
         The result; ``trials`` holds every launch, ``best`` the winner (None if none).
@@ -657,7 +664,7 @@ def tune(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Run
     return tune_goals(intent, info, host, base, runner,
                       goals or TuningGoals.for_intent(intent.key), headroom_pct=headroom_pct,
                       calibration=calibration, max_trials=max_trials, progress=progress,
-                      cancel=cancel, baseline=baseline, policy=policy)
+                      cancel=cancel, baseline=baseline, policy=policy, clock=clock)
 
 
 def goal_failure(goals: TuningGoals, measurement: Measurement) -> str:
@@ -855,10 +862,11 @@ def profile_plan(intent: Intent, info: ModelInfo, host: Host, profile: Profile,
 
 def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runner: Runner,
                goals: TuningGoals, *, headroom_pct: float = 10,
-               calibration: Calibration | None = None, max_trials: int = 6,
+               calibration: Calibration | None = None, max_trials: int = DEFAULT_TRIALS,
                progress: Callable[[TrialEvent], None] | None = None,
                cancel: Callable[[], bool] | None = None,
-               baseline: bool = False, policy: TuningPolicy | None = None) -> TuneResult:
+               baseline: bool = False, policy: TuningPolicy | None = None,
+               clock: Callable[[], float] = time.monotonic) -> TuneResult:
     """Search for the largest tested context whose measured turns satisfy every floor.
 
     Candidates grow toward the ceiling while they pass. A failure bounds the search:
@@ -885,6 +893,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         cancel: Optional cancellation predicate.
         baseline: Measure the reviewed base first and keep it as a possible winner.
         policy: Groups the search may recalculate; other parameters stay fixed.
+        clock: Monotonic clock for the remaining-time estimate in start events.
 
     Returns:
         Best passing candidate, or an unmet-goal outcome; no configuration is saved.
@@ -1120,6 +1129,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     candidate = (space.candidate(base, "baseline") if baseline
                  else at_context(initial_context, HOW_PLAN))
     baseline_measurement: Measurement | None = None
+    durations: list[float] = []     # seconds per finished launch, for the time estimate
 
     def run(cand: Candidate) -> tuple[Measurement, str, str] | None:
         """Launch one trial, record it and report progress.
@@ -1135,13 +1145,16 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         if cancel and cancel():
             return None
         index = len(trials) + 1
+        eta = sum(durations) / len(durations) * (budget - len(trials)) if durations else 0.0
         if progress:
             progress(TrialEvent(index, budget, "start", cand.summary,
-                                n_cpu_moe=cand.profile.n_cpu_moe))
+                                n_cpu_moe=cand.profile.n_cpu_moe, eta_s=eta))
+        started = clock()
         try:
             m = runner.measure(info.path, cand.profile, cancel)
         except KeyboardInterrupt:
             return None
+        durations.append(clock() - started)
         if m.cancelled:
             if progress:
                 progress(TrialEvent(index, budget, "done", cand.summary, m,
@@ -1170,6 +1183,9 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
             if not failure and candidate.ctx_per_slot <= ceiling:
                 passing.append((candidate, measurement))
                 lo = candidate.ctx_per_slot
+                if lo >= ceiling:      # nothing larger to search: straight to the variants
+                    complete = True
+                    break
             proposed = at_context(max(initial_context, min(lo, ceiling)), HOW_PLAN)
             if profile_key(proposed.profile) not in seen:
                 candidate = proposed

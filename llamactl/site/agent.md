@@ -139,7 +139,7 @@ profile, and saves only on acceptance. Requires the model's engine to be `llamac
 
 | Flag | Effect |
 |------|--------|
-| `--trials N` | most launches (default 32; the first launch benchmarks the reviewed profile inside that budget) |
+| `--trials N` | most launches (default 10, MoE models +3; the first launch benchmarks the reviewed profile inside that budget) |
 | `--run` | confirm benchmark launch without accepting a candidate |
 | `-y`, `--yes` | confirm launch and accept a successful candidate (applies on next load) |
 | `--cpu-only` | tune using CPU/RAM only, even on a GPU host |

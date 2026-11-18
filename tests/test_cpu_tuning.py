@@ -58,7 +58,7 @@ def test_cpu_search_on_gpu_host_uses_ram_and_never_returns_to_gpu() -> None:
                and p.fit == "off" and p.n_cpu_moe == 0 for p in runner.profiles)
     assert host.gpus and host.vram_free == 0  # detected host was not mutated
     assert result.best.profile.cpu_only
-    tiny = replace(host, ram_total=int(.1e9), ram_free=int(.1e9))
+    tiny = replace(host, ram_free=int(.1e9))          # other processes hold the RAM
     with pytest.raises(actions.ActionError, match="free RAM"):
         actions.search_tune(Config(), info, tiny, by_key["chat"], runner, Calibration(), base=base)
 
