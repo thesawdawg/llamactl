@@ -235,3 +235,11 @@ def test_unmet_goals_offer_the_closest_trial_with_goals_it_meets() -> None:
     assert result.relaxed.min_effective_tps == 14.2 and "20 → 14.2" in result.message
     assert goal_failure(result.relaxed, result.closest_measurement) == ""
     assert result.accept_closest().ok
+
+
+def test_default_goals_follow_the_planned_placement() -> None:
+    """Offloaded and CPU-only presets start with a generation floor, not 20 effective TPS."""
+    assert TuningGoals.for_intent("agent", "GPU") == TuningGoals()
+    for placement in ("GPU+CPU", "CPU"):
+        goals = TuningGoals.for_intent("agent", placement)
+        assert goals.min_effective_tps == 0 and goals.min_gen_tps == 10

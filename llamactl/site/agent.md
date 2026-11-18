@@ -147,7 +147,7 @@ profile, and saves only on acceptance. Requires the model's engine to be `llamac
 | `--keep-cache` / `--keep-placement` / `--keep-threads` / `--keep-batches` | keep the reviewed cache types & flash attention / GPU & expert placement / generation threads / decision batch & microbatch sizes (each removes that group from what the search may change) |
 | `--force` | skip the free-memory preflight check |
 | `--guide` / `--no-guide` | require / skip the tuning guide (`guide.model`) |
-| `--min-effective-tps T` | effective output tok/s floor (default 20) |
+| `--min-effective-tps T` | effective output tok/s floor (default 20 on GPU; 0 with a 10 tok/s generation floor when offloaded) |
 | `--min-prompt-tps T` | optional input-processing floor (0 = off) |
 | `--min-gen-tps T` | optional output-generation floor (0 = off) |
 | `--max-context TOKENS` | context ceiling per request (0 = intent ceiling) |
@@ -355,7 +355,7 @@ Verdicts: `GPU` (fits in VRAM), `GPU+CPU` (weights spill to RAM; shown as
 The tuner searches for the **largest context that meets the enabled goals**: it raises
 context; a failing trial first retries more modest memory layouts at the same context,
 then bisects toward the largest proven pass (~5% gap). Per-preset `TuningGoals`:
-`min_effective_tps` (default 20; output tokens ÷ whole-turn time incl. new-input
+`min_effective_tps` (default 20 on GPU, 0 when offloaded or CPU-only, which use `min_gen_tps` 10; output tokens ÷ whole-turn time incl. new-input
 processing), `min_prompt_tps`, `min_gen_tps`, `max_context` (0 = intent ceiling),
 `max_latency_ms` (decision models; 0 disables), `benchmark` (`quick` ≈ 2k cold turn,
 `normal` adds a ~25k-occupancy turn, `full` checks 5/25/50/75/95% occupancy — default

@@ -286,7 +286,8 @@ class ModelWorkspace(Screen[None]):
             None.
         """
         preset = self.app.cfg.preset(self.model, self.key)
-        goals = actions.tuning_goals(self.app.cfg, self.model, self.key)
+        goals = actions.default_goals(self.app.cfg, self.info, self.app.host, self.key,
+                                      calibration=self.app.calibration)
         if load_goals:
             for name, value in (("context", goals.max_context), ("effective", goals.min_effective_tps),
                                 ("prompt", goals.min_prompt_tps), ("generation", goals.min_gen_tps),

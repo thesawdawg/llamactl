@@ -539,7 +539,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Winner follows the intent: `speed` takes the fastest at the target; others take extra context only within ~5% speed
 - [x] Speed variants after the context search (all-GPU, MoE back to GPU, threads); old search removed, SPEC 6.2/12.4 updated
 - [x] Nothing passes: report the closest trial and the relaxed goals it meets; CLI and TUI offer to save both
-- [ ] Default goals follow the planned placement (20 effective TPS on GPU; 10 TPS generation floor when offloaded or CPU-only)
+- [x] Default goals follow the planned placement (20 effective TPS on GPU; 10 TPS generation floor when offloaded or CPU-only)
 - [ ] Pre-flight refuses only for memory held by others; an oversized baseline is a note
 - [ ] Default budget 10 (MoE +3), remaining-time estimate in progress, no extra launch when the baseline reaches the ceiling
 - [ ] Result names the occupancy speed was verified at when the winning context is larger

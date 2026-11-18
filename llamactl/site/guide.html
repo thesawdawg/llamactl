@@ -396,7 +396,7 @@
         <p class="eyebrow">Modal</p>
         <h2>Tuning — measured, not guessed</h2>
         <p>The tuner launches real <code>llama-server</code> benchmarks against your goals:
-        an effective tok/s floor (default 20), optional prompt/generation floors, a context
+        an effective tok/s floor (default 20 on the GPU; offloaded and CPU-only presets use a 10 tok/s generation floor instead), optional prompt/generation floors, a context
         ceiling and — for decision models — a request-latency cap. It raises context until a
         trial fails, retries more modest layouts, then bisects to the largest proven pass.
         The best candidate is compared against a fresh measurement of your current preset and

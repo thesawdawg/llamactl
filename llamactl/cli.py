@@ -806,6 +806,11 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
             raise UsageError(str(error)) from None
     if base.ctx_size <= 0 or base.parallel <= 0:
         raise UsageError("tuning requires explicit positive ctx_size and parallel; set them with --set")
+    try:        # without a saved preset the default floors follow the reviewed placement
+        goals = replace(actions.default_goals(sv.cfg, info, planning_host, intent.key,
+                                              profile=base), **overrides)
+    except ValueError as e:
+        raise UsageError(str(e)) from None
     policy = TuningPolicy(not args.keep_cache, not args.keep_placement, not args.keep_threads,
                           info.is_decision and not args.keep_batches)
     if refusal := actions.tune_refusal(sv.cfg, str(path), intent.key, base=base, policy=policy):
@@ -2195,7 +2200,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="ask the guide.model gateway model to propose the starting settings")
     sp.add_argument("--no-guide", action="store_true",
                     help="skip the tuning guide even when guide.model is set")
-    sp.add_argument("--min-effective-tps", type=float, help="minimum effective output tokens/s (default 20)")
+    sp.add_argument("--min-effective-tps", type=float, help="minimum effective output tokens/s (default 20 on GPU; 0 when offloaded)")
     sp.add_argument("--max-latency-ms", type=float, help="maximum request latency in ms (0 = off; decisions use workload medians)")
     sp.add_argument("--min-prompt-tps", type=float, help="optional input-processing floor")
     sp.add_argument("--min-gen-tps", type=float, help="optional output-generation floor")

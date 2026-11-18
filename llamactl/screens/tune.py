@@ -216,6 +216,7 @@ class TuneScreen(ModalScreen[str | None]):
         self.model, self.info, self.intent, self.trials = model, info, intent, trials
         self.engine = engine
         self.goals = goals
+        self._draft_goals = goals is not None     # goals handed in by the caller stay as given
         self.partner = partner          # a co-resident model's plan; its memory is reserved
         self._saved: Preset | None = None
         self.state = SETUP
@@ -327,6 +328,7 @@ class TuneScreen(ModalScreen[str | None]):
         """Fill the title and columns, then run the pre-flight check."""
         a = self.app
         self._saved = a.cfg.preset(self.model, self.intent.key)
+        self._draft_goals = self.goals is not None
         self.goals = actions.tuning_goals(a.cfg, self.model, self.intent.key, self.goals)
         comparison = self.query_one("#t_comparison", DataTable)
         comparison.add_columns("Setting", "Saved / reviewed baseline", "Candidate")
@@ -349,13 +351,27 @@ class TuneScreen(ModalScreen[str | None]):
                 if self.partner is not None else a.host)
         self.base, self.source = actions.tuning_profile(a.cfg, self.info, host, self.intent,
                                                        a.calibration, goals=self.goals)
-        for key, value in (("context", self.goals.max_context), ("effective", self.goals.min_effective_tps),
-                           ("generation", self.goals.min_gen_tps), ("prompt", self.goals.min_prompt_tps),
-                           ("latency", self.goals.max_latency_ms)):
-            self.query_one(f"#t_{key}", Input).value = str(value)
-        self.query_one("#t_benchmark", Select).value = self.goals.benchmark
+        if not self._draft_goals:
+            self.goals = actions.default_goals(a.cfg, self.info, host, self.intent.key,
+                                               profile=self.base)
+        self._fill_goals(self.goals)
         self._slow_prompt_hint()
         self._show_setup()
+
+    def _fill_goals(self, goals: TuningGoals) -> None:
+        """Put goals into the setup form.
+
+        Args:
+            goals: Goals to show.
+
+        Returns:
+            None.
+        """
+        for key, value in (("context", goals.max_context), ("effective", goals.min_effective_tps),
+                           ("generation", goals.min_gen_tps), ("prompt", goals.min_prompt_tps),
+                           ("latency", goals.max_latency_ms)):
+            self.query_one(f"#t_{key}", Input).value = str(value)
+        self.query_one("#t_benchmark", Select).value = goals.benchmark
 
     def _show_setup(self) -> None:
         """Show the reviewed launch source and all parameters without starting work.
@@ -401,7 +417,18 @@ class TuneScreen(ModalScreen[str | None]):
         """
         if self.base is None or self.state != SETUP:
             return
+        before = actions.default_goals(self.app.cfg, self.info, self.app.host, self.intent.key,
+                                       profile=self.base)
         self.base = self.base.merged(cpu_only=event.value)
+        after = actions.default_goals(self.app.cfg, self.info, self.app.host, self.intent.key,
+                                      profile=self.base)
+        try:
+            untouched = not self._draft_goals and self._read_goals() == before
+        except (ValueError, OverflowError):
+            untouched = False
+        if untouched and after != before:      # still the defaults: follow the new placement
+            self.goals = after
+            self._fill_goals(after)
         self._show_setup()
 
     def _read_goals(self) -> TuningGoals:

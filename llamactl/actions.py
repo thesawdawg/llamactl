@@ -110,6 +110,50 @@ def tuning_goals(cfg: Config, model: str, key: str,
     return goals if goals is not None else preset.goals if preset else TuningGoals.for_intent(key)
 
 
+def profile_placement(profile: Profile, host: Host) -> str:
+    """Where a profile puts the model, as a planner verdict, for choosing default goals.
+
+    Args:
+        profile: Launch settings.
+        host: Host snapshot.
+
+    Returns:
+        "CPU", "GPU" or "GPU+CPU".
+    """
+    return planner.VERDICT_CPU if profile.cpu_only else tuner.trial_verdict(profile, host)
+
+
+def default_goals(cfg: Config, info: ModelInfo, host: Host, key: str, *,
+                  profile: Profile | None = None,
+                  calibration: Calibration | None = None) -> TuningGoals:
+    """Saved goals of the preset, else the intent's defaults for the planned placement.
+
+    Args:
+        cfg: Configuration holding model presets.
+        info: Model metadata.
+        host: Host snapshot.
+        key: Preset (intent) name.
+        profile: The profile the goals are for (a reviewed tune draft); None plans one
+            from the application defaults.
+        calibration: Optional measured memory correction for that plan.
+
+    Returns:
+        Validated goals; saved goals are never replaced.
+    """
+    preset = cfg.preset(str(info.path), key)
+    if preset is not None:
+        return preset.goals
+    if profile is None:
+        intent = intents.resolve(key, info)
+        plan = planner.plan(intent, info, host, cfg.default_profile, cfg.headroom_pct,
+                            calibration)
+        profile, placement = plan.profile, plan.verdict
+        placement = planner.VERDICT_CPU if profile.cpu_only else placement
+    else:
+        placement = profile_placement(profile, host)
+    return TuningGoals.for_intent(key, placement)
+
+
 def store_plan(cfg: Config, model: str, plan: Plan, *, activate: bool = False,
                overwrite: bool = False, save: bool = True) -> Preset:
     """Store a plan as the model's ``estimated`` preset named after its intent.
@@ -138,7 +182,8 @@ def store_plan(cfg: Config, model: str, plan: Plan, *, activate: bool = False,
         raise ActionError(f"the '{plan.intent}' preset is {old.source}; it would be replaced "
                           "by an estimate (use --force to do that)")
     preset = Preset(plan.intent, plan.profile, ESTIMATED,
-                    goals=old.goals if old else TuningGoals.for_intent(plan.intent))
+                    goals=old.goals if old else TuningGoals.for_intent(
+                        plan.intent, planner.VERDICT_CPU if plan.profile.cpu_only else plan.verdict))
     if save:
         save_preset(cfg, model, preset, activate=activate)
     else:

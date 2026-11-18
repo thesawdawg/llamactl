@@ -9,12 +9,18 @@ if TYPE_CHECKING:
     from .intents import Intent
 
 
+# Planner verdicts whose prompt path runs partly or wholly from RAM (`planner.VERDICT_*`).
+OFFLOADED_PLACEMENTS = frozenset({"GPU+CPU", "CPU"})
+OFFLOADED_GEN_TPS = 10.0    # default generation floor when the effective floor is off
+
+
 @dataclass(frozen=True)
 class TuningGoals:
     """Speed constraints and context ceiling for a preset.
 
     Attributes:
-        min_effective_tps: Output tokens divided by whole request time; default 20.
+        min_effective_tps: Output tokens divided by whole request time; default 20 (0 for
+            offloaded placements, see `for_intent`).
         min_prompt_tps: Optional input-processing floor; zero disables it.
         min_gen_tps: Optional output-generation floor; zero disables it.
         max_context: Maximum tokens per slot; zero inherits the purpose ceiling.
@@ -92,18 +98,26 @@ class TuningGoals:
         return asdict(self)
 
     @classmethod
-    def for_intent(cls, key: str) -> TuningGoals:
+    def for_intent(cls, key: str, placement: str = "GPU") -> TuningGoals:
         """Provide initial goals for a purpose without replacing stored goals.
+
+        A 2k-token turn whose prompt runs from RAM (layers or MoE experts on the CPU, or a
+        CPU-only run) rarely reaches 20 effective TPS, so offloaded placements start with
+        the effective floor off and a generation floor instead.
 
         Args:
             key: Intent identifier.
+            placement: Planner verdict of the profile the goals are for ("GPU",
+                "GPU+CPU", "CPU").
 
         Returns:
-            Decision latency goals or the existing generative defaults.
+            Decision latency goals, the offloaded defaults, or the 20 effective TPS default.
         """
         if key in ("decision", "decision-context"):
             return cls(min_effective_tps=0, benchmark="full",
                        max_latency_ms=500 if key == "decision" else 2000)
+        if placement in OFFLOADED_PLACEMENTS:
+            return cls(min_effective_tps=0, min_gen_tps=OFFLOADED_GEN_TPS)
         return cls()
 
 

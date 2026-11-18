@@ -746,7 +746,8 @@ class ModelsView(BaseView):
                 if yes:
                     try:
                         actions.save_preset(a.cfg, model, Preset(key, new, EDITED, None,
-                                                               old.goals if old else TuningGoals.for_intent(key)))
+                                                               old.goals if old else TuningGoals.for_intent(
+                                                                   key, actions.profile_placement(new, a.host))))
                     except OSError as error:
                         a.fail(f"Cannot save candidate: {error}")
                         return

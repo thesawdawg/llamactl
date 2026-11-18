@@ -145,7 +145,7 @@
           <tr><td><code>--keep-cache</code> · <code>--keep-placement</code> · <code>--keep-threads</code> · <code>--keep-batches</code></td><td>Keep the reviewed cache types &amp; flash attention / GPU &amp; expert placement / generation threads / decision batch &amp; microbatch sizes</td></tr>
           <tr><td><code>--force</code></td><td>Skip the free-memory preflight check</td></tr>
           <tr><td><code>--guide</code> / <code>--no-guide</code></td><td>Require / skip the tuning guide (<code>guide.model</code>)</td></tr>
-          <tr><td><code>--min-effective-tps T</code></td><td>Effective output tok/s floor (default 20)</td></tr>
+          <tr><td><code>--min-effective-tps T</code></td><td>Effective output tok/s floor (default 20 on GPU; 0 when offloaded)</td></tr>
           <tr><td><code>--min-prompt-tps T</code> · <code>--min-gen-tps T</code></td><td>Optional input-processing / output-generation floors (0 = off)</td></tr>
           <tr><td><code>--max-context TOKENS</code></td><td>Context ceiling per request (0 = intent ceiling)</td></tr>
           <tr><td><code>--max-latency-ms MS</code></td><td>Request-latency cap for decision models (0 = off; defaults 500 / 2000 ms)</td></tr>

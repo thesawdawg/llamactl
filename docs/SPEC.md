@@ -1040,8 +1040,10 @@ Implementation phases:
 ## 15. Performance and configuration commentary
 
 Use shared explanations for generation TPS, effective turn-output TPS, and input TPS.
-Keep the 20 effective-TPS default; a streaming-only goal can instead enable the generation
-floor and disable the effective floor. Label legacy measurements explicitly. Persist the
+Keep the 20 effective-TPS default for presets planned fully on the GPU; offloaded and
+CPU-only presets default to a 10 TPS generation floor with the effective floor off (section
+23). A streaming-only goal can always enable the generation floor and disable the effective
+floor. Label legacy measurements explicitly. Persist the
 suite, active-request count, workload tokens and repetitions with each measurement.
 
 Show a zero context goal's resolved purpose ceiling, the GGUF limit/source, and whether a
