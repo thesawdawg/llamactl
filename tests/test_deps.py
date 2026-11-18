@@ -86,6 +86,25 @@ def test_no_apt_marks_no_pm(no_cuda_on_disk: None) -> None:
     assert "nvcc (CUDA toolkit)" in plan.missing
 
 
+def test_path_symlink_pins_real_nvcc(tmp_path: Any,
+                                     no_cuda_on_disk: None) -> None:
+    """nvcc on PATH via a symlink still yields the real toolkit path.
+
+    cmake infers the toolkit root from the compiler path; a /usr/local/bin
+    symlink would make it search /usr/local/include and fail.
+    """
+    cuda_bin = tmp_path / "cuda-13.1" / "bin"
+    cuda_bin.mkdir(parents=True)
+    real = cuda_bin / "nvcc"
+    real.write_text("")
+    link_dir = tmp_path / "bin"
+    link_dir.mkdir()
+    (link_dir / "nvcc").symlink_to(real)
+    which = lambda t: str(link_dir / t) if t == "nvcc" else "/usr/bin/" + t
+    plan = deps.dep_plan(NEEDS, which=which)
+    assert plan.cmake_flags == (f"-DCMAKE_CUDA_COMPILER={real}",)
+
+
 def test_dep_commands_shape() -> None:
     """The install runs apt-get update then apt-get install -y."""
     cmds = deps.dep_commands(("a", "b"))

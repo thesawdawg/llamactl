@@ -45,11 +45,13 @@ class Capability:
         apt: Candidate apt package groups, best first; the first group whose
             every package has a candidate is used. The CUDA toolkit resolves
             dynamically instead (see `_CUDA_CANDIDATES`).
-        cmake_flag: Optional ``(found_dir, packages) -> flag`` hook. Called when
-            the tool is off PATH: `found_dir` is the probe dir that holds it
-            (already installed), else None and `packages` is the chosen apt set
-            (the hook knows where those packages put the binary). Returns a
-            ``-D`` flag so the build finds it too.
+        cmake_flag: Optional ``(found_dir, packages) -> flag`` hook. `found_dir`
+            is the dir holding the tool's real binary (a PATH hit is resolved
+            through symlinks: ``/usr/local/bin/nvcc`` -> the cuda-* bin dir),
+            or None when the tool is absent and `packages` is the chosen apt
+            set (the hook knows where those packages put the binary). Returns
+            a ``-D`` flag so the build uses the real path — cmake infers
+            toolkit roots from it, which a PATH symlink would break.
     """
 
     key: str
@@ -200,11 +202,12 @@ def dep_plan(needs: Iterable[str], *, which: Which = shutil.which,
         The resolved plan: packages + build flags, missing labels for what
         could not be resolved.
     """
-    # A tool found only in a probe dir - or one the chosen packages will put
-    # off PATH (``cuda-compiler-*`` land in /usr/local/cuda-<ver>/bin) - needs
-    # a cmake flag: configure only searches PATH for enable_language(CUDA).
-    # Computed twice: once with what's installed now, once knowing packages.
-    flags = _off_path_flags(needs, which, ())
+    # nvcc always gets pinned to its real path: cmake derives the toolkit
+    # root from it, so a PATH symlink (``/usr/local/bin/nvcc`` -> cuda-*), a
+    # probe dir (``/usr/local/cuda-*/bin``), or a package that installs off
+    # PATH all need the explicit ``-D``. Computed twice: once with what's
+    # installed now, once knowing the chosen packages.
+    flags = _tool_flags(needs, which, ())
     missing_needs = [CAPS[k] for k in needs if k in CAPS and not _have(which, CAPS[k])]
     if not missing_needs:
         return DepPlan(cmake_flags=tuple(flags))
@@ -230,25 +233,30 @@ def dep_plan(needs: Iterable[str], *, which: Which = shutil.which,
             packages += chosen
         else:
             missing.append(cap.label)
-    flags += _off_path_flags(needs, which, packages)
+    flags += _tool_flags(needs, which, packages)
     probes = tuple(d for c in missing_needs for d in _probe_dirs(c))
     return DepPlan(tuple(missing), tuple(dict.fromkeys(packages)),
                    tuple(dict.fromkeys(flags)), probes)
 
 
-def _off_path_flags(needs: Iterable[str], which: Which,
-                    packages: Iterable[str]) -> list[str]:
-    """``-D`` flags for capabilities whose tool is installed (or will be)
-    outside PATH: e.g. nvcc under ``/usr/local/cuda-*/bin`` — cmake's
-    ``enable_language`` searches PATH only, so the build needs the path."""
+def _tool_flags(needs: Iterable[str], which: Which,
+                packages: Iterable[str]) -> list[str]:
+    """``-D`` flags pinning a capability's tool to its real location.
+
+    A PATH hit is resolved through symlinks (a ``/usr/local/bin/nvcc`` symlink
+    breaks cmake's toolkit-root inference: it would look for cuda_runtime.h
+    under /usr/local/include). Failing that, probe dirs; failing that, the
+    hook maps the chosen packages to the path they install to."""
     out: list[str] = []
     pkgs = tuple(packages)
     for key in needs:
         cap = CAPS.get(key)
-        if not cap or cap.cmake_flag is None or not cap.tools or which(cap.tools[0]):
+        if not cap or cap.cmake_flag is None or not cap.tools:
             continue
-        found = next((d for d in _probe_dirs(cap)
-                      if (Path(d) / cap.tools[0]).is_file()), None)
+        hit = which(cap.tools[0])
+        found = (str(Path(hit).resolve().parent) if hit else
+                 next((d for d in _probe_dirs(cap)
+                       if (Path(d) / cap.tools[0]).is_file()), None))
         flag = cap.cmake_flag(found, pkgs)
         if flag:
             out.append(flag)
