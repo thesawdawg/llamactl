@@ -53,6 +53,14 @@ CPU_ONLY_OPTIONS: tuple[tuple[str, str], ...] = (("no-kv-offload", "true"), ("no
                     ("gpu-layers-draft", "0"))
 # CPU-only options an engine dialect lacks; dropped when rendering its argv.
 CPU_ONLY_ENGINE_SKIP: dict[str, frozenset[str]] = {"ik_llamacpp": frozenset({"no-op-offload"})}
+
+# Per-dialect rewrites for values an engine cannot parse. ik feeds -ngl's argument to
+# std::stoi, so llama.cpp's symbolic values crash it at startup ("stoi", then the usage
+# text): "auto" becomes -1 (ik's own "offload what fits" default) and "all" a concrete
+# count. A None rewrite omits the flag entirely.
+DIALECT_VALUES: dict[str, dict[str, dict[str, str | None]]] = {
+    "ik_llamacpp": {"gpu_layers": {"auto": "-1", "all": "999"}},
+}
 CPU_PLACEMENT: dict[str, str | int] = {"gpu_layers": "0", "device": "none", "fit": "off", "fit_target": 0,
                  "n_cpu_moe": 0, "override_tensor": "", "tensor_split": ""}
 CPU_EXTRA_CONFLICTS: frozenset[str] = frozenset({
@@ -115,6 +123,9 @@ def build_command(cfg: Config, model: str, prof: Profile, port: int,
             continue
         v = getattr(prof, s.key)
         if v == s.unset:
+            continue
+        v = DIALECT_VALUES.get(engine, {}).get(s.key, {}).get(str(v), v)
+        if v is None:
             continue
         if s.kind == Kind.BOOL:
             # v != unset, so a default-off BOOL is True here and a default-on one is False

@@ -51,6 +51,15 @@ def test_ik_flags_emit_only_for_ik() -> None:
         assert flag not in llama, flag
 
 
+@pytest.mark.parametrize("value,want", [("auto", "-1"), ("all", "999"), ("12", "12")])
+def test_ik_gpu_layers_is_numeric(value: str, want: str) -> None:
+    """ik parses -ngl with std::stoi: symbolic llama.cpp values crash it ("stoi")."""
+    ik = _cmd(Profile(gpu_layers=value), "ik_llamacpp")
+    assert dict(zip(ik, ik[1:]))["-ngl"] == want
+    llama = _cmd(Profile(gpu_layers=value), "llamacpp")
+    assert dict(zip(llama, llama[1:]))["-ngl"] == value
+
+
 def test_ik_cpu_only_omits_no_op_offload() -> None:
     """The CPU-only flag set contains --no-op-offload, which ik does not know."""
     ik = _cmd(Profile(cpu_only=True), "ik_llamacpp")
