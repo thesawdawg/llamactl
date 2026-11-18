@@ -731,7 +731,7 @@ Every phase from 12 on ships the UI that explains its result (section 12.1): a c
 without its guidance is not done.
 
 Later phases are defined in the sections that introduce them; engines, the model hub, images
-and audio are phases 32-47 (section 22.11).
+and audio are phases 32-47 (section 22.11); the tuning search review is phase 50 (section 23).
 
 ## 12. MoE models on limited hardware
 
@@ -1809,3 +1809,62 @@ worker with the log streamed into a pane; the UI thread only renders. Onboarding
 downloaded or built. Focused checks: tag/asset/backend selection, checksum mismatch refusal,
 traversal-safe extraction, failed smoke check leaves `current` alone, uninstall never touches
 a folder without a manifest.
+
+
+## 23. Tuning search review (phase 50)
+
+A review of the goal search (section 14) found that it can return valid but unhelpful
+results, and that the search in 6.2 / 12.4 is no longer reached by any real tune. Phase 50
+makes one search, `tune_goals`, the only search and fixes how it chooses.
+
+**Minimum context.** A winner never falls below the intent's resolved `ctx_min` (a lower
+`max_context` goal lowers the minimum with it). Bisection probes the minimum itself before
+giving up and never probes below it. Passing trials below the minimum are not winners; they
+can only be offered as the closest trial (below).
+
+**Speed failures.** A speed or latency failure at context C bounds the search like before,
+but a lower probe is skipped (recorded as inferred, no launch) when its replanned placement
+equals the failing trial's and every failing workload would run at the same size at the lower
+context. Lowering context only helps when it changes placement or shrinks the workload.
+
+**Winner.** Trials are grouped by context capped at the intent's target, and the group with
+the largest capped context wins. `speed` takes the fastest trial of that group. The other
+intents drop trials more than 5% slower than the group's fastest, then take the largest
+context, then the fastest. Speed is effective TPS (generation TPS without workloads), prompt
+TPS for embeddings, and lowest latency for decision models.
+
+**Speed variants.** After the context search ends, the remaining budget tries variants of the
+winner at its context: the all-GPU form of a llama.cpp-placed model whose weights fit, the MoE
+back-to-GPU probe (`moe_fill`: lowest `n_cpu_moe` predicted from measured slack, bisected back
+on a failure), and, for GPU+CPU winners, `threads` and `threads_batch` set to every logical
+core. Variants obey the tune's permissions and run through the same winner rule. The old
+search (`next_candidate`, `choose_best`, `fill`, `score`, `save_result`) is removed.
+
+**Closest trial.** When nothing qualifies, the result carries the closest trial (the fastest
+loaded trial at or above the minimum context, else the largest passing context below it) and
+the relaxed goals it meets: floors lowered to its measured values and, below the minimum,
+`max_context` set to its context. CLI and TUI show both and offer to save it together with the
+relaxed goals; `--yes` never accepts it.
+
+**Default goals.** A new preset's goals follow its planned placement: fully on the GPU keeps
+20 effective TPS; GPU+CPU, MoE experts in RAM and CPU-only use a 10 TPS generation floor with
+the effective floor off, since a 2k-token turn on a RAM-bound prompt path rarely reaches 20
+effective TPS. Saved goals are never rewritten.
+
+**Pre-flight.** It refuses only when the memory is held by others: the reviewed baseline fits
+the device's total but not its free memory. A baseline larger than the device itself is a note
+("the search will step down"), not a refusal.
+
+**Budget and progress.** The default budget is 10 launches (MoE +3). Each start event
+carries an estimate of the remaining time at most (mean trial time × launches left). A baseline
+that passes at the context ceiling goes straight to the speed variants.
+
+**Coverage.** When the winning context is more than the largest occupancy a workload
+measured, the result says up to which occupancy speed was verified and that Full checks more.
+
+**Spill check.** A trial is suspected of spilling only against trials of its family with at
+least as much context and at least as many experts in RAM; a trial at a lower context is
+expected to be faster.
+
+**Later.** Multi-GPU headroom is still checked on summed memory; a per-device check needs
+per-device measured VRAM.
