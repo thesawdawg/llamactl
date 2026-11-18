@@ -62,7 +62,7 @@ def test_goal_failure_never_saves_a_too_slow_candidate() -> None:
     """Unmet goals remain an explicit failure, not an accepted best effort."""
     runner = Scripted(lambda p: ok(vram=2, effective_tps=5))
     result = tune(by_key["chat"], _info(1e9, 4, 1, 32768), _host(), Profile(), runner,
-                  goals=TuningGoals(), max_trials=2)
+                  goals=TuningGoals(), max_trials=1)
     assert not result.ok and result.best is None
     assert "goals unmet" in result.message and "trial budget" in result.message
 
@@ -190,3 +190,12 @@ def test_bisection_uses_measured_vram_to_replan_dense_placement() -> None:
     assert result.ok and result.best.profile.gpu_layers == "all"
     assert result.best.ctx_per_slot == 126976
     assert result.best.profile.top_k == 17
+
+
+def test_search_never_goes_below_the_intent_minimum() -> None:
+    """Unreachable floors stop at the minimum context instead of winning at a tiny one."""
+    runner = Scripted(lambda p: ok(vram=2, effective_tps=25 if p.ctx_size <= 4096 else 10))
+    result = tune(by_key["agent"], _info(1e9, 4, 1, 131072), _host(), Profile(), runner,
+                  goals=TuningGoals(benchmark="quick"), max_trials=10)
+    assert min(p.ctx_size for p in runner.profiles) == 32768        # agent minimum
+    assert not result.ok and result.best is None

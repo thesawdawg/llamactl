@@ -912,7 +912,8 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     Candidates grow toward the ceiling while they pass. A failure bounds the search:
     memory failures first try the placement ladder at the same context (more experts
     to RAM, q8_0 KV, llama.cpp placement), then the context is bisected against the
-    largest proven pass until the open interval is within ~5%. Placement at each
+    largest proven pass until the open interval is within ~5%, never below the intent's
+    minimum context (a pass below it is reported, not accepted). Placement at each
     probed context is corrected with measured VRAM: a measured slack that proves the
     model fits fully on the GPU overrides a plan that chose a spill, and measured
     bytes that prove an all-GPU plan cannot hold the context step straight to a MoE
@@ -957,6 +958,8 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         runner.goals = goals
         runner.decision_model = info.is_decision
     ceiling = planner.ctx_ceiling(intent, info)
+    floor = planner.ctx_bounds(intent, info)[2]
+    minimum_interval = 128 if info.is_decision else 1024
     history: History = []
     trials: list[Trial] = []
     notes: list[str] = []
@@ -1021,6 +1024,26 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
                       for g in host.gpus) // planner.MiB
             out = space.candidate(p.merged(gpu_layers="auto", fit="on", fit_target=mib), how)
         return cand if profile_key(out.profile) in seen else out
+
+    def next_down(lo: int, hi: int) -> int | None:
+        """Next bisection probe, never below the intent's minimum context.
+
+        While nothing at or above the minimum has passed, a probe that would fall below
+        it probes the minimum itself instead, and a failure at the minimum ends the search.
+
+        Args:
+            lo: Largest context that passed (0 for none).
+            hi: Smallest context that provably failed.
+
+        Returns:
+            The next context, or None when the search is finished.
+        """
+        nxt = _bisect_next(lo, hi, minimum_interval=minimum_interval)
+        if lo >= floor:
+            return nxt
+        if hi <= floor:
+            return None
+        return floor if nxt is None or nxt < floor else nxt
 
     def at_context(context: int, how: str) -> Candidate:
         """Replan placement for the candidate's actual context, keeping unrelated edits,
@@ -1100,8 +1123,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
             if lo >= ceiling:
                 complete = True
                 break
-            nxt = (min(ceiling, max(lo + 1, lo * 2)) if hi is None
-                   else _bisect_next(lo, hi, minimum_interval=128 if info.is_decision else 1024))
+            nxt = min(ceiling, max(lo + 1, lo * 2)) if hi is None else next_down(lo, hi)
             if nxt is None or nxt <= lo:
                 complete = True
                 break
@@ -1123,12 +1145,18 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
                 candidate = smaller
                 continue
         hi = min(hi, candidate.ctx_per_slot) if hi is not None else candidate.ctx_per_slot
-        nxt = _bisect_next(lo, hi, minimum_interval=128 if info.is_decision else 1024)
+        nxt = next_down(lo, hi)
         if nxt is None:
             complete = True
             break
         candidate = at_context(nxt, HOW_BISECT)
     status = "cancelled; " if cancelled else "" if complete else "trial budget reached; "
+    below = [cm for cm in passing if cm[0].ctx_per_slot < floor]
+    passing = [cm for cm in passing if cm[0].ctx_per_slot >= floor]
+    if below and not passing:
+        largest = max(c.ctx_per_slot for c, _ in below)
+        last_failure = (f"floors met only at {largest} tokens/request, below the {intent.key} "
+                        f"minimum of {floor}; lower the context goal to accept it")
     if not passing:
         return TuneResult(intent.key, None, None, trials=trials, ok=False,
                           message=f"{status}goals unmet: {last_failure or 'no passing trial'}",
