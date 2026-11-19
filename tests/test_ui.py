@@ -310,3 +310,23 @@ async def test_setting_field_impact_set_before_it_is_mounted_is_shown_later() ->
         await pilot.pause(0.1)
         lbl = field.query_one(".impact", Label)
         assert "planned for chat" in str(lbl.render()) and lbl.has_class("recommended")
+
+
+async def test_select_local_lora(tmp_path: Path) -> None:
+    """Selecting a discovered LoRA fills the saved preset and its command preview."""
+    from textual.widgets import Select, Static
+    from conftest import gguf_blob, kv_str
+
+    adapter = tmp_path / "specialist.gguf"
+    adapter.write_bytes(gguf_blob([kv_str("general.type", "adapter"), kv_str("adapter.type", "lora"),
+                                   kv_str("general.architecture", "x")]))
+    app = _App(PresetEditor(Config(model_dirs=[str(tmp_path)]), Profile(), _host(), _info(), "chat"))
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        picker = app.editor.query_one("#local_lora", Select)
+        picker.value = str(adapter)
+        assert await _wait(pilot, lambda: app.editor._draft.lora_scaled == f"{adapter}:1.0")
+        assert "--lora-scaled" in str(app.editor.query_one("#preview", Static).render())
+        app.editor.action_save()
+        await pilot.pause()
+        assert app.result.lora_scaled == f"{adapter}:1.0"

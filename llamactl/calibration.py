@@ -230,6 +230,8 @@ class Calibration:
         wanted = profile.to_dict()
         exact = ("cache_type_k", "cache_type_v", "flash_attn", "parallel", "load_mode",
                  "extra_args", "device", "tensor_split", "pooling", "mmproj", "draft_model")
+        if trial.profile.get("lora_scaled", "") != profile.lora_scaled:
+            return False
         if any(key in trial.profile and trial.profile[key] != wanted[key] for key in exact):
             return False
         for key in ("ctx_size", "batch_size", "ubatch_size"):

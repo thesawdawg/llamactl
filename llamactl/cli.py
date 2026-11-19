@@ -36,8 +36,9 @@ from .usage import UsageProbe
 from .actions import ActionError
 from .calibration import Calibration
 from .command import effective_profile
-from .config import CONFIG_FILE, PRESET_SEP, Config, EngineSettings, ModelEntry, Profile
+from .config import CONFIG_FILE, PRESET_SEP, Config, EngineSettings, ModelEntry, Preset, Profile
 from .gateway import Gateway, GatewayError
+from .adapters import resolve_loras
 from .gguf import GGUFError, ModelInfo, ModelInfoCache, read_model_info
 from .goals import TuningGoals, TuningPolicy
 from .hardware import Host
@@ -740,6 +741,53 @@ def _guide_apply(sv: Services, base: Profile, goals: TuningGoals,
             sv.note("    llamactl config " +
                     " ".join(f"{k}={v}" for k, v in pairs))
     return (base, goals) if applied else None
+
+
+def cmd_adapters(args: argparse.Namespace, sv: Services) -> int:
+    """Inspect or edit the LoRA attachments of a llama.cpp preset.
+
+    Args:
+        args: Parsed model, intent and attachment options.
+        sv: Local model library and config services.
+
+    Returns:
+        Success after inspection or a saved edit.
+
+    Raises:
+        UsageError: Unsupported engine or invalid attachment.
+    """
+    path, alias, info = _model_and_info(args, sv)
+    if _model_engine(sv, str(path)) != "llamacpp":
+        raise UsageError("LoRA preset attachments require the llama.cpp engine")
+    cfg = sv.cfg
+    old = cfg.preset(str(path), args.intent)
+    name = old.intent if old else _intent(args, sv, info).key
+    current = old.profile.lora_scaled if old else ""
+    if args.files or args.clear:
+        try:
+            value = resolve_loras(",".join(args.files), info.architecture) if args.files else ""
+        except ValueError as error:
+            raise UsageError(str(error)) from None
+        if value != current:
+            if old is None:
+                intent = _intent(args, sv, info)
+                plan = actions.plan_for(cfg, info, sv.host(), intent, sv.calibration)
+                old = Preset(intent.key, plan.profile, goals=actions.default_goals(
+                    cfg, info, sv.host(), intent.key, profile=plan.profile))
+            edited = replace(old, source="edited", measured=None,
+                             profile=old.profile.merged(lora_scaled=value))
+            actions.save_preset(cfg, str(path), edited)
+            try:
+                sv.gateway.reload()
+            except GatewayError as error:
+                sv.note(f"Preset saved. Gateway reload failed: {error}")
+        sv.say(f"{alias}@{name} on next load: {value or 'base alone'}")
+    else:
+        sv.say(f"{alias}@{name}: {current or 'base alone'}")
+        sv.say("Local GGUF LoRA adapters:")
+        for adapter in library.discover_models(cfg.model_dirs, adapters=True):
+            sv.say(f"  {adapter}")
+    return EXIT_OK
 
 
 def cmd_plan(args: argparse.Namespace, sv: Services) -> int:
@@ -2180,6 +2228,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="only models of this kind")
     sp.add_argument("--engine", choices=list(engines_mod.KNOWN), metavar="E",
                     help="only models this engine can serve")
+    sp = add("adapters", cmd_adapters, "list or change LoRA adapters for one llama.cpp preset",
+             model=True, intent=True)
+    edit = sp.add_mutually_exclusive_group()
+    edit.add_argument("--set", dest="files", nargs="+", metavar="FILE[:SCALE]",
+                      help="replace the complete adapter list (default scale 1)")
+    edit.add_argument("--clear", action="store_true", help="detach every LoRA from the preset")
     sp = add("plan", cmd_plan, "show the plan for a model; changes nothing unless --save",
              json_out=True, model=True, intent=True)
     sp.add_argument("--all", action="store_true", help="compare every applicable intent")
@@ -2322,6 +2376,7 @@ def build_parser() -> argparse.ArgumentParser:
 def is_read_only(args: argparse.Namespace) -> bool:
     """True for invocations that must not write any state file."""
     return args.command in ("hw", "ls", "ps", "logs", "stats", "docs") or (
+        args.command == "adapters" and not (args.files or args.clear)) or (
         args.command == "plan" and not args.save) or (
         args.command == "stack" and not (args.run or args.yes or args.use or args.off
                                          or args.save)) or (

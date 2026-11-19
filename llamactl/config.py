@@ -159,6 +159,7 @@ class Profile:
     sleep_idle: int = 0
     alias: str = ""
     draft_model: str = ""
+    lora_scaled: str = ""
     mmproj: str = ""
     extra_args: str = ""
 

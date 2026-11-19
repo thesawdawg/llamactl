@@ -6,8 +6,9 @@ import re
 import struct
 import threading
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from .config import CONFIG_DIR
 
@@ -100,7 +101,7 @@ class ModelInfo:
         return self.pooling_type > 0 and not self.is_decision
 
 
-def _read_kv(fh) -> dict:
+def _read_kv(fh: BinaryIO, *, identity_only: bool = False) -> dict:
     """Read all metadata key/value pairs from a positioned GGUF file handle.
 
     Numeric arrays are materialised only for non-tokenizer keys; string arrays
@@ -108,6 +109,7 @@ def _read_kv(fh) -> dict:
 
     Args:
         fh: Binary file positioned after the kv_count field.
+        identity_only: Collect only artifact identity strings for library discovery.
 
     Returns:
         Dict of decoded metadata.
@@ -116,10 +118,14 @@ def _read_kv(fh) -> dict:
     out: dict = {}
     for _ in range(kv_count):
         (klen,) = struct.unpack("<Q", fh.read(8))
+        if identity_only and klen > 65535:
+            raise GGUFError("invalid metadata key length")
         key = fh.read(klen).decode("utf-8", errors="replace")
         (vtype,) = struct.unpack("<I", fh.read(4))
         # anything outside tokenizer.* is cheap: general.*, {arch}.*, split.*
         wanted = not key.startswith("tokenizer.")
+        if identity_only:
+            wanted = key in ("general.type", "adapter.type", "general.architecture")
         if vtype == _ARR:
             (etype,) = struct.unpack("<I", fh.read(4))
             (count,) = struct.unpack("<Q", fh.read(8))
@@ -127,15 +133,21 @@ def _read_kv(fh) -> dict:
                 for _i in range(count):
                     (slen,) = struct.unpack("<Q", fh.read(8))
                     fh.seek(slen, 1)
-            elif wanted:
+            elif wanted and not identity_only:
                 out[key] = list(struct.unpack(f"<{count}{_FMT[etype]}", fh.read(count * _SIZE[etype])))
             else:
                 fh.seek(count * _SIZE[etype], 1)
         elif vtype == _STR:
             (slen,) = struct.unpack("<Q", fh.read(8))
-            data = fh.read(slen)
             if wanted:
-                out[key] = data.decode("utf-8", errors="replace")
+                if identity_only and slen > 65535:
+                    raise GGUFError("invalid identity string length")
+                out[key] = fh.read(slen).decode("utf-8", errors="replace")
+            else:
+                fh.seek(slen, 1)
+            if identity_only and "general.architecture" in out and (
+                    out.get("general.type") == "model" or len(out) == 3):
+                break
         else:
             (val,) = struct.unpack(f"<{_FMT[vtype]}", fh.read(_SIZE[vtype]))
             if wanted:
@@ -156,12 +168,13 @@ def _shards(path: Path) -> list[Path]:
     return sorted(path.parent.glob(f"{m['prefix']}-*-of-{m['total']}.gguf"))
 
 
-def _header(fh, name: str) -> tuple[int, dict]:
+def _header(fh: BinaryIO, name: str, *, identity_only: bool = False) -> tuple[int, dict]:
     """Read magic, version, tensor count and the metadata kv block of a GGUF file.
 
     Args:
         fh: Binary file at position 0, left right after the kv block.
         name: File name for error messages.
+        identity_only: Stop after identifying the artifact during discovery.
 
     Returns:
         (tensor_count, metadata dict).
@@ -175,7 +188,28 @@ def _header(fh, name: str) -> tuple[int, dict]:
     if version not in (2, 3):
         raise GGUFError(f"{name}: unsupported GGUF version {version}")
     (count,) = struct.unpack("<Q", fh.read(8))
-    return count, _read_kv(fh)
+    return count, _read_kv(fh, identity_only=identity_only)
+
+
+@lru_cache(maxsize=512)
+def artifact_identity(path: Path, size: int, mtime_ns: int) -> tuple[str, str, str]:
+    """Classify a GGUF from metadata, caching repeated library scans.
+
+    Args:
+        path: Local GGUF file.
+        size: Current byte length for cache invalidation.
+        mtime_ns: Current modification time for cache invalidation.
+
+    Returns:
+        General type, adapter type and architecture. Unknown headers yield empty strings.
+    """
+    try:
+        with path.open("rb") as fh:
+            _, metadata = _header(fh, path.name, identity_only=True)
+    except (GGUFError, OSError, struct.error, KeyError, OverflowError, ValueError):
+        return "", "", ""
+    return (metadata.get("general.type", ""), metadata.get("adapter.type", ""),
+            metadata.get("general.architecture", ""))
 
 
 def _tensor_sizes(path: Path) -> list[tuple[str, int]]:

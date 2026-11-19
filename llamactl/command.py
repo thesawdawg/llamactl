@@ -315,7 +315,11 @@ def model_arguments(argv: list[str] | tuple[str, ...]) -> list[str]:
     paths: list[str] = []
     for index, token in enumerate(argv):
         key, separator, value = token.partition("=")
-        if key in MODEL_FILE_FLAGS:
+        if key in ("--lora", "--lora-scaled"):
+            value = value if separator else (argv[index + 1] if index + 1 < len(argv) else "")
+            paths.extend(item.rsplit(":", 1)[0] if key == "--lora-scaled" else item
+                         for item in value.split(",") if item)
+        elif key in MODEL_FILE_FLAGS:
             value = value if separator else (argv[index + 1] if index + 1 < len(argv) else "")
             if value:
                 paths.append(value)

@@ -166,6 +166,9 @@ def validate(setting: Setting, raw: str) -> Any:
         ValueError: With a user-readable message when the value is invalid.
     """
     raw = raw.strip()
+    if setting.key == "lora_scaled" and raw:
+        from .adapters import resolve_loras
+        return resolve_loras(raw)
     if setting.key == "override_tensor" and raw:
         # Python's re is close to, not identical with, llama.cpp's C++ regex.
         from .placement import parse_overrides
@@ -689,6 +692,14 @@ SETTINGS: tuple[Setting, ...] = (
                  "nearly double generation speed; low acceptance adds overhead instead.\n"
                  "Costs: the draft's own weights and KV on top of the main model - subtract "
                  "them from the memory budget. Pick a small model of the same family.")),
+    Setting(
+        key="lora_scaled", flag="--lora-scaled", preset_key="lora-scaled", kind=Kind.STR,
+        label="LoRA adapters", group=Group.SERVER, default="", unset="",
+        engines=frozenset({"llamacpp"}),
+        hint="GGUF adapter path with optional :scale. Separate multiple paths with commas.",
+        help=("Choose adapters trained for this exact base. Scale defaults to 1. "
+              "Clear the field to use the base alone on next load. "
+              "Flag: --lora-scaled FILE:SCALE,...")),
     Setting(
         key="mmproj", flag="--mmproj", preset_key="mmproj", kind=Kind.PATH, label="mmproj", group=Group.SERVER,
         hint="Vision projector file for multimodal models.",

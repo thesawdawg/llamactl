@@ -227,6 +227,31 @@ the current running snapshot separately from saved changes pending the next load
 polls router state to detect when a model has stopped before applying pending settings. An
 external on-demand load racing that poll can still use the old definition.
 
+## Attach a LoRA to a llama.cpp preset
+
+Use the base model's alias or file stem in every command. `adapters` lists the selected
+preset's attachments and the local GGUF LoRAs in your model directories. Choose a LoRA
+trained for your exact base checkpoint. The architecture check catches some mismatches,
+and llama.cpp checks tensor compatibility when it loads the pair.
+
+```bash
+llamactl adapters Qwen3.8
+llamactl adapters Qwen3.8 --for chat --set ~/models/Qwen3.8-27B-pi-lora-F16.gguf
+llamactl serve Qwen3.8 --for chat
+llamactl adapters Qwen3.8 --for chat --clear
+```
+
+`--set` replaces the preset's entire list. Supply several paths in order to combine adapters.
+Append `:0.75` to a path to change its strength. The default scale is 1. Quote paths
+containing spaces. A separate intent preset can keep a base-only configuration.
+For a loaded gateway model, unload its served name and serve again to apply an edit.
+For a standalone server, stop it and serve again.
+
+In Models, open the base model’s preset editor and expand **Server & API**. Choose
+**Add a local LoRA adapter**, or enter a path in **LoRA adapters**. Review the command
+preview before saving. Clearing the field detaches all adapters from that preset.
+Memory estimates currently cover the base model. Use tuning to measure an adapted preset.
+
 ## Command line
 
 Models are named by alias, file stem or unique substring. The alias is the lower-cased file
@@ -237,6 +262,7 @@ stem. Commands that print data accept `--json`. Exit codes: 0 success, 1 runtime
 |---------|------|
 | `llamactl hw` | devices, RAM, CPU, calibration and the llama.cpp build |
 | `llamactl ls [--kind K] [--engine E]` | models with the plan per intent and their presets (the model hub) |
+| `llamactl adapters MODEL [--for INTENT] [--set FILE[:SCALE] ... \| --clear]` | inspect, replace or remove a preset’s local GGUF LoRAs |
 | `llamactl plan MODEL [--for INTENT] [--all] [--save [--force]]` | show the plan and reasons; changes nothing unless `--save` |
 | `llamactl tune MODEL [--for INTENT] [--trials N] [--cpu-only] [--force] [--min-effective-tps TPS] [--min-prompt-tps TPS] [--min-gen-tps TPS] [--max-context TOKENS] [--benchmark {quick,normal,full}] [--set KEY=VALUE] [--keep-cache] [--keep-placement] [--keep-threads] [--guide \| --no-guide] [--run] [--yes]` | measure and compare a candidate; save it after acceptance |
 | `llamactl serve MODEL [--for INTENT] [--engine E] [--standalone [--port P]] [--lan \| --host ADDR] [--no-wait] [--no-activate]` | create a preset if missing, then serve it |

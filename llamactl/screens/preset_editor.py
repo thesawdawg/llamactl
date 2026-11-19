@@ -1,15 +1,18 @@
 """PresetEditor: full-screen editor for one preset (or the default profile) with live impact."""
 from __future__ import annotations
 
-from textual import on
+import asyncio
+
+from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import Screen
-from textual.widgets import Button, Collapsible, Footer, Header, Label, Static
+from textual.widgets import Button, Collapsible, Footer, Header, Label, Select, Static
 
 from .. import actions, schema
+from ..adapters import resolve_loras
 from ..calibration import Calibration
 from ..command import build_command, command_string, effective_profile, extra_setting_overrides, fit_conflict
 from ..config import Config, Profile
@@ -19,6 +22,7 @@ from ..goals import TuningGoals
 from ..guidance import context_guidance, launch_guidance
 from ..hardware import Host
 from ..intents import Intent
+from ..library import discover_models
 from ..placement import cpu_bytes, parse_overrides
 from ..planner import (estimate_budget, expert_ram_bytes, gpu_limit, placeholder_info,
                       verdict, verdict_label)
@@ -110,6 +114,8 @@ class PresetEditor(Screen[Profile | None]):
 
     def _disabled_reason(self, s: schema.Setting) -> str:
         """Why a field is disabled for this model/host, or ''."""
+        if self.info is None and s.key == "lora_scaled":
+            return "select a base model to attach a LoRA"
         if self.info is not None:
             if self.info.is_decision and s.group == Group.SAMPLING:
                 return "native decision probabilities use the model's head calibration, not text sampling"
@@ -133,6 +139,8 @@ class PresetEditor(Screen[Profile | None]):
                                              self.host, self._disabled_reason(s))
                             self.fields[s.key] = f
                             yield f
+                            if s.key == "lora_scaled" and self.info:
+                                yield Select([], prompt="Add a local LoRA adapter", id="local_lora")
                             if s.key == "override_tensor" and self._moe():
                                 h = (self.info or placeholder_info(0)).n_layer // 2
                                 with ButtonBar(id="ot_examples"):
@@ -161,6 +169,8 @@ class PresetEditor(Screen[Profile | None]):
         (and apply the plan when asked)."""
         self.sub_title = self.title_text
         self._recompute()
+        if self.info and self.engine == "llamacpp":
+            self._find_adapters()
         if self._moe():
             path = self.info.path
             self.app.run_bg(lambda: tensor_table(path), label="Reading the tensor list",
@@ -168,6 +178,30 @@ class PresetEditor(Screen[Profile | None]):
                             failed=self._tensors_failed, quiet=True)
         if self._apply_plan_on_open:
             self.action_apply_plan()
+
+    @work
+    async def _find_adapters(self) -> None:
+        """Populate the picker without blocking the UI thread during discovery."""
+        paths = await asyncio.to_thread(discover_models, self.cfg.model_dirs, adapters=True)
+        self.query_one("#local_lora", Select).set_options([(str(p), str(p)) for p in paths])
+
+    @on(Select.Changed, "#local_lora")
+    def _add_adapter(self, event: Select.Changed) -> None:
+        """Append the selected adapter to the editable list.
+
+        Args:
+            event: Selection from the local adapter picker.
+        """
+        if event.value is Select.NULL:
+            return
+        field = self.fields["lora_scaled"]
+        try:
+            value = ",".join(filter(None, (field.value, str(event.value))))
+            field.set_value(resolve_loras(value, self.info.architecture))
+        except ValueError as error:
+            self._say(str(error))
+        event.select.clear()
+        self._recompute()
 
     def _tensors_read(self, tensors: list[tuple[str, int]]) -> None:
         """The tensor table arrived: the -ot preview and simulated CPU bytes can fill in."""
@@ -310,6 +344,12 @@ class PresetEditor(Screen[Profile | None]):
         """Close with the edited profile when every field is valid."""
         self._recompute()
         if self.all_valid and not self.query_one("#save", Button).disabled:
+            if self._draft.lora_scaled and self.info and self.engine == "llamacpp":
+                try:
+                    resolve_loras(self._draft.lora_scaled, self.info.architecture)
+                except (ValueError, OSError) as error:
+                    self._say(str(error))
+                    return
             self.dismiss(self._draft)
 
     def action_cancel(self) -> None:

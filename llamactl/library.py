@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 from pathlib import Path
+from stat import S_ISREG
 
 from .config import Config, derive_alias
+from .gguf import artifact_identity
 
 MIN_MODEL_BYTES = 50 * 1024 * 1024
 MAX_LISTED = 12      # candidates named in a "not found" message
 
 
-def discover_models(dirs: list[str]) -> list[Path]:
+def discover_models(dirs: list[str], *, adapters: bool = False) -> list[Path]:
     """Find GGUF files in the given dirs, skipping vocab stubs and non-first shards.
 
     Args:
+        adapters: List LoRA GGUFs of any size instead of standalone models.
         dirs: Directories to scan recursively; missing ones are skipped.
 
     Returns:
@@ -25,7 +28,15 @@ def discover_models(dirs: list[str]) -> list[Path]:
             continue
         for p in root.rglob("*.gguf"):
             try:
-                if p.stat().st_size < MIN_MODEL_BYTES or "mmproj" in p.name:
+                stat = p.stat()
+                if not S_ISREG(stat.st_mode):
+                    continue
+                if not adapters and (stat.st_size < MIN_MODEL_BYTES or "mmproj" in p.name):
+                    continue
+                kind, subtype, _ = artifact_identity(p, stat.st_size, stat.st_mtime_ns)
+                if adapters and (kind, subtype) != ("adapter", "lora"):
+                    continue
+                if not adapters and kind == "adapter":
                     continue
             except OSError:
                 continue  # a concurrent deletion or dangling link is not a scan failure

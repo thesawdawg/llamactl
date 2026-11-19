@@ -116,3 +116,17 @@ def test_aliases_avoid_configured_ones() -> None:
     cfg.set_preset(str(ms[1]), Preset("custom", Profile()))      # /b/m.gguf owns alias "m"
     assert library.aliases_for(ms, cfg) == {ms[0]: "m-2", ms[1]: "m"}
     assert resolve_model("m", ms, cfg) == ms[1]
+
+
+def test_adapter_discovery_uses_header(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Large arbitrary-named adapters and tiny adapters both stay out of base discovery."""
+    from conftest import kv_str
+
+    small = tmp_path / "delta.gguf"
+    large = tmp_path / "custom.gguf"
+    data = gguf_blob([kv_str("adapter.type", "lora"), kv_str("general.type", "adapter")])
+    small.write_bytes(data)
+    large.write_bytes(data + bytes(1024))
+    monkeypatch.setattr(library, "MIN_MODEL_BYTES", len(data) + 1)
+    assert discover_models([str(tmp_path)]) == []
+    assert discover_models([str(tmp_path)], adapters=True) == [large, small]

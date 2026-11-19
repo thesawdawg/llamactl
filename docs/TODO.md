@@ -547,3 +547,12 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [ ] Owner: tune a MoE model for agent (CPU MoE drops, default goals pass), an 8B for speed
   (fastest at the target wins), `--min-effective-tps 200` (stops at the minimum, offers the
   closest), and a preset with an oversized context (pre-flight note, not a refusal)
+
+## Phase 51 - Base model attachments
+
+- [x] Discover local GGUF LoRAs separately from base models, including small adapters
+- [x] Inspect, attach, scale, combine and clear LoRAs per llama.cpp preset in the CLI and TUI
+- [x] Render attachments for standalone and gateway loads and track file dependencies
+- [x] Validate Qwen3.8-27B pi-LoRA at scale 1 and base-only inference on llama.cpp b12490 (CPU, scratch config)
+- [ ] Add control-vector discovery, scaled references and layer-range validation
+- [ ] Account for attachment memory in fit estimates using measured overhead

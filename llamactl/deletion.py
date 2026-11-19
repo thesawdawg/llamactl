@@ -145,12 +145,13 @@ class ModelDeletion:
             Referenced filenames. Malformed extra arguments cannot launch a server.
         """
         paths = [path for path in (profile.draft_model, profile.mmproj) if path]
+        paths.extend(model_arguments(["--lora-scaled", profile.lora_scaled]))
         try:
             pairs = extra_args_items(profile.extra_args)
         except ValueError:
             return paths
-        file_keys = {"m", "model", "md", "model-draft", "spec-draft-model", "mmproj"}
-        return paths + [value for key, value in pairs if key in file_keys]
+        return paths + model_arguments([("-" if key in ("m", "md") else "--") + key + "=" + value
+                                        for key, value in pairs])
 
     def check_unused(self, plan: DeletionPlan) -> None:
         """Refuse references from other presets and known running model instances.

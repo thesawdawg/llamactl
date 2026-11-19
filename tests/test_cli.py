@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from conftest import MINI_KVS, gguf_blob, kv_u32
+from conftest import MINI_KVS, gguf_blob, kv_str, kv_u32
 from fakes import FakeSupport
 from llamactl import cli, gateway, render, sessions
 from llamactl.calibration import Calibration
@@ -1527,3 +1527,33 @@ def test_docs_missing_site_is_a_cli_error(tmp_path: Path,
     monkeypatch.setattr(cli, "_docs_root", lambda: tmp_path)
     with pytest.raises(cli.CliError, match="missing"):
         cli._docs_server("127.0.0.1", 0)
+
+def test_adapters_workflow(world: SimpleNamespace, capsys: pytest.CaptureFixture[str]) -> None:
+    """Attach two local GGUFs to one preset, inspect the launch, then detach them."""
+    from llamactl.command import build_command, model_arguments
+
+    first = world.model_dir / "specialist one.gguf"
+    second = world.model_dir / "another.gguf"
+    for path in (first, second):
+        path.write_bytes(gguf_blob([kv_str("general.type", "adapter"), kv_str("adapter.type", "lora"),
+                                    kv_str("general.architecture", "testarch")]))
+    listed = world.run(capsys, "adapters", "qwen3")
+    assert listed.code == 0 and str(first) in listed.out and not world.cfg.models
+    assert world.run(capsys, "plan", "qwen3", "--save").code == 0
+    changed = world.run(capsys, "adapters", "qwen3", "--for", "speed",
+                        "--set", str(first), f"{second}:0.5")
+    assert changed.code == 0, changed.err
+    cfg = Config.load()
+    profile = cfg.preset(str(world.qwen), "speed").profile
+    assert not cfg.preset(str(world.qwen)).profile.lora_scaled
+    expected = f"{first}:1.0,{second}:0.5"
+    argv = build_command(cfg, str(world.qwen), profile, 8080)
+    assert argv[argv.index("--lora-scaled") + 1] == expected
+    assert model_arguments(argv) == [str(world.qwen), str(first), str(second)]
+    assert f"lora-scaled = {expected}" in gateway.render_presets(cfg)
+    for invalid in (str(world.qwen), f"{second}:nan", str(first) + "," + str(first)):
+        assert world.run(capsys, "adapters", "qwen3", "--for", "speed", "--set", invalid).code == 2
+        assert Config.load().preset(str(world.qwen), "speed").profile == profile
+    assert world.run(capsys, "adapters", "qwen3", "--for", "speed", "--clear").code == 0
+    assert "--lora-scaled" not in build_command(cfg, str(world.qwen),
+            Config.load().preset(str(world.qwen), "speed").profile, 8080)

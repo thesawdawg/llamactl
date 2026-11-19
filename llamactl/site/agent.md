@@ -331,7 +331,7 @@ Defaults mean "let llama.cpp decide". Field groups: memory (`cpu_only`, `ctx_siz
 `threads_batch`, `run_time_repack`, `attn_max_batch`, `offload_active_experts`,
 `fused_moe`, `cuda_params`), server (`host`, `port`, `api_key`, `parallel`,
 `cache_reuse`, `cont_batching`, `metrics`, `embedding`, `pooling`, `sleep_idle`,
-`alias`, `draft_model`, `mmproj`), sampling (`temp`, `top_k`, `top_p`, `min_p`,
+`alias`, `draft_model`, `mmproj`, `lora_scaled`), sampling (`temp`, `top_k`, `top_p`, `min_p`,
 `repeat_penalty`, `seed` — server defaults, clients may override), and `extra_args`
 (raw passthrough flags; must not restate typed fields or hold model-source/API-key-file
 flags when tuning).

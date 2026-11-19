@@ -1863,3 +1863,18 @@ expected to be faster.
 
 **Later.** Multi-GPU headroom is still checked on summed memory; a per-device check needs
 per-device measured VRAM.
+
+## 24. Base model attachments (phase 51)
+
+LoRA selection belongs to a llama.cpp model preset. Each reference identifies an external
+GGUF and its scale. Editing the ordered list invalidates the preset measurement and uses
+the existing next-load workflow. Library discovery reads artifact type metadata before
+offering a file as a base. Standalone command rendering and gateway INI rendering use
+the same setting. The user chooses the base checkpoint explicitly.
+
+For additional modifier types, start with control vectors. Discover their GGUF subtype,
+validate the base architecture and layer range, and render their own scaled option.
+Keep projector and draft-model references in their existing roles. Include each attachment
+type in dependency tracking and measurement identity. Extend memory planning with measured
+attachment overhead, then compare the same workload with and without each attachment.
+Runtime per-request switching would require a separate API workflow and capability check.
