@@ -18,6 +18,7 @@ from .. import cfgedit, hf, network
 from ..gateway import chat_sections
 from ..hardware import GiB
 from ..intents import INTENTS
+from ..theme import DEFAULT_THEME, THEMES
 from ..screens.prompt import PromptScreen
 from ..widgets.buttonbar import ButtonBar
 from ..widgets.folders import FolderList
@@ -74,6 +75,12 @@ class SettingsView(BaseView):
             return Horizontal(*kids, classes="row")
 
         with VerticalScroll(id="set_scroll"):
+            yield Label("Appearance", classes="section")
+            yield row("Colour theme", Select(
+                [("Signal  high contrast", "signal"), ("Soft  warmer, lower glare", "soft")],
+                allow_blank=False, id="theme", compact=True,
+                value=cfg.theme if cfg.theme in THEMES else DEFAULT_THEME),
+                "easier on the eyes for long reading; applies when saved")
             yield Label("llama.cpp", classes="section")
             yield row("Bin dir", Input(cfg.bin_dir, id="bin_dir", compact=True, validators=[
                 Function(self._bin_ok, "needs llama-server inside")]), "folder holding llama-server")
@@ -335,6 +342,7 @@ class SettingsView(BaseView):
         cfg.headroom_pct = int(self.query_one("#headroom_pct", Input).value)
         cfg.default_intent = str(self.query_one("#default_intent", Select).value)
         cfg.guide.model = str(self.query_one("#guide_model", Select).value)
+        cfg.theme = str(self.query_one("#theme", Select).value)
         g.host = self._form_host()
         g.port = int(self.query_one("#gw_port", Input).value)
         g.api_key = self.query_one("#gw_api_key", Input).value
@@ -357,6 +365,7 @@ class SettingsView(BaseView):
             a.poll_host()
         if cfg.model_dirs != before[1]:
             a.rescan()
+        a.apply_theme()
         a.config_changed()
         a.presets_changed(save=False)               # rewrite the preset file, reload a running gateway
         after = (g.host, g.port, g.api_key, g.models_max)

@@ -374,6 +374,10 @@ its reasoning, and applies only to the settings you review before trials launch 
 changes always ask first). Without a configured model or a running gateway the deterministic
 search simply proceeds as before; `--no-guide` skips it for one run, `--guide` requires it.
 
+Settings has a **Colour theme**: *Signal* (high contrast) or *Soft* (warm off-white text on a
+lifted dark background, less glare for long reading). The reader modal keeps its text column
+narrow (about 90 characters). The typeface itself belongs to your terminal.
+
 A finished tune's summary and tables are long, so **Read result** (key `R`) opens them in a
 full-width reader modal (Esc closes); the guide panel has the same **Read in full**.
 

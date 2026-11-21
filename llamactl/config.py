@@ -557,6 +557,7 @@ class Config:
     stacks: dict[str, StackSelection] = field(default_factory=dict)  # saved stack presets
     active_stack: str = ""                   # preset the gateway is restricted to ("" = all models)
     guide: GuideSettings = field(default_factory=GuideSettings)
+    theme: str = "signal"                        # colour theme (theme.THEMES)
     tui_engine: str = ""                         # engine the TUI is scoped to ("" = ask)
     engines: dict[str, EngineSettings] = field(default_factory=dict)   # named engine blocks
     generic_engines: list[dict] = field(default_factory=list)          # verbatim, phase 44
@@ -597,6 +598,7 @@ class Config:
                     and (s := StackSelection.from_dict(d)) is not None},
             active_stack=str(raw.get("active_stack", "")),
             guide=GuideSettings.from_dict(raw.get("guide") or {}),
+            theme=str(raw.get("theme", "signal")),
             tui_engine=str(raw.get("tui_engine", "")),
             engines={n: EngineSettings.from_dict(v) for n, v in raw_engines.items()
                      if n != "generic" and isinstance(n, str) and isinstance(v, dict)},
@@ -652,6 +654,7 @@ class Config:
         } | ({"stack": self.stack.to_dict()} if self.stack else {}) \
           | ({"stacks": {n: s.to_dict() for n, s in self.stacks.items()}} if self.stacks else {}) \
           | ({"active_stack": self.active_stack} if self.active_stack else {}) \
+          | ({"theme": self.theme} if self.theme != "signal" else {}) \
           | ({"tui_engine": self.tui_engine} if self.tui_engine else {}) \
           | ({"engines": self._engines_dict()} if self.engines or self.generic_engines else {})
 

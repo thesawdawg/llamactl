@@ -53,7 +53,7 @@ from .views.serving import ServingView
 from .views.settings import SettingsView
 from .views.usage import UsageView
 from .widgets import layout
-from .theme import SIGNAL
+from .theme import DEFAULT_THEME, THEMES
 from .widgets.gauges import ResourceGauges
 from .widgets.navbar import NavBar
 
@@ -190,9 +190,10 @@ class LlamaCtl(App):
                  which: Callable[[str], str | None] = shutil.which,
                  support: SupportChecker | None = None) -> None:
         super().__init__()
-        self.register_theme(SIGNAL)
-        self.theme = SIGNAL.name
+        for theme in THEMES.values():
+            self.register_theme(theme)
         self.cfg = cfg or Config.load()
+        self.apply_theme()
         self.calibration = calibration or Calibration.load()
         self.probe = probe or usage_mod.UsageProbe()
         self.store = store or SessionStore()
@@ -1359,6 +1360,11 @@ class LlamaCtl(App):
         if self.snapshot is not None:        # the Home card lists the gateway's problems
             for v in self.views.values():
                 v.on_serving(self.snapshot)
+
+    def apply_theme(self) -> None:
+        """Switch to the configured colour theme (the default when the name is unknown)."""
+        name = self.cfg.theme if self.cfg.theme in THEMES else DEFAULT_THEME
+        self.theme = THEMES[name].name
 
     def config_changed(self) -> None:
         """Tell every view that the settings were saved."""

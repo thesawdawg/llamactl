@@ -25,7 +25,7 @@ class ReaderScreen(ModalScreen[None]):
     BINDINGS = [Binding("escape", "close", "Close"), Binding("q", "close", "Close", show=False)]
     CSS = """
     ReaderScreen { align: center middle; }
-    ReaderScreen #rd_box { width: 95%; max-width: 120; height: 92%; padding: 0 2;
+    ReaderScreen #rd_box { width: 95%; max-width: 96; height: 92%; padding: 0 2;
         border: round $accent; background: $surface; }
     ReaderScreen #rd_title { text-style: bold; margin: 1 0 0 0; }
     ReaderScreen #rd_hint { color: $text-muted; }

@@ -45,3 +45,35 @@ SIGNAL = Theme(
         "on-live": ON_LIVE,
     },
 )
+
+SOFT = Theme(
+    name="a4-soft",
+    primary="#5fd6a4",
+    secondary="#6cc4d4",
+    accent="#a99fe8",
+    warning="#e6bd6a",
+    error="#e57f7f",
+    success="#5fd6a4",
+    foreground="#d6d2c8",
+    background="#16181d",
+    surface="#1d2026",
+    panel="#262a32",
+    boost="#262a32",
+    dark=True,
+    variables={
+        "text": "#d6d2c8",         # warm off-white instead of near-white: less glare
+        "text-muted": "#9da3ad",   # still readable for captions and hints
+        "line": "#323843",
+        "muted": "#9da3ad",
+        "faint": "#5d6472",
+        "sel": "#34314f",
+        "live-bg": "#12392b",
+        "live-fg": "#cfeee0",
+        "on-live": "#06251a",
+    },
+)
+
+THEMES: dict[str, Theme] = {"signal": SIGNAL, "soft": SOFT}
+"""Selectable colour themes by the name stored in ``Config.theme``."""
+
+DEFAULT_THEME = "signal"

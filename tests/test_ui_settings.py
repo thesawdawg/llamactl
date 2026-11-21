@@ -45,6 +45,7 @@ async def test_save_writes_gateway_settings_default_intent_and_reloads(
         sv.query_one("#default_intent", Select).value = "agent"
         alias = app.cfg.models[str(m)].alias
         sv.query_one("#guide_model", Select).value = alias     # the model's chat preset
+        sv.query_one("#theme", Select).value = "soft"
         assert sv.query_one("#gw_api_key", Input).password
         assert await wait_for(pilot, sv._fields_valid)
         await pilot.press("ctrl+s")
@@ -55,6 +56,7 @@ async def test_save_writes_gateway_settings_default_intent_and_reloads(
             "0.0.0.0", "s3cret", 2, 0, True)
         assert saved.default_intent == "agent" and saved.headroom_pct == 15
         assert saved.guide.model == alias
+        assert saved.theme == "soft" and app.theme == "a4-soft"
         assert await wait_for(pilot, lambda: gw.called("reload"))        # presets rewritten + reloaded
         msg = plain(sv.query_one("#set_msg", Static))
         assert "restarted" in msg and "host" in msg and "port" in msg and "API key" in msg
