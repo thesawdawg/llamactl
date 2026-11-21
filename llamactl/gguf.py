@@ -101,7 +101,15 @@ class ModelInfo:
         return self.pooling_type > 0 and not self.is_decision
 
 
-def _read_kv(fh: BinaryIO, *, identity_only: bool = False) -> dict:
+VOCAB_KEYS = frozenset({"tokenizer.ggml.model", "tokenizer.ggml.bos_token_id",
+                        "tokenizer.ggml.eos_token_id"})
+"""Tokenizer scalars `_read_kv(vocab=True)` keeps (the token list itself is only counted)."""
+
+TOKEN_COUNT = "tokenizer.ggml.tokens.count"
+"""Key under which `_read_kv(vocab=True)` stores the length of the token list."""
+
+
+def _read_kv(fh: BinaryIO, *, identity_only: bool = False, vocab: bool = False) -> dict:
     """Read all metadata key/value pairs from a positioned GGUF file handle.
 
     Numeric arrays are materialised only for non-tokenizer keys; string arrays
@@ -110,6 +118,7 @@ def _read_kv(fh: BinaryIO, *, identity_only: bool = False) -> dict:
     Args:
         fh: Binary file positioned after the kv_count field.
         identity_only: Collect only artifact identity strings for library discovery.
+        vocab: Also keep `VOCAB_KEYS` and the token count (`TOKEN_COUNT`).
 
     Returns:
         Dict of decoded metadata.
@@ -123,12 +132,14 @@ def _read_kv(fh: BinaryIO, *, identity_only: bool = False) -> dict:
         key = fh.read(klen).decode("utf-8", errors="replace")
         (vtype,) = struct.unpack("<I", fh.read(4))
         # anything outside tokenizer.* is cheap: general.*, {arch}.*, split.*
-        wanted = not key.startswith("tokenizer.")
+        wanted = not key.startswith("tokenizer.") or (vocab and key in VOCAB_KEYS)
         if identity_only:
             wanted = key in ("general.type", "adapter.type", "general.architecture")
         if vtype == _ARR:
             (etype,) = struct.unpack("<I", fh.read(4))
             (count,) = struct.unpack("<Q", fh.read(8))
+            if vocab and key == "tokenizer.ggml.tokens":
+                out[TOKEN_COUNT] = count
             if etype == _STR:
                 for _i in range(count):
                     (slen,) = struct.unpack("<Q", fh.read(8))
@@ -168,13 +179,15 @@ def _shards(path: Path) -> list[Path]:
     return sorted(path.parent.glob(f"{m['prefix']}-*-of-{m['total']}.gguf"))
 
 
-def _header(fh: BinaryIO, name: str, *, identity_only: bool = False) -> tuple[int, dict]:
+def _header(fh: BinaryIO, name: str, *, identity_only: bool = False,
+            vocab: bool = False) -> tuple[int, dict]:
     """Read magic, version, tensor count and the metadata kv block of a GGUF file.
 
     Args:
         fh: Binary file at position 0, left right after the kv block.
         name: File name for error messages.
         identity_only: Stop after identifying the artifact during discovery.
+        vocab: Keep the tokenizer summary (see `_read_kv`).
 
     Returns:
         (tensor_count, metadata dict).
@@ -188,7 +201,7 @@ def _header(fh: BinaryIO, name: str, *, identity_only: bool = False) -> tuple[in
     if version not in (2, 3):
         raise GGUFError(f"{name}: unsupported GGUF version {version}")
     (count,) = struct.unpack("<Q", fh.read(8))
-    return count, _read_kv(fh, identity_only=identity_only)
+    return count, _read_kv(fh, identity_only=identity_only, vocab=vocab)
 
 
 @lru_cache(maxsize=512)
@@ -239,6 +252,88 @@ def projector_identity(path: Path, size: int, mtime_ns: int) -> tuple[str, froze
     widths = frozenset(int(metadata[k]) for k in PROJECTION_KEYS
                        if isinstance(metadata.get(k), int) and metadata[k] > 0)
     return str(metadata.get("general.name", "")), widths
+
+
+VOCAB_SLACK = 128
+"""Token-count difference llama.cpp still accepts between a draft and its target model."""
+
+
+@dataclass(frozen=True)
+class Vocab:
+    """The tokenizer facts llama.cpp compares before it pairs a draft with a target model.
+
+    Attributes:
+        model: ``tokenizer.ggml.model`` (e.g. "gpt2", "llama").
+        size: Number of tokens.
+        bos: Begin-of-sequence token id, -1 when absent.
+        eos: End-of-sequence token id, -1 when absent.
+    """
+
+    model: str
+    size: int
+    bos: int = -1
+    eos: int = -1
+
+    def matches(self, other: Vocab) -> bool:
+        """Whether a draft with this vocabulary can propose tokens for `other`.
+
+        Args:
+            other: The other model's vocabulary.
+
+        Returns:
+            Same tokenizer type, token counts within `VOCAB_SLACK`, and the same special
+            tokens where both declare them. llama.cpp still compares the token texts on load.
+        """
+        return (self.model == other.model and abs(self.size - other.size) <= VOCAB_SLACK
+                and all(a == b or -1 in (a, b)
+                        for a, b in ((self.bos, other.bos), (self.eos, other.eos))))
+
+
+@dataclass(frozen=True)
+class Identity:
+    """What a local model is, enough to pair it as a speculative draft.
+
+    Attributes:
+        architecture: ``general.architecture``.
+        family: ``general.basename``, else ``general.name`` ("" when neither).
+        vocab: Its vocabulary, None when the header has no tokenizer.
+        generates: It generates text: no pooling head (embedding / reranker) and no native
+            decision head.
+    """
+
+    architecture: str
+    family: str
+    vocab: Vocab | None
+    generates: bool
+
+
+@lru_cache(maxsize=512)
+def model_identity(path: Path, size: int, mtime_ns: int) -> Identity | None:
+    """Read a model's architecture, family and vocabulary, caching repeated scans.
+
+    Args:
+        path: Local GGUF (first shard when split).
+        size: Current byte length for cache invalidation.
+        mtime_ns: Current modification time for cache invalidation.
+
+    Returns:
+        The identity, or None when the header cannot be read.
+    """
+    try:
+        with path.open("rb") as fh:
+            _, md = _header(fh, path.name, vocab=True)
+    except (GGUFError, OSError, struct.error, KeyError, OverflowError, ValueError):
+        return None
+    arch = str(md.get("general.architecture", ""))
+    vocab = (Vocab(str(md["tokenizer.ggml.model"]), int(md.get(TOKEN_COUNT, 0)),
+                   int(md.get("tokenizer.ggml.bos_token_id", -1)),
+                   int(md.get("tokenizer.ggml.eos_token_id", -1)))
+             if "tokenizer.ggml.model" in md else None)
+    pooling = md.get(f"{arch}.pooling_type")
+    head = (isinstance(pooling, int) and pooling > 0) or arch == "clef" or bool(
+        md.get(f"{arch}.decision.type"))
+    return Identity(arch, str(md.get("general.basename") or md.get("general.name") or ""),
+                    vocab, not head)
 
 
 def _tensor_sizes(path: Path) -> list[tuple[str, int]]:

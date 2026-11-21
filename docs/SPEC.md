@@ -1888,6 +1888,20 @@ refuses a mismatch), or when it declares no width. Those whose ``general.name`` 
 model's come first, marked. A pick replaces the single mmproj value; nothing is filled in
 without a pick.
 
+Draft models get the same picker. `gguf.model_identity` reads the architecture, family
+(``general.basename``, else ``general.name``) and a vocabulary summary: tokenizer type, token
+count and BOS/EOS ids, without materialising the token list. A local model is offered when
+it generates text (no pooling or decision head), its vocabulary matches (same tokenizer
+type, token counts within 128, same BOS/EOS where both declare them) and it is at most half
+the target's size. Draft-only architectures (EAGLE3, DFlash) are offered when their
+vocabulary matches or they carry none. Same-family drafts come first, then smallest first.
+The LoRA picker lists only adapters of the base's architecture. All pickers come from one
+table in the editor (setting, prompts, finder, how a pick combines with the field).
+
+Settings' tuning guide model is a drop-down of the served names of chat presets
+(`gateway.chat_sections`, sharing the gateway's section naming), plus Off and the configured
+name when no preset serves it.
+
 ## 25. Discover: What's new (phase 52)
 
 Discover's "What's new?" button (`n`) opens the `WhatsNew` modal: new Hugging Face repos that an

@@ -555,6 +555,9 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Render attachments for standalone and gateway loads and track file dependencies
 - [x] Validate Qwen3.8-27B pi-LoRA at scale 1 and base-only inference on llama.cpp b12490 (CPU, scratch config)
 - [x] Preset editor: pick a local mmproj that fits the model's width, same-name ones first
+- [x] Preset editor: pick a local draft model sharing the vocabulary; LoRA list filtered by architecture
+- [x] Settings: tuning guide model picked from the chat presets' served names
+- [ ] Owner: pick a draft for a model with a smaller same-family sibling, load it, compare speed
 - [ ] Owner: pick a projector for a vision model, save, load it and send an image
 - [ ] Add control-vector discovery, scaled references and layer-range validation
 - [ ] Account for attachment memory in fit estimates using measured overhead

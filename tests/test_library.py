@@ -149,5 +149,34 @@ def test_projectors_fit_the_model_width_and_same_name_comes_first(tmp_path: Path
     mine = projector("b-mmproj.gguf", "m", 4096)
     projector("c-wrong.gguf", "m", 2048)
     found = projectors_for([str(tmp_path)], _info())       # n_embd 4096, name "m"
-    assert [(p.path, p.same_name) for p in found] == [(mine, True), (other, False)]
+    assert [(c.path, c.match) for c in found] == [(mine, True), (other, False)]
     assert discover_models([str(tmp_path)]) == []
+
+
+def test_drafts_share_the_vocabulary_generate_text_and_are_small(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only small text models with the target's vocabulary are offered, same family first."""
+    from dataclasses import replace
+    from conftest import kv_arr_str, kv_str, kv_u32
+    from llamactl.adapters import drafts_for
+    from test_ui import _info
+
+    def model(file: str, family: str, tokenizer: str = "gpt2", extra: tuple = (),
+              pad: int = 0) -> Path:
+        path = tmp_path / file
+        path.write_bytes(gguf_blob([kv_str("general.architecture", "qwen"),
+                                    kv_str("general.basename", family),
+                                    kv_str("tokenizer.ggml.model", tokenizer),
+                                    kv_arr_str("tokenizer.ggml.tokens", ["a", "b", "c"]),
+                                    *extra]) + bytes(pad))
+        return path
+
+    monkeypatch.setattr(library, "MIN_MODEL_BYTES", 1)
+    target = model("target.gguf", "Qwen")
+    other = model("a-other.gguf", "Other")
+    same = model("b-same.gguf", "Qwen")
+    model("c-wrong-vocab.gguf", "Qwen", tokenizer="llama")
+    model("d-embed.gguf", "Qwen", extra=(kv_u32("qwen.pooling_type", 1),))
+    model("e-big.gguf", "Qwen", pad=6000)                    # over half the target
+    found = drafts_for([str(tmp_path)], replace(_info(), path=target, size=10_000))
+    assert [(c.path, c.match) for c in found] == [(same, True), (other, False)]

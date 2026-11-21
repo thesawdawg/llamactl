@@ -252,10 +252,17 @@ In Models, open the base model’s preset editor and expand **Server & API**. Ch
 preview before saving. Clearing the field detaches all adapters from that preset.
 Memory estimates currently cover the base model. Use tuning to measure an adapted preset.
 
+The LoRA list holds only adapters made for the model's architecture.
+
 A vision or audio model takes a projector (mmproj) the same way: under **mmproj**, choose
 **Choose a local projector**. The list holds the local projectors whose output width matches
 the model, marked ★ when they carry the model's name (shipped with it). Picking one replaces
 the field; clear the field to load the model text-only.
+
+For speculative decoding, **Choose a local draft model** under **Draft model** lists local
+text models that share the model's vocabulary and are at most half its size, same family (★)
+first, then smallest first. EAGLE3 and DFlash drafts are tagged "draft-only". llama.cpp still
+compares the token lists when it loads the pair.
 
 ## Command line
 
@@ -351,7 +358,8 @@ llamactl tune edge-model --cpu-only --run --min-effective-tps 0 --min-gen-tps 18
 ### Tuning guide
 
 Point `guide.model` at any served model (`llamactl config guide.model=qwen-chat@chat`, or
-**Tuning guide model** in Settings) and tuning asks it once for starting settings before the
+pick one of your chat presets under **Tuning guide model** in Settings; decision and
+embedding models are not offered, and a name set from the command line stays selectable) and tuning asks it once for starting settings before the
 measured search begins. The guide sees the model metadata, hardware digest, draft profile and
 goals, and that model's past tuning trials; it can look up the llamactl docs and
 `llama-server --help` output while deciding. Its proposal — profile changes, goal changes, and

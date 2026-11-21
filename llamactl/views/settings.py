@@ -1,18 +1,21 @@
 """SettingsView: llama.cpp folder, model folders, gateway, headroom, default intent, HF token."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
+from textual.css.query import NoMatches
 from textual.widget import Widget
 from textual.validation import Function, Integer, Number
 from textual.widgets import Button, Input, Label, Select, Static, Switch
 from rich.text import Text
 
 from .. import cfgedit, hf, network
+from ..gateway import chat_sections
 from ..hardware import GiB
 from ..intents import INTENTS
 from ..screens.prompt import PromptScreen
@@ -83,10 +86,10 @@ class SettingsView(BaseView):
                 [(i.label, i.key) for i in INTENTS], allow_blank=False, id="default_intent",
                 compact=True, value=cfg.default_intent if cfg.default_intent in intent_keys
                 else "chat"), "used when you do not pick one")
-            yield row("Tuning guide model", Input(
-                cfg.guide.model, id="guide_model", compact=True,
-                placeholder="alias or alias@preset"),
-                "served name the tune asks for starting settings; empty = off")
+            yield row("Tuning guide model", Select(
+                self._guide_options(cfg.guide.model), allow_blank=False, id="guide_model",
+                compact=True, value=cfg.guide.model),
+                "chat preset the tune asks for starting settings")
             yield Label("Gateway", classes="section")
             yield Static("Connection, capacity and idle changes apply after stopping and "
                          "starting the gateway. Model slots are configured per preset.",
@@ -161,6 +164,51 @@ class SettingsView(BaseView):
         self._refresh_urls()
         self.app.run_bg(network.wsl_mode, label="Checking WSL", group="wsl", exclusive=True,
                         done=self._wsl_known, quiet=True)
+
+    def _guide_options(self, current: str) -> list[tuple[str | Text, str]]:
+        """The tuning guide choices: off, each chat preset's served name, and `current`.
+
+        Args:
+            current: The configured name, kept as a choice even when no preset serves it
+                (e.g. an engine-prefixed route set with ``llamactl config``).
+
+        Returns:
+            (label, served name) options; "" is off.
+        """
+        options: list[tuple[str | Text, str]] = [("Off", "")]
+        for name, preset in chat_sections(self.app.cfg, self.app.infos.get):
+            options.append((Text(name) + Text(f"  {preset} preset", style="dim"), name))
+        if current and current not in {value for _, value in options}:
+            options.append((Text(current) + Text("  not a local preset", style="yellow"),
+                            current))
+        return options
+
+    def _refresh_guide(self) -> None:
+        """Rebuild the guide choices from the current presets, keeping the selection."""
+        try:
+            select = self.query_one("#guide_model", Select)
+        except NoMatches:
+            return                                  # not composed yet
+        current = str(select.value)
+        select.set_options(self._guide_options(current))
+        select.value = current
+
+    def on_activate(self) -> None:
+        """Presets may have changed since the form was built: refresh the guide choices."""
+        self._refresh_guide()
+        super().on_activate()
+
+    def on_scan_done(self) -> None:
+        """Every model header is read: decision and embedding models drop out of the guide."""
+        self._refresh_guide()
+
+    def on_presets_changed(self, paths: Iterable[str]) -> None:
+        """A preset was added, renamed or removed: refresh the guide choices.
+
+        Args:
+            paths: Models whose presets changed (unused: every choice is rebuilt).
+        """
+        self._refresh_guide()
 
     def _wsl_known(self, mode: str | None) -> None:
         """WSL detection finished: the Windows-RAM row only makes sense under WSL."""
@@ -280,7 +328,7 @@ class SettingsView(BaseView):
         cfg.gauge_interval = float(self.query_one("#gauge_interval", Input).value)
         cfg.headroom_pct = int(self.query_one("#headroom_pct", Input).value)
         cfg.default_intent = str(self.query_one("#default_intent", Select).value)
-        cfg.guide.model = self.query_one("#guide_model", Input).value.strip()
+        cfg.guide.model = str(self.query_one("#guide_model", Select).value)
         g.host = self._form_host()
         g.port = int(self.query_one("#gw_port", Input).value)
         g.api_key = self.query_one("#gw_api_key", Input).value

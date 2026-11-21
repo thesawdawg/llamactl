@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 
+from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -12,7 +16,7 @@ from textual.screen import Screen
 from textual.widgets import Button, Collapsible, Footer, Header, Label, Select, Static
 
 from .. import actions, schema
-from ..adapters import projectors_for, resolve_loras
+from ..adapters import Choice, drafts_for, loras_for, projectors_for, resolve_loras
 from ..calibration import Calibration
 from ..command import build_command, command_string, effective_profile, extra_setting_overrides, fit_conflict
 from ..config import Config, Profile
@@ -22,7 +26,6 @@ from ..goals import TuningGoals
 from ..guidance import context_guidance, launch_guidance
 from ..hardware import Host
 from ..intents import Intent
-from ..library import discover_models
 from ..placement import cpu_bytes, parse_overrides
 from ..planner import (estimate_budget, expert_ram_bytes, gpu_limit, placeholder_info,
                       verdict, verdict_label)
@@ -33,6 +36,79 @@ from ..widgets.budget import BudgetPanel
 from ..widgets.buttonbar import ButtonBar
 from ..widgets.field import SettingField
 from .help import GuideScreen, HelpPanel
+
+@dataclass(frozen=True)
+class Picker:
+    """A drop-down of local files under one setting field.
+
+    Attributes:
+        key: The setting it fills.
+        id: The Select's widget id.
+        prompt: Shown while it has choices.
+        empty: Shown (disabled) when no local file fits the model.
+        mark: Tag of a choice that belongs to the model (`Choice.match`).
+        find: Lists the choices: (model dirs, model info) -> choices.
+        combine: The new field value from (current value, picked path, model info); raises
+            ValueError to refuse the pick. None replaces the value with the picked path.
+    """
+
+    key: str
+    id: str
+    prompt: str
+    empty: str
+    mark: str
+    find: Callable[[list[str], ModelInfo], list[Choice]]
+    combine: Callable[[str, str, ModelInfo], str] | None = None
+
+
+def add_lora(current: str, picked: str, info: ModelInfo) -> str:
+    """Append a picked adapter to the LoRA list, validated against the base.
+
+    Args:
+        current: The field's adapter list.
+        picked: The picked adapter path.
+        info: The base model.
+
+    Returns:
+        The validated list with explicit scales.
+
+    Raises:
+        ValueError: The adapter is unreadable, repeated or made for another architecture.
+    """
+    return resolve_loras(",".join(filter(None, (current, picked))), info.architecture)
+
+
+PICKERS: dict[str, Picker] = {p.key: p for p in (
+    Picker("draft_model", "local_draft", "Choose a local draft model",
+           "No smaller local model shares this vocabulary",
+           "same family", drafts_for),
+    Picker("lora_scaled", "local_lora", "Add a local LoRA adapter",
+           "No local LoRA adapter is made for this architecture", "", loras_for, add_lora),
+    Picker("mmproj", "local_mmproj", "Choose a local projector",
+           "No local projector fits this model", "same model", projectors_for),
+)}
+"""Pickers by the setting they fill; each shows only with a model and its field."""
+
+
+def choice_label(choice: Choice, mark: str) -> Text:
+    """A picker option: file name, then size and folder dimmed, then its tags.
+
+    Args:
+        choice: The local file.
+        mark: Tag for a choice that belongs to the model.
+
+    Returns:
+        The option label.
+    """
+    folder = str(choice.path.parent).replace(str(Path.home()), "~", 1)
+    label = Text(choice.path.name)
+    label.append(f"  {human(choice.size)} \u00b7 {folder}", style="dim")
+    if choice.match and mark:
+        label.append(f"  \u2605 {mark}", style="green")
+    if choice.note:
+        label.append(f"  {choice.note}", style="yellow")
+    return label
+
 
 GROUP_TITLES = {Group.MEMORY: "Memory & offload", Group.SAMPLING: "Sampling",
                 Group.SERVER: "Server & API", Group.GENERAL: "Extra"}
@@ -139,11 +215,9 @@ class PresetEditor(Screen[Profile | None]):
                                              self.host, self._disabled_reason(s))
                             self.fields[s.key] = f
                             yield f
-                            if s.key == "lora_scaled" and self.info:
-                                yield Select([], prompt="Add a local LoRA adapter", id="local_lora")
-                            if s.key == "mmproj" and self.info:
-                                yield Select([], prompt="Looking for local projectors...",
-                                             id="local_mmproj", disabled=True)
+                            if self.info and (picker := PICKERS.get(s.key)):
+                                yield Select([], prompt="Looking for local files...",
+                                             id=picker.id, classes="picker", disabled=True)
                             if s.key == "override_tensor" and self._moe():
                                 h = (self.info or placeholder_info(0)).n_layer // 2
                                 with ButtonBar(id="ot_examples"):
@@ -172,10 +246,8 @@ class PresetEditor(Screen[Profile | None]):
         (and apply the plan when asked)."""
         self.sub_title = self.title_text
         self._recompute()
-        if self.info and self.engine == "llamacpp":
-            self._find_adapters()
-        if self.info and "mmproj" in self.fields:
-            self._find_projectors()
+        if self.info:
+            self._find_choices()
         if self._moe():
             path = self.info.path
             self.app.run_bg(lambda: tensor_table(path), label="Reading the tensor list",
@@ -185,47 +257,31 @@ class PresetEditor(Screen[Profile | None]):
             self.action_apply_plan()
 
     @work
-    async def _find_adapters(self) -> None:
-        """Populate the picker without blocking the UI thread during discovery."""
-        paths = await asyncio.to_thread(discover_models, self.cfg.model_dirs, kind="lora")
-        self.query_one("#local_lora", Select).set_options([(str(p), str(p)) for p in paths])
+    async def _find_choices(self) -> None:
+        """Fill every picker shown, scanning the model folders off the UI thread."""
+        dirs, info = list(self.cfg.model_dirs), self.info
+        shown = [p for p in PICKERS.values() if p.key in self.fields]
+        found = await asyncio.to_thread(lambda: [p.find(dirs, info) for p in shown])
+        for picker, choices in zip(shown, found):
+            select = self.query_one(f"#{picker.id}", Select)
+            select.prompt = picker.prompt if choices else picker.empty
+            select.set_options([(choice_label(c, picker.mark), str(c.path)) for c in choices])
+            select.disabled = not choices
 
-    @work
-    async def _find_projectors(self) -> None:
-        """Offer the local projectors that fit the model, read off the UI thread."""
-        found = await asyncio.to_thread(projectors_for, self.cfg.model_dirs, self.info)
-        picker = self.query_one("#local_mmproj", Select)
-        picker.prompt = ("Choose a local projector" if found
-                         else "No local projector fits this model")
-        picker.set_options([(p.label, str(p.path)) for p in found])
-        picker.disabled = not found
-
-    @on(Select.Changed, "#local_mmproj")
-    def _pick_projector(self, event: Select.Changed) -> None:
-        """Put the selected projector in the mmproj field (a model takes one).
+    @on(Select.Changed, ".picker")
+    def _picked(self, event: Select.Changed) -> None:
+        """Put the picked file in its field (`Picker.combine` decides how).
 
         Args:
-            event: Selection from the local projector picker.
+            event: Selection from one of the pickers.
         """
         if event.value is Select.NULL:
             return
-        self.fields["mmproj"].set_value(str(event.value))
-        event.select.clear()
-        self._recompute()
-
-    @on(Select.Changed, "#local_lora")
-    def _add_adapter(self, event: Select.Changed) -> None:
-        """Append the selected adapter to the editable list.
-
-        Args:
-            event: Selection from the local adapter picker.
-        """
-        if event.value is Select.NULL:
-            return
-        field = self.fields["lora_scaled"]
+        picker = next(p for p in PICKERS.values() if p.id == event.select.id)
+        field = self.fields[picker.key]
         try:
-            value = ",".join(filter(None, (field.value, str(event.value))))
-            field.set_value(resolve_loras(value, self.info.architecture))
+            field.set_value(picker.combine(str(field.value or ""), str(event.value), self.info)
+                            if picker.combine else str(event.value))
         except ValueError as error:
             self._say(str(error))
         event.select.clear()

@@ -37,10 +37,13 @@ class Support(StrEnum):
     UNKNOWN = "unknown"          # nothing could be checked; treated as ok
 
 
+DRAFT_ONLY_ARCHS = frozenset({"eagle3", "dflash"})
+"""Architectures that only run as a speculative draft beside a target model."""
+
 # Architectures llama.cpp builds but that are not standalone text models: mmproj projectors,
 # draft-only models, audio/TTS decoders.
-NOT_LLM_ARCHS = frozenset({"clip", "eagle3", "dflash", "wavtokenizer-dec", "qwen3tts",
-                           "pockettts"})
+NOT_LLM_ARCHS = DRAFT_ONLY_ARCHS | frozenset({"clip", "wavtokenizer-dec", "qwen3tts",
+                                              "pockettts"})
 
 UPSTREAM_URL = ("https://raw.githubusercontent.com/ggml-org/llama.cpp/master/src/"
                 "llama-arch.cpp")

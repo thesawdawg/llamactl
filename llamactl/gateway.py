@@ -26,8 +26,9 @@ import httpx
 
 from . import network
 from .command import check_ini_value, preset_items
-from .config import (CONFIG_DIR, LOG_DIR, PRESET_SEP, Config, derive_alias,
+from .config import (CONFIG_DIR, LOG_DIR, PRESET_SEP, Config, ModelEntry, derive_alias,
                      write_private_json)
+from .gguf import ModelInfo
 from .sessions import pid_alive, port_free
 
 STATE_FILE = CONFIG_DIR / "gateway.json"
@@ -132,6 +133,46 @@ def _section(name: str, model: Path, items: list[tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def section_names(alias: str, ent: ModelEntry) -> list[tuple[str, str]]:
+    """The gateway sections of one model's presets: the active one under the bare alias.
+
+    Args:
+        alias: The model's alias.
+        ent: The model's config entry (at least one preset).
+
+    Returns:
+        (section name, preset name) pairs, the active preset first.
+    """
+    active = ent.active if ent.active in ent.presets else sorted(ent.presets)[0]
+    order = [active] + sorted(n for n in ent.presets if n != active)
+    return [(alias if p == active else f"{alias}{PRESET_SEP}{p}", p) for p in order]
+
+
+def chat_sections(cfg: Config, info_of: Callable[[str], ModelInfo | None]
+                  ) -> list[tuple[str, str]]:
+    """Served names of the presets that can answer a chat request, by alias.
+
+    Decision and embedding models are left out (they return no text); a model whose
+    metadata is not known yet is kept.
+
+    Args:
+        cfg: The config.
+        info_of: Cached metadata of a model file (by its config path), None when unknown.
+
+    Returns:
+        (served name, preset name) pairs.
+    """
+    out: list[tuple[str, str]] = []
+    for path, ent in sorted(cfg.models.items(), key=lambda kv: kv[1].alias):
+        if not ent.presets or not Path(path).is_file():
+            continue
+        info = info_of(path)
+        if info is not None and (info.is_decision or info.is_embedding):
+            continue
+        out.extend(section_names(ent.alias or derive_alias(path, set()), ent))
+    return out
+
+
 def render_presets(cfg: Config, models: list[Path] | None = None,
                    problems: list[str] | None = None,
                    blocked: dict[str, str] | None = None) -> str:
@@ -170,10 +211,7 @@ def render_presets(cfg: Config, models: list[Path] | None = None,
             if problems is not None:
                 problems.append(line)
             continue
-        active = ent.active if ent.active in ent.presets else sorted(ent.presets)[0]
-        order = [active] + sorted(n for n in ent.presets if n != active)
-        for pname in order:
-            section = alias if pname == active else f"{alias}{PRESET_SEP}{pname}"
+        for section, pname in section_names(alias, ent):
             try:
                 if why := _name_problem(section):
                     raise ValueError(f"section name is {why}")
