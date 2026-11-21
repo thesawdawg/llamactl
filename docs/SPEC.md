@@ -588,7 +588,8 @@ Six views in a sidebar shell (shell, gauges and status bar carry over from v1):
    counterpart of `llamactl stats`.
 5. **Discover** - Hugging Face search and download (carried over). File lists mark the largest
    quant whose weights fully fit the GPU (weights only, KV unknown); after a download the intent
-   picker opens.
+   picker opens; "What's new?" lists new repos that fit
+   (section 25).
 6. **Settings** - llama.cpp path, model dirs, gateway settings, headroom, HF token, default
    intent.
 
@@ -1878,3 +1879,34 @@ Keep projector and draft-model references in their existing roles. Include each 
 type in dependency tracking and measurement identity. Extend memory planning with measured
 attachment overhead, then compare the same workload with and without each attachment.
 Runtime per-request switching would require a separate API workflow and capability check.
+
+## 25. Discover: What's new (phase 52)
+
+Discover's "What's new?" button (`n`) opens the `WhatsNew` modal: new Hugging Face repos that an
+enabled engine can serve and whose files fit this host. `whatsnew.py` is the core (no Textual),
+`screens/whats_new.py` the modal.
+
+- **Feeds** are tabs, each a Hub ordering (descending): *Updated* (`lastModified`, shown first),
+  *Uploaded* (`createdAt`) and *Trending* (`trendingScore`). A tab loads the first time it shows;
+  a failed load retries on the next visit.
+- **Sources** map engine families to the repos they serve: a Hub filter tag plus the accepted
+  `pipeline_tag` values ("" accepts repos without one). The first source is GGUF text (tag
+  `gguf`; text generation, image-text-to-text, embedding and ranking pipelines) for llama.cpp,
+  ik_llama.cpp, KoboldCpp and Ollama. Image (sd.cpp) and audio (whisper.cpp, audio.cpp) engines
+  get their own entries later. A source is fetched when any of its engines is enabled
+  (`enabled_engines`: config blocks with `enabled`, plus llama.cpp unless its block disables it);
+  with none, the modal says which engines have a feed.
+- **Fit**: `hf.latest` lists `FETCH` (40) repos per source; each repo's files are listed
+  (`hf.list_gguf`, `WORKERS` at once) and judged weights only by `discover.rank_files`,
+  skipping projectors and vocab stubs (`library.is_model_file`). A repo stays when a file's
+  verdict is not `NO`; its best file is the largest fully on GPU, else the largest that fits.
+  A repo whose file listing fails is dropped, not the feed.
+- **Architecture**: a repo whose `gguf.architecture` the support check calls `not_llm`
+  (projector, draft, audio) or `unsupported` is dropped before its files are listed; `update`
+  stays, marked red as in Discover.
+- **Rows**: repo (gated marked, long names cut), fit verdict (★ when all on GPU), best file,
+  size, params, arch, date (created for Uploaded, else updated), downloads, likes; the fit comes
+  first so a narrow terminal still shows it. The modal opens only once the host is detected.
+- **Pick**: Enter (or "Open in Discover") closes the modal, fills Discover's repo list with the
+  tab's repos, moves to the picked one and lists its files, so the best-fit marker, the
+  architecture confirmation and the download flow are Discover's own.

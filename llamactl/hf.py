@@ -55,16 +55,56 @@ def _check(r: httpx.Response, repo: str = "") -> None:
     r.raise_for_status()
 
 
-def search(query: str, token: str | None, limit: int = 30) -> list[dict]:
-    """Search GGUF model repos, most downloaded first."""
+REPO_FIELDS = ("downloads", "likes", "gguf", "gated", "lastModified", "createdAt", "pipeline_tag")
+"""Repo fields every listing asks the Hub to include (``expand[]``)."""
+
+
+def _list_models(params: list[tuple[str, str | int]], token: str | None, what: str) -> list[dict]:
+    """One ``/api/models`` listing with the shared `REPO_FIELDS` expanded.
+
+    Args:
+        params: Query parameters (search, filter, sort, limit ...).
+        token: HF token, or None for public repos only.
+        what: What the listing is for, used in the error message ("Search").
+
+    Returns:
+        The repos as the Hub returns them.
+
+    Raises:
+        HFError: The request failed or the Hub refused it.
+    """
     try:
         r = httpx.get(f"{HF_URL}/api/models", headers=_headers(token), timeout=15,
-                      params=[("search", query), ("filter", "gguf"), ("sort", "downloads"), ("limit", limit),
-                        *[("expand[]", f) for f in ("downloads", "likes", "gguf", "gated", "lastModified")]])
+                      params=[*params, *[("expand[]", f) for f in REPO_FIELDS]])
         _check(r)
     except httpx.HTTPError as e:
-        raise HFError(f"Search failed: {e}") from e
+        raise HFError(f"{what} failed: {e}") from e
     return r.json()
+
+
+def search(query: str, token: str | None, limit: int = 30) -> list[dict]:
+    """Search GGUF model repos, most downloaded first."""
+    return _list_models([("search", query), ("filter", "gguf"), ("sort", "downloads"),
+                         ("limit", limit)], token, "Search")
+
+
+def latest(sort: str, token: str | None, limit: int = 30, tag: str = "gguf") -> list[dict]:
+    """The newest repos carrying `tag`, ordered by `sort` (descending).
+
+    Args:
+        sort: Hub sort key: "lastModified", "createdAt" or "trendingScore".
+        token: HF token, or None for public repos only.
+        limit: Repos to return.
+        tag: Hub filter tag the repos must carry ("gguf").
+
+    Returns:
+        The repos, the same shape `search` returns.
+
+    Raises:
+        HFError: The request failed or the Hub refused it.
+    """
+    return _list_models([("filter", tag), ("sort", sort), ("direction", -1), ("limit", limit)],
+                        token, "Listing new models")
 
 
 def quant_of(path: str) -> str:

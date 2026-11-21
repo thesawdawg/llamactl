@@ -11,6 +11,19 @@ MIN_MODEL_BYTES = 50 * 1024 * 1024
 MAX_LISTED = 12      # candidates named in a "not found" message
 
 
+def is_model_file(name: str, size: int) -> bool:
+    """True for a GGUF that can be a standalone model: not a vocab stub, not a projector.
+
+    Args:
+        name: File name.
+        size: Size in bytes.
+
+    Returns:
+        Whether the file can be a model on its own.
+    """
+    return size >= MIN_MODEL_BYTES and "mmproj" not in name
+
+
 def discover_models(dirs: list[str], *, adapters: bool = False) -> list[Path]:
     """Find GGUF files in the given dirs, skipping vocab stubs and non-first shards.
 
@@ -31,7 +44,7 @@ def discover_models(dirs: list[str], *, adapters: bool = False) -> list[Path]:
                 stat = p.stat()
                 if not S_ISREG(stat.st_mode):
                     continue
-                if not adapters and (stat.st_size < MIN_MODEL_BYTES or "mmproj" in p.name):
+                if not adapters and not is_model_file(p.name, stat.st_size):
                     continue
                 kind, subtype, _ = artifact_identity(p, stat.st_size, stat.st_mtime_ns)
                 if adapters and (kind, subtype) != ("adapter", "lora"):

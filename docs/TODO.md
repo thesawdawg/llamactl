@@ -556,3 +556,12 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Validate Qwen3.8-27B pi-LoRA at scale 1 and base-only inference on llama.cpp b12490 (CPU, scratch config)
 - [ ] Add control-vector discovery, scaled references and layer-range validation
 - [ ] Account for attachment memory in fit estimates using measured overhead
+
+## Phase 52 - Discover: What's new (SPEC 25)
+
+- [x] `hf.latest` feeds (updated, uploaded, trending) sharing the search request code
+- [x] Per-engine sources; only enabled engines' repos are fetched (GGUF text first)
+- [x] Fit check from file sizes, weights only, projectors skipped; repos with no fitting file hidden
+- [x] "What's new?" modal with Updated / Uploaded / Trending tabs; a pick opens the repo in Discover
+- [ ] Sources for sd.cpp (text-to-image), whisper.cpp and audio.cpp repos
+- [ ] Owner: open What's new on each tab, pick a model, download its best fit

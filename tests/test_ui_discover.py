@@ -263,3 +263,28 @@ async def test_an_unreadable_download_is_reported_not_offered(
         await download(pilot, app, "junk.gguf")
         assert await wait_for(pilot, lambda: "cannot read the GGUF header" in app._last_failure)
         assert not isinstance(app.screen, IntentPicker)
+
+
+async def test_whats_new_lists_fitting_repos_and_opens_the_pick_in_discover(
+        ui_env: SimpleNamespace, monkeypatch) -> None:
+    from llamactl.screens.whats_new import WhatsNew
+    fake_hf(monkeypatch, ui_env)
+    monkeypatch.setattr(hf, "latest", lambda sort, token, limit=30, tag="gguf": [
+        {"id": "org/new", "pipeline_tag": "text-generation", "lastModified": "2026-11-20",
+         "gguf": {"total": int(8e9), "architecture": "qwen3"}},
+        {"id": "org/tts", "pipeline_tag": "text-to-speech"}])
+    app = make_app(ui_env)
+    async with app.run_test(size=SIZE) as pilot:
+        assert await wait_for(pilot, lambda: app.host.ram_total > 0)
+        app.screen.set_focus(None)
+        await pilot.press("5")
+        await pilot.click("#hf_new")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, WhatsNew))
+        t = app.screen.query_one("#wn_t_updated", DataTable)
+        assert await wait_for(pilot, lambda: t.row_count == 1)
+        assert "org/new" in str(t.get_row_at(0)[0]) and "Q8_0" in str(t.get_row_at(0)[2])
+        t.focus()
+        await pilot.press("enter")
+        hv = app.views["discover"]
+        assert await wait_for(pilot, lambda: hv.repo == "org/new" and len(hv.fits) == 4)
+        assert not isinstance(app.screen, WhatsNew)
