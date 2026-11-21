@@ -12,7 +12,7 @@ from textual.screen import Screen
 from textual.widgets import Button, Collapsible, Footer, Header, Label, Select, Static
 
 from .. import actions, schema
-from ..adapters import resolve_loras
+from ..adapters import projectors_for, resolve_loras
 from ..calibration import Calibration
 from ..command import build_command, command_string, effective_profile, extra_setting_overrides, fit_conflict
 from ..config import Config, Profile
@@ -141,6 +141,9 @@ class PresetEditor(Screen[Profile | None]):
                             yield f
                             if s.key == "lora_scaled" and self.info:
                                 yield Select([], prompt="Add a local LoRA adapter", id="local_lora")
+                            if s.key == "mmproj" and self.info:
+                                yield Select([], prompt="Looking for local projectors...",
+                                             id="local_mmproj", disabled=True)
                             if s.key == "override_tensor" and self._moe():
                                 h = (self.info or placeholder_info(0)).n_layer // 2
                                 with ButtonBar(id="ot_examples"):
@@ -171,6 +174,8 @@ class PresetEditor(Screen[Profile | None]):
         self._recompute()
         if self.info and self.engine == "llamacpp":
             self._find_adapters()
+        if self.info and "mmproj" in self.fields:
+            self._find_projectors()
         if self._moe():
             path = self.info.path
             self.app.run_bg(lambda: tensor_table(path), label="Reading the tensor list",
@@ -182,8 +187,31 @@ class PresetEditor(Screen[Profile | None]):
     @work
     async def _find_adapters(self) -> None:
         """Populate the picker without blocking the UI thread during discovery."""
-        paths = await asyncio.to_thread(discover_models, self.cfg.model_dirs, adapters=True)
+        paths = await asyncio.to_thread(discover_models, self.cfg.model_dirs, kind="lora")
         self.query_one("#local_lora", Select).set_options([(str(p), str(p)) for p in paths])
+
+    @work
+    async def _find_projectors(self) -> None:
+        """Offer the local projectors that fit the model, read off the UI thread."""
+        found = await asyncio.to_thread(projectors_for, self.cfg.model_dirs, self.info)
+        picker = self.query_one("#local_mmproj", Select)
+        picker.prompt = ("Choose a local projector" if found
+                         else "No local projector fits this model")
+        picker.set_options([(p.label, str(p.path)) for p in found])
+        picker.disabled = not found
+
+    @on(Select.Changed, "#local_mmproj")
+    def _pick_projector(self, event: Select.Changed) -> None:
+        """Put the selected projector in the mmproj field (a model takes one).
+
+        Args:
+            event: Selection from the local projector picker.
+        """
+        if event.value is Select.NULL:
+            return
+        self.fields["mmproj"].set_value(str(event.value))
+        event.select.clear()
+        self._recompute()
 
     @on(Select.Changed, "#local_lora")
     def _add_adapter(self, event: Select.Changed) -> None:

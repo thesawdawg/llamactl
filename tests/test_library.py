@@ -129,4 +129,25 @@ def test_adapter_discovery_uses_header(tmp_path: Path, monkeypatch: pytest.Monke
     large.write_bytes(data + bytes(1024))
     monkeypatch.setattr(library, "MIN_MODEL_BYTES", len(data) + 1)
     assert discover_models([str(tmp_path)]) == []
-    assert discover_models([str(tmp_path)], adapters=True) == [large, small]
+    assert discover_models([str(tmp_path)], kind="lora") == [large, small]
+
+
+def test_projectors_fit_the_model_width_and_same_name_comes_first(tmp_path: Path) -> None:
+    """A projector of another width is hidden; the one shipped with the model leads."""
+    from conftest import kv_str, kv_u32
+    from llamactl.adapters import projectors_for
+    from test_ui import _info
+
+    def projector(file: str, name: str, width: int) -> Path:
+        path = tmp_path / file
+        path.write_bytes(gguf_blob([kv_str("general.architecture", "clip"),
+                                    kv_str("general.type", "mmproj"), kv_str("general.name", name),
+                                    kv_u32("clip.vision.projection_dim", width)]))
+        return path
+
+    other = projector("a-other.gguf", "x", 4096)
+    mine = projector("b-mmproj.gguf", "m", 4096)
+    projector("c-wrong.gguf", "m", 2048)
+    found = projectors_for([str(tmp_path)], _info())       # n_embd 4096, name "m"
+    assert [(p.path, p.same_name) for p in found] == [(mine, True), (other, False)]
+    assert discover_models([str(tmp_path)]) == []

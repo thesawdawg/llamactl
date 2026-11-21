@@ -554,6 +554,8 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Inspect, attach, scale, combine and clear LoRAs per llama.cpp preset in the CLI and TUI
 - [x] Render attachments for standalone and gateway loads and track file dependencies
 - [x] Validate Qwen3.8-27B pi-LoRA at scale 1 and base-only inference on llama.cpp b12490 (CPU, scratch config)
+- [x] Preset editor: pick a local mmproj that fits the model's width, same-name ones first
+- [ ] Owner: pick a projector for a vision model, save, load it and send an image
 - [ ] Add control-vector discovery, scaled references and layer-range validation
 - [ ] Account for attachment memory in fit estimates using measured overhead
 

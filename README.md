@@ -252,6 +252,11 @@ In Models, open the base model’s preset editor and expand **Server & API**. Ch
 preview before saving. Clearing the field detaches all adapters from that preset.
 Memory estimates currently cover the base model. Use tuning to measure an adapted preset.
 
+A vision or audio model takes a projector (mmproj) the same way: under **mmproj**, choose
+**Choose a local projector**. The list holds the local projectors whose output width matches
+the model, marked ★ when they carry the model's name (shipped with it). Picking one replaces
+the field; clear the field to load the model text-only.
+
 ## Command line
 
 Models are named by alias, file stem or unique substring. The alias is the lower-cased file

@@ -330,3 +330,23 @@ async def test_select_local_lora(tmp_path: Path) -> None:
         app.editor.action_save()
         await pilot.pause()
         assert app.result.lora_scaled == f"{adapter}:1.0"
+
+
+async def test_select_local_projector(tmp_path: Path) -> None:
+    """Picking a discovered projector fills the mmproj field and the saved preset."""
+    from textual.widgets import Select
+    from conftest import gguf_blob, kv_str, kv_u32
+
+    proj = tmp_path / "mmproj-F16.gguf"
+    proj.write_bytes(gguf_blob([kv_str("general.architecture", "clip"), kv_str("general.name", "m"),
+                                kv_u32("clip.vision.projection_dim", 4096)]))
+    app = _App(PresetEditor(Config(model_dirs=[str(tmp_path)]), Profile(), _host(), _info(), "chat"))
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        picker = app.editor.query_one("#local_mmproj", Select)
+        assert not picker.disabled
+        picker.value = str(proj)
+        assert await _wait(pilot, lambda: app.editor._draft.mmproj == str(proj))
+        app.editor.action_save()
+        await pilot.pause()
+        assert app.result.mmproj == str(proj)

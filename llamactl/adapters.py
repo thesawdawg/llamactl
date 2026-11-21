@@ -1,11 +1,58 @@
-"""Resolve per-preset llama.cpp LoRA attachments."""
+"""Resolve per-preset attachments: llama.cpp LoRA adapters and multimodal projectors."""
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 from .command import check_ini_value
-from .gguf import artifact_identity
+from .gguf import ModelInfo, artifact_identity, projector_identity
+from .library import discover_models
+
+
+@dataclass(frozen=True)
+class Projector:
+    """A local mmproj GGUF that can pair with a model.
+
+    Attributes:
+        path: The projector file.
+        same_name: Its ``general.name`` matches the model's, i.e. it was shipped with it.
+    """
+
+    path: Path
+    same_name: bool
+
+    @property
+    def label(self) -> str:
+        """The picker label: the path, marked when the names match."""
+        return f"{self.path}  \u2605 same model name" if self.same_name else str(self.path)
+
+
+def projectors_for(dirs: list[str], info: ModelInfo) -> list[Projector]:
+    """Local projectors whose output width fits `info`, those named like it first.
+
+    llama.cpp refuses a projector whose output width differs from the text model's embedding
+    width, so those are left out. A projector that declares no width is kept: only loading
+    it can tell.
+
+    Args:
+        dirs: Model directories to scan.
+        info: The model the projector would feed.
+
+    Returns:
+        Compatible projectors, same-name ones first, then by path.
+    """
+    found: list[Projector] = []
+    for path in discover_models(dirs, kind="mmproj"):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue  # deleted since the scan
+        name, widths = projector_identity(path, stat.st_size, stat.st_mtime_ns)
+        if widths and info.n_embd and info.n_embd not in widths:
+            continue
+        found.append(Projector(path, bool(name) and name.casefold() == info.name.casefold()))
+    return sorted(found, key=lambda p: (not p.same_name, p.path))
 
 
 def resolve_loras(value: str, architecture: str = "") -> str:

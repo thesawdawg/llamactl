@@ -785,7 +785,7 @@ def cmd_adapters(args: argparse.Namespace, sv: Services) -> int:
     else:
         sv.say(f"{alias}@{name}: {current or 'base alone'}")
         sv.say("Local GGUF LoRA adapters:")
-        for adapter in library.discover_models(cfg.model_dirs, adapters=True):
+        for adapter in library.discover_models(cfg.model_dirs, kind="lora"):
             sv.say(f"  {adapter}")
     return EXIT_OK
 

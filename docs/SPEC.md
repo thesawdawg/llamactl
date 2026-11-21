@@ -1880,6 +1880,14 @@ type in dependency tracking and measurement identity. Extend memory planning wit
 attachment overhead, then compare the same workload with and without each attachment.
 Runtime per-request switching would require a separate API workflow and capability check.
 
+The preset editor also offers local projectors under mmproj, for every engine with that
+setting. Discovery classifies a GGUF as a projector by ``general.type = mmproj`` or the
+``clip`` architecture and keeps it out of the model list. A projector is offered only when
+one of its ``clip.*.projection_dim`` widths equals the model's embedding width (llama.cpp
+refuses a mismatch), or when it declares no width. Those whose ``general.name`` matches the
+model's come first, marked. A pick replaces the single mmproj value; nothing is filled in
+without a pick.
+
 ## 25. Discover: What's new (phase 52)
 
 Discover's "What's new?" button (`n`) opens the `WhatsNew` modal: new Hugging Face repos that an

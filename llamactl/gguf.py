@@ -212,6 +212,35 @@ def artifact_identity(path: Path, size: int, mtime_ns: int) -> tuple[str, str, s
             metadata.get("general.architecture", ""))
 
 
+PROJECTION_KEYS = ("clip.vision.projection_dim", "clip.audio.projection_dim")
+"""Projector keys holding the text embedding width the projector feeds."""
+
+
+@lru_cache(maxsize=128)
+def projector_identity(path: Path, size: int, mtime_ns: int) -> tuple[str, frozenset[int]]:
+    """Name and output widths of a multimodal projector (mmproj), caching repeated scans.
+
+    Projector headers carry no tokenizer, so reading the whole metadata block is cheap.
+
+    Args:
+        path: Local projector GGUF.
+        size: Current byte length for cache invalidation.
+        mtime_ns: Current modification time for cache invalidation.
+
+    Returns:
+        ``general.name`` ("" when absent) and the embedding widths it projects to (empty when
+        the header declares none or cannot be read).
+    """
+    try:
+        with path.open("rb") as fh:
+            _, metadata = _header(fh, path.name)
+    except (GGUFError, OSError, struct.error, KeyError, OverflowError, ValueError):
+        return "", frozenset()
+    widths = frozenset(int(metadata[k]) for k in PROJECTION_KEYS
+                       if isinstance(metadata.get(k), int) and metadata[k] > 0)
+    return str(metadata.get("general.name", "")), widths
+
+
 def _tensor_sizes(path: Path) -> list[tuple[str, int]]:
     """Byte size of every tensor of one GGUF shard, from the info table (never the data).
 
