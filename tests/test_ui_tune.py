@@ -10,6 +10,7 @@ from fakes import FakeGateway, FakeRunner, ok, oom, plain, wait_for
 from llamactl import actions, advisor
 from llamactl.config import Config
 from llamactl.gateway import LOADED
+from llamactl.screens.reader import ReaderScreen
 from llamactl.screens.tune import TuneScreen, split_summary, trial_cells
 from test_ui_shell import SIZE, add_preset, make_app
 from test_ui_models import ready
@@ -70,6 +71,12 @@ async def test_tune_compares_before_acceptance_and_keeps_client_default(
         assert not gw.called("reload")                            # search cannot reload presets
         assert shown(app, "use") and shown(app, "keep") and shown(app, "close")
         assert not shown(app, "cancel")
+        scr.query_one("#read", Button).press()                    # the result opens in a reader
+        assert await wait_for(pilot, lambda: isinstance(app.screen, ReaderScreen))
+        assert "Candidate only" in " ".join(plain(w) for w in app.screen.query(Static)
+                                            if w.has_class("rd_block"))
+        await pilot.press("escape")
+        assert await wait_for(pilot, lambda: app.screen is scr)
         assert Config.load().preset(str(m), "speed") is None
         scr.query_one("#use", Button).press()
         assert await wait_for(pilot, lambda: not isinstance(app.screen, TuneScreen))

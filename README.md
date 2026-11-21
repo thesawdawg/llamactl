@@ -374,6 +374,9 @@ its reasoning, and applies only to the settings you review before trials launch 
 changes always ask first). Without a configured model or a running gateway the deterministic
 search simply proceeds as before; `--no-guide` skips it for one run, `--guide` requires it.
 
+A finished tune's summary and tables are long, so **Read result** (key `R`) opens them in a
+full-width reader modal (Esc closes); the guide panel has the same **Read in full**.
+
 The tune screen's **Ask tuning guide** button opens a guide panel docked above the
 buttons: a spinner and a phase line count elapsed seconds while the call is in flight
 (**Stop** cancels a hung one), a collapsible shows exactly what was sent to the model,

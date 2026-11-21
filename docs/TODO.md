@@ -558,6 +558,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Preset editor: pick a local draft model sharing the vocabulary; LoRA list filtered by architecture
 - [x] Settings: tuning guide model picked from the chat presets' served names
 - [x] Preset editor: add detected devices to Devices; Settings / setup: pick a detected llama-server folder
+- [x] Tune result and guide transcript open in a full-width reader modal (`ReaderScreen`)
 - [ ] Owner: pick a draft for a model with a smaller same-family sibling, load it, compare speed
 - [ ] Owner: pick a projector for a vision model, save, load it and send an image
 - [ ] Add control-vector discovery, scaled references and layer-range validation

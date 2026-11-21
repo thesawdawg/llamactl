@@ -347,6 +347,7 @@ setup view's buttons: a spinner and a phase line counting elapsed seconds while 
 is in flight (with a Stop button), what was sent (the full context), the live transcript
 of replies and lookups, then the proposal with Apply/Discard. The guide is advisory only —
 every accepted change lands in the draft the user reviews before any trial launches.
+A finished tune's summary and tables, and the guide transcript, also open in `ReaderScreen`, a full-width modal with generous spacing (Read result / Read in full); inline panes stay small.
 
 ```python
 def advise(messages, call, tools) -> GuideOutcome    # multi-round loop, injected callables

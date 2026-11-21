@@ -7,6 +7,8 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+from rich.console import RenderableType
+from rich.table import Table
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
@@ -28,6 +30,7 @@ from ..fmt import duration_str
 from ..config import Preset, Profile
 from .model_workspace import goal_changes, profile_changes
 from .preset_editor import PresetEditor
+from .reader import ReaderScreen
 from ..hardware import Host
 from ..decision import DECISION_HELP
 from ..intents import Intent
@@ -181,7 +184,8 @@ class TuneScreen(ModalScreen[str | None]):
         goals: Optional draft goals; otherwise use saved preset goals.
     """
 
-    BINDINGS = [Binding("escape", "close", "Close (cancels a running tune)")]
+    BINDINGS = [Binding("escape", "close", "Close (cancels a running tune)"),
+                Binding("r", "read", "Read in full", show=False)]
     HORIZONTAL_BREAKPOINTS = layout.HORIZONTAL_BREAKPOINTS
     VERTICAL_BREAKPOINTS = layout.VERTICAL_BREAKPOINTS
     CSS = """
@@ -310,6 +314,7 @@ class TuneScreen(ModalScreen[str | None]):
                     yield Static("", id="t_guide_log", markup=False)
                 with ButtonBar(id="t_guide_buttons"):
                     yield Button("Stop", id="g_stop", variant="warning")
+                    yield Button("Read in full", id="g_read")
                     yield Button("Apply proposal", id="g_apply", variant="success")
                     yield Button("Discard", id="g_discard")
             with ButtonBar(id="t_buttons", classes="-docked"):
@@ -322,6 +327,7 @@ class TuneScreen(ModalScreen[str | None]):
                 yield Button("Tune anyway", id="anyway", variant="error")
                 yield Button("Save candidate for next load", id="use", variant="success")
                 yield Button("Save closest with relaxed goals", id="closest", variant="warning")
+                yield Button("Read result (R)", id="read", variant="primary")
                 yield Button("Keep current settings", id="keep")
                 yield Button("Close", id="close")
 
@@ -565,6 +571,7 @@ class TuneScreen(ModalScreen[str | None]):
         self.query_one("#g_stop").display = True
         self.query_one("#g_apply").display = False
         self.query_one("#g_discard").display = False
+        self.query_one("#g_read").display = False
         self.query_one("#t_guide_buttons").display = True
         self.query_one("#t_guide").display = True
 
@@ -605,7 +612,9 @@ class TuneScreen(ModalScreen[str | None]):
             if proposal is None or not proposal.changes:
                 title.update(f"Tuning guide ({a.cfg.guide.model}) — no changes proposed")
                 status.update("")
-                self.query_one("#t_guide_buttons").display = False
+                self.query_one("#g_apply").display = False
+                self.query_one("#g_discard").display = False
+                self.query_one("#g_read").display = proposal is not None
                 if proposal is not None:
                     if proposal.notes:
                         self._guide_append(f"guide notes: {proposal.notes}")
@@ -619,6 +628,7 @@ class TuneScreen(ModalScreen[str | None]):
             status.update("review the proposal below")
             self.query_one("#g_apply").display = True
             self.query_one("#g_discard").display = True
+            self.query_one("#g_read").display = True
 
         self._guide_worker = a.run_bg(
             work, label=f"Asking {a.cfg.guide.model}", group="tune-guide",
@@ -757,6 +767,7 @@ class TuneScreen(ModalScreen[str | None]):
             "anyway": self.state == REFUSED and not self._hard_refusal,
             "use": self.state == DONE and self._can_use(),
             "closest": self.state == DONE and self._can_use_closest(),
+            "read": self.state == DONE and self.outcome is not None,
             "keep": self.state == DONE and self.outcome is not None and self.outcome.result.ok,
             "close": self.state != RUNNING or self._cancel.is_set(),
         }
@@ -766,6 +777,50 @@ class TuneScreen(ModalScreen[str | None]):
         focus = next((b for b in ("keep", "start", "setup", "unload", "close") if show[b]), None)
         if focus:
             self.query_one(f"#{focus}", Button).focus()
+
+    def _result_blocks(self) -> list[RenderableType]:
+        """The finished tune as reader blocks: the summary, then the tables as text grids.
+
+        Returns:
+            Renderables in reading order; empty before a tune has finished.
+        """
+        if self.outcome is None or self.plan is None:
+            return []
+        ent = self.app.cfg.models.get(self.model)
+        text = summary_text(self.plan, self.outcome, bool(ent and ent.active == self.intent.key))
+        if self.error:
+            text.append(f"\n{self.error}. Candidate cannot be saved.", style="bold red")
+        if self.outcome.result.cancelled:
+            text.append("\nTuning cancelled; saved configuration unchanged.", style="yellow")
+        blocks: list[RenderableType] = [text]
+        for title, table in (("What would change", "#t_comparison"),
+                             ("Measured workloads", "#t_workloads")):
+            source = self.query_one(table, DataTable)
+            if not source.display or not source.row_count:
+                continue
+            grid = Table(title=title, title_justify="left", expand=True)
+            for col in source.columns.values():
+                grid.add_column(str(col.label), overflow="fold")
+            for row in range(source.row_count):
+                grid.add_row(*(str(c) for c in source.get_row_at(row)))
+            blocks.append(grid)
+        return blocks
+
+    @on(Button.Pressed, "#read")
+    def action_read(self) -> None:
+        """Open what is on this screen in full: the tune result, else the guide transcript."""
+        if self.state == DONE and self.outcome is not None:
+            self.app.push_screen(ReaderScreen(
+                f"Tune result: {self.app.alias_of(self.model)} for {self.intent.label}",
+                self._result_blocks()))
+        elif self._guide_log:
+            self._read_guide()
+
+    @on(Button.Pressed, "#g_read")
+    def _read_guide(self) -> None:
+        """Open the tuning guide's transcript and proposal in the reader."""
+        self.app.push_screen(ReaderScreen(
+            "Tuning guide", [Text(line) for line in self._guide_log] or [Text("Nothing yet.")]))
 
     def _can_use(self) -> bool:
         """Whether a successful candidate is available for explicit acceptance.
