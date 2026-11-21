@@ -350,3 +350,22 @@ async def test_select_local_projector(tmp_path: Path) -> None:
         app.editor.action_save()
         await pilot.pause()
         assert app.result.mmproj == str(proj)
+
+
+async def test_device_picker_appends_and_none_means_cpu_only() -> None:
+    """The default profile (no model) still gets the device picker."""
+    from textual.widgets import Select
+
+    host = Host(gpus=[Device.of("CUDA0", "A", int(16e9), int(16e9)),
+                      Device.of("CUDA1", "B", int(8e9), int(8e9))],
+                ram_total=int(24e9), ram_free=int(24e9), cpu_threads=16, cpu_cores=8)
+    app = _App(PresetEditor(Config(), Profile(), host, None, "default"))
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        picker = app.editor.query_one("#pick_device", Select)
+        for device in ("CUDA1", "CUDA0"):
+            picker.value = device
+            await pilot.pause()
+        assert await _wait(pilot, lambda: app.editor._draft.device == "CUDA1,CUDA0")
+        picker.value = "none"
+        assert await _wait(pilot, lambda: app.editor._draft.device == "none")

@@ -26,8 +26,12 @@ from .library import aliases_for
 from .support import SupportChecker
 
 BINARY = "llama-server"
-SRC_CONFIG, SRC_PATH, SRC_TYPED, SRC_LLAMACTL, SRC_NONE = (
-    "config", "PATH", "typed", "llamactl", "none")
+SRC_CONFIG, SRC_PATH, SRC_TYPED, SRC_LLAMACTL, SRC_BUILD, SRC_NONE = (
+    "config", "PATH", "typed", "llamactl", "build", "none")
+WHERE = {SRC_CONFIG: "the configured folder", SRC_TYPED: "the folder you entered",
+         SRC_LLAMACTL: "llamactl's own install", SRC_BUILD: "the llama.cpp source build",
+         SRC_PATH: "PATH"}
+"""How each source of a llama-server folder is named to the user."""
 LLAMA_HINT = ("Get llama.cpp at github.com/ggml-org/llama.cpp (prebuilt releases or a cmake build), "
               "then enter the folder that holds llama-server. Or let llamactl install it: "
               "`llamactl engines install llamacpp`.")
@@ -53,8 +57,9 @@ class LlamaLocation:
 
     Attributes:
         bin_dir: Folder holding it, "" when not found.
-        source: ``SRC_CONFIG`` (the configured folder), ``SRC_PATH``, ``SRC_TYPED`` (a folder
-            the user entered) or ``SRC_NONE``.
+        source: ``SRC_CONFIG`` (the configured folder), ``SRC_LLAMACTL``, ``SRC_BUILD``
+            (``~/llama.cpp/build/bin``), ``SRC_PATH``, ``SRC_TYPED`` (a folder the user
+            entered) or ``SRC_NONE``.
     """
 
     bin_dir: str = ""
@@ -91,6 +96,42 @@ def check_bin_dir(value: str) -> str:
     return ""
 
 
+def llama_dirs(bin_dir: str, which: Which = shutil.which,
+               own_dir: "str | Path | None" = None,
+               source_dir: "str | Path | None" = None) -> list[LlamaLocation]:
+    """Every folder that holds llama-server, each once, in order of preference.
+
+    The order is the configured folder, llamactl's own install, a source build, then
+    ``PATH``. Only file existence is checked; nothing is run.
+
+    Args:
+        bin_dir: The configured llama.cpp folder.
+        which: ``shutil.which`` compatible lookup.
+        own_dir: llamactl's own install folder (``engines/llamacpp/current`` under the data
+            dir when None; "" skips it).
+        source_dir: A llama.cpp source build's binary folder (``config.DEFAULT_BIN_DIR`` when
+            None; "" skips it).
+
+    Returns:
+        The folders found; the same folder reached twice (a symlink, PATH) is listed once.
+    """
+    own = (config.DATA_DIR / "engines" / "llamacpp" / "current") if own_dir is None else own_dir
+    source = config.DEFAULT_BIN_DIR if source_dir is None else source_dir
+    on_path = which(BINARY)
+    candidates = ((bin_dir, SRC_CONFIG), (own, SRC_LLAMACTL), (source, SRC_BUILD),
+                  (str(Path(on_path).parent) if on_path else "", SRC_PATH))
+    out: list[LlamaLocation] = []
+    seen: set[Path] = set()
+    for folder, src in candidates:
+        if not str(folder).strip() or check_bin_dir(str(folder)):
+            continue
+        path = Path(folder).expanduser()
+        if (key := path.resolve()) not in seen:
+            seen.add(key)
+            out.append(LlamaLocation(str(path), src))
+    return out
+
+
 def locate_llama(bin_dir: str, which: Which = shutil.which,
                  own_dir: "str | Path | None" = None) -> LlamaLocation:
     """Look for llama-server: configured folder, then llamactl's own install, then ``PATH``.
@@ -104,17 +145,8 @@ def locate_llama(bin_dir: str, which: Which = shutil.which,
     Returns:
         The first place that has it, or a location with ``found`` False.
     """
-    if bin_dir.strip() and not check_bin_dir(bin_dir):
-        return LlamaLocation(str(Path(bin_dir).expanduser()), SRC_CONFIG)
-    own = None if own_dir == "" else (Path(own_dir) if own_dir is not None
-                                      else config.DATA_DIR / "engines" / "llamacpp"
-                                      / "current")
-    if own is not None and (own / BINARY).is_file():
-        return LlamaLocation(str(own), SRC_LLAMACTL)
-    on_path = which(BINARY)
-    if on_path:
-        return LlamaLocation(str(Path(on_path).parent), SRC_PATH)
-    return LlamaLocation()
+    found = llama_dirs(bin_dir, which, own_dir, source_dir="")
+    return found[0] if found else LlamaLocation()
 
 
 def llama_text(loc: LlamaLocation, build: str) -> str:
@@ -129,8 +161,7 @@ def llama_text(loc: LlamaLocation, build: str) -> str:
     """
     if not loc.found:
         return f"llama-server was not found in the configured folder or on PATH.\n{LLAMA_HINT}"
-    where = {SRC_CONFIG: "the configured folder", SRC_TYPED: "the folder you entered",
-             SRC_LLAMACTL: "llamactl's own install"}.get(loc.source, "PATH")
+    where = WHERE.get(loc.source, "PATH")
     return f"Found {loc.binary} (from {where}).\nBuild: {build or 'reading the version...'}"
 
 

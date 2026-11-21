@@ -1902,6 +1902,16 @@ Settings' tuning guide model is a drop-down of the served names of chat presets
 (`gateway.chat_sections`, sharing the gateway's section naming), plus Off and the configured
 name when no preset serves it.
 
+The Devices field gets a picker of the host's GPUs plus "none", also in the default profile:
+a GPU is appended (refused when already listed), "none" replaces the list. Each picker
+supplies its own options and how a pick combines with the field.
+
+Bin dir (Settings and the onboarding llama.cpp step) keeps its text box and gains a
+`LlamaDirSelect` of the folders `onboarding.llama_dirs` finds: the configured folder,
+llamactl's install, the `~/llama.cpp` source build and `PATH`, each once. Only file existence
+is checked. `locate_llama` is the first of them without the source build. A pick writes the
+input, so its own validation and version read run.
+
 ## 25. Discover: What's new (phase 52)
 
 Discover's "What's new?" button (`n`) opens the `WhatsNew` modal: new Hugging Face repos that an

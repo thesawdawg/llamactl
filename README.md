@@ -56,7 +56,9 @@ uv sync --extra dev
 `llamactl` with no arguments opens the TUI. On the first run a five-step setup opens:
 
 1. **llama.cpp.** It looks in the configured folder (default `~/llama.cpp/build/bin`), then
-   for `llama-server` on `PATH`, and shows the build. You can enter another folder.
+   for `llama-server` on `PATH`, and shows the build. You can enter another folder, or pick
+   one under **Detected**: every `llama-server` folder found (the configured one, llamactl's
+   own install, a `~/llama.cpp` source build, `PATH`). Settings' **Bin dir** has the same list.
 2. **Hardware.** Devices, RAM, CPU, and a sentence on the largest model file that fits.
 3. **Models.** The folders to scan for `.gguf` files (default `~/models`). With no models
    found, "Find a model" opens Discover.
@@ -258,6 +260,10 @@ A vision or audio model takes a projector (mmproj) the same way: under **mmproj*
 **Choose a local projector**. The list holds the local projectors whose output width matches
 the model, marked ★ when they carry the model's name (shipped with it). Picking one replaces
 the field; clear the field to load the model text-only.
+
+Under **Devices** (Memory & offload), **Add a device** appends one of the detected GPUs to the
+list; the order sets which device gets the first share of a split. "none" keeps everything on
+the CPU.
 
 For speculative decoding, **Choose a local draft model** under **Draft model** lists local
 text models that share the model's vocabulary and are at most half its size, same family (★)

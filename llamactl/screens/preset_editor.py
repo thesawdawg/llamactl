@@ -37,61 +37,37 @@ from ..widgets.buttonbar import ButtonBar
 from ..widgets.field import SettingField
 from .help import GuideScreen, HelpPanel
 
+Options = Callable[[list[str], ModelInfo | None, Host], list[tuple[Text, str]]]
+"""Lists a picker's (label, value) options from the model dirs, the model and the host; runs
+in a worker thread."""
+
+
 @dataclass(frozen=True)
 class Picker:
-    """A drop-down of local files under one setting field.
+    """A drop-down under one setting field that fills it.
 
     Attributes:
         key: The setting it fills.
         id: The Select's widget id.
-        prompt: Shown while it has choices.
-        empty: Shown (disabled) when no local file fits the model.
-        mark: Tag of a choice that belongs to the model (`Choice.match`).
-        find: Lists the choices: (model dirs, model info) -> choices.
-        combine: The new field value from (current value, picked path, model info); raises
-            ValueError to refuse the pick. None replaces the value with the picked path.
+        prompt: Shown while it has options.
+        empty: Shown (disabled) when it has none.
+        options: Lists the options.
+        combine: The new field value from (current value, picked value, model info); raises
+            ValueError to refuse the pick. None replaces the value with the picked one.
+        needs_model: Shown only when a model is edited (not for the default profile).
     """
 
     key: str
     id: str
     prompt: str
     empty: str
-    mark: str
-    find: Callable[[list[str], ModelInfo], list[Choice]]
-    combine: Callable[[str, str, ModelInfo], str] | None = None
-
-
-def add_lora(current: str, picked: str, info: ModelInfo) -> str:
-    """Append a picked adapter to the LoRA list, validated against the base.
-
-    Args:
-        current: The field's adapter list.
-        picked: The picked adapter path.
-        info: The base model.
-
-    Returns:
-        The validated list with explicit scales.
-
-    Raises:
-        ValueError: The adapter is unreadable, repeated or made for another architecture.
-    """
-    return resolve_loras(",".join(filter(None, (current, picked))), info.architecture)
-
-
-PICKERS: dict[str, Picker] = {p.key: p for p in (
-    Picker("draft_model", "local_draft", "Choose a local draft model",
-           "No smaller local model shares this vocabulary",
-           "same family", drafts_for),
-    Picker("lora_scaled", "local_lora", "Add a local LoRA adapter",
-           "No local LoRA adapter is made for this architecture", "", loras_for, add_lora),
-    Picker("mmproj", "local_mmproj", "Choose a local projector",
-           "No local projector fits this model", "same model", projectors_for),
-)}
-"""Pickers by the setting they fill; each shows only with a model and its field."""
+    options: Options
+    combine: Callable[[str, str, ModelInfo | None], str] | None = None
+    needs_model: bool = True
 
 
 def choice_label(choice: Choice, mark: str) -> Text:
-    """A picker option: file name, then size and folder dimmed, then its tags.
+    """A file option: file name, then size and folder dimmed, then its tags.
 
     Args:
         choice: The local file.
@@ -108,6 +84,93 @@ def choice_label(choice: Choice, mark: str) -> Text:
     if choice.note:
         label.append(f"  {choice.note}", style="yellow")
     return label
+
+
+def files(find: Callable[[list[str], ModelInfo], list[Choice]], mark: str = "") -> Options:
+    """Options of local files found for the model.
+
+    Args:
+        find: Lists the files that fit a model (`adapters.*_for`).
+        mark: Tag for a file that belongs to the model.
+
+    Returns:
+        The options function.
+    """
+    def options(dirs: list[str], info: ModelInfo | None, host: Host) -> list[tuple[Text, str]]:
+        return [(choice_label(c, mark), str(c.path)) for c in find(dirs, info)] if info else []
+    return options
+
+
+def devices(dirs: list[str], info: ModelInfo | None, host: Host) -> list[tuple[Text, str]]:
+    """Options of the host's offload devices, then "none" (CPU only); empty without a GPU.
+
+    Args:
+        dirs: Unused (the `Options` signature).
+        info: Unused.
+        host: Host snapshot.
+
+    Returns:
+        (label, device id) options.
+    """
+    if not host.gpus:
+        return []
+    out = [(Text(d.id) + Text(f"  {d.name} \u00b7 {human(d.total)}", style="dim"), d.id)
+           for d in host.gpus]
+    return out + [(Text("none") + Text("  CPU only", style="dim"), "none")]
+
+
+def add_lora(current: str, picked: str, info: ModelInfo | None) -> str:
+    """Append a picked adapter to the LoRA list, validated against the base.
+
+    Args:
+        current: The field's adapter list.
+        picked: The picked adapter path.
+        info: The base model.
+
+    Returns:
+        The validated list with explicit scales.
+
+    Raises:
+        ValueError: The adapter is unreadable, repeated or made for another architecture.
+    """
+    return resolve_loras(",".join(filter(None, (current, picked))),
+                         info.architecture if info else "")
+
+
+def add_device(current: str, picked: str, info: ModelInfo | None) -> str:
+    """Append a picked device to the device list; "none" replaces it (CPU only).
+
+    Args:
+        current: The field's comma-separated device ids.
+        picked: The picked device id or "none".
+        info: Unused.
+
+    Returns:
+        The new list.
+
+    Raises:
+        ValueError: The device is already listed.
+    """
+    if picked == "none":
+        return "none"
+    listed = [d.strip() for d in current.split(",") if d.strip() and d.strip() != "none"]
+    if picked in listed:
+        raise ValueError(f"{picked} is already listed")
+    return ",".join([*listed, picked])
+
+
+PICKERS: dict[str, Picker] = {p.key: p for p in (
+    Picker("device", "pick_device", "Add a device (the order sets the split)",
+           "No GPU detected: everything runs on the CPU", devices, add_device,
+           needs_model=False),
+    Picker("draft_model", "local_draft", "Choose a local draft model",
+           "No smaller local model shares this vocabulary", files(drafts_for, "same family")),
+    Picker("lora_scaled", "local_lora", "Add a local LoRA adapter",
+           "No local LoRA adapter is made for this architecture", files(loras_for), add_lora),
+    Picker("mmproj", "local_mmproj", "Choose a local projector",
+           "No local projector fits this model", files(projectors_for, "same model")),
+)}
+"""Pickers by the setting they fill; each shows under its field when that field shows."""
 
 
 GROUP_TITLES = {Group.MEMORY: "Memory & offload", Group.SAMPLING: "Sampling",
@@ -215,8 +278,8 @@ class PresetEditor(Screen[Profile | None]):
                                              self.host, self._disabled_reason(s))
                             self.fields[s.key] = f
                             yield f
-                            if self.info and (picker := PICKERS.get(s.key)):
-                                yield Select([], prompt="Looking for local files...",
+                            if (picker := self._picker(s.key)):
+                                yield Select([], prompt="Looking...",
                                              id=picker.id, classes="picker", disabled=True)
                             if s.key == "override_tensor" and self._moe():
                                 h = (self.info or placeholder_info(0)).n_layer // 2
@@ -246,8 +309,7 @@ class PresetEditor(Screen[Profile | None]):
         (and apply the plan when asked)."""
         self.sub_title = self.title_text
         self._recompute()
-        if self.info:
-            self._find_choices()
+        self._find_choices()
         if self._moe():
             path = self.info.path
             self.app.run_bg(lambda: tensor_table(path), label="Reading the tensor list",
@@ -256,21 +318,33 @@ class PresetEditor(Screen[Profile | None]):
         if self._apply_plan_on_open:
             self.action_apply_plan()
 
+    def _picker(self, key: str) -> Picker | None:
+        """The picker shown under the field of `key`, if any.
+
+        Args:
+            key: A setting key.
+
+        Returns:
+            Its picker, or None when it has none or needs a model and none is edited.
+        """
+        picker = PICKERS.get(key)
+        return picker if picker and (self.info or not picker.needs_model) else None
+
     @work
     async def _find_choices(self) -> None:
         """Fill every picker shown, scanning the model folders off the UI thread."""
-        dirs, info = list(self.cfg.model_dirs), self.info
-        shown = [p for p in PICKERS.values() if p.key in self.fields]
-        found = await asyncio.to_thread(lambda: [p.find(dirs, info) for p in shown])
-        for picker, choices in zip(shown, found):
+        dirs, info, host = list(self.cfg.model_dirs), self.info, self.host
+        shown = [p for key in self.fields if (p := self._picker(key))]
+        found = await asyncio.to_thread(lambda: [p.options(dirs, info, host) for p in shown])
+        for picker, options in zip(shown, found):
             select = self.query_one(f"#{picker.id}", Select)
-            select.prompt = picker.prompt if choices else picker.empty
-            select.set_options([(choice_label(c, picker.mark), str(c.path)) for c in choices])
-            select.disabled = not choices
+            select.prompt = picker.prompt if options else picker.empty
+            select.set_options(options)
+            select.disabled = not options
 
     @on(Select.Changed, ".picker")
     def _picked(self, event: Select.Changed) -> None:
-        """Put the picked file in its field (`Picker.combine` decides how).
+        """Put the picked value in its field (`Picker.combine` decides how).
 
         Args:
             event: Selection from one of the pickers.

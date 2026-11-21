@@ -21,6 +21,7 @@ from ..intents import INTENTS
 from ..screens.prompt import PromptScreen
 from ..widgets.buttonbar import ButtonBar
 from ..widgets.folders import FolderList
+from ..widgets.llamadirs import LlamaDirSelect
 from .base import BaseView
 from .hf import TOKEN_HINT
 
@@ -76,6 +77,9 @@ class SettingsView(BaseView):
             yield Label("llama.cpp", classes="section")
             yield row("Bin dir", Input(cfg.bin_dir, id="bin_dir", compact=True, validators=[
                 Function(self._bin_ok, "needs llama-server inside")]), "folder holding llama-server")
+            yield row("Detected builds", LlamaDirSelect("bin_dir", lambda: self.app.cfg.bin_dir,
+                                                        id="bin_found"),
+                      "fills the folder above")
             yield Label("Model folders (scanned recursively for .gguf; Delete removes the "
                         "highlighted one)", classes="section")
             yield FolderList(cfg.model_dirs)
@@ -194,8 +198,10 @@ class SettingsView(BaseView):
         select.value = current
 
     def on_activate(self) -> None:
-        """Presets may have changed since the form was built: refresh the guide choices."""
+        """Presets and installs may have changed since the form was built: refresh the guide
+        choices and the detected llama.cpp builds."""
         self._refresh_guide()
+        self.query_one("#bin_found", LlamaDirSelect).detect()
         super().on_activate()
 
     def on_scan_done(self) -> None:

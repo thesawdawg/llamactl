@@ -31,6 +31,7 @@ from ..onboarding import Dismissal
 from ..widgets import layout
 from ..widgets.buttonbar import ButtonBar
 from ..widgets.folders import FolderList
+from ..widgets.llamadirs import LlamaDirSelect
 
 ERRORS = (LookupError, OSError, ValueError)
 NO_MODEL = ""                 # option id of "no model for now"
@@ -61,7 +62,7 @@ class OnboardingScreen(Screen[Dismissal]):
     OnboardingScreen .row Label { width: 22; padding: 0 1 0 0; }
     OnboardingScreen.-narrow .row { layout: vertical; }
     OnboardingScreen.-narrow .row Label { width: 1fr; padding: 0; }
-    OnboardingScreen #ob_bin { width: 1fr; max-width: 60; }
+    OnboardingScreen #ob_bin, OnboardingScreen #ob_bin_found { width: 1fr; max-width: 60; }
     OnboardingScreen #ob_bin_msg { height: auto; margin-bottom: 1; }
     OnboardingScreen #ob_hw { height: auto; border: round $primary; padding: 0 1; margin-bottom: 1; }
     OnboardingScreen #ob_hw:focus-within { border: round $accent; }
@@ -119,6 +120,10 @@ class OnboardingScreen(Screen[Dismissal]):
                     with Horizontal(classes="row"):
                         yield Label("llama.cpp folder")
                         yield Input(id="ob_bin", compact=True)
+                    with Horizontal(classes="row"):
+                        yield Label("Detected")
+                        yield LlamaDirSelect("ob_bin", lambda: self.app.cfg.bin_dir,
+                                             which=self.which, id="ob_bin_found")
                     yield Static("", id="ob_bin_msg")
                     yield Button("Install llama.cpp", id="ob_install", variant="primary")
                 with VerticalScroll(id=ob.STEP_HARDWARE, classes="step"):
@@ -305,8 +310,9 @@ class OnboardingScreen(Screen[Dismissal]):
         loc = ob.LlamaLocation()
         if self.flow_llama_ok():
             folder = str(Path(d.bin_dir.strip()).expanduser())
-            loc = ob.LlamaLocation(folder, self.loc.source if folder == self.loc.bin_dir
-                                   else ob.SRC_TYPED)
+            known = [self.loc, *self.query_one("#ob_bin_found", LlamaDirSelect).found]
+            loc = next((k for k in known if k.bin_dir == folder),
+                       ob.LlamaLocation(folder, ob.SRC_TYPED))
         self.query_one("#ob_llama", Static).update(ob.llama_text(loc, self.build))
         problem = ob.check_bin_dir(d.bin_dir)
         self.query_one("#ob_bin_msg", Static).update(
@@ -330,6 +336,7 @@ class OnboardingScreen(Screen[Dismissal]):
         """An install finished: re-run the location check so the step turns green."""
         if ok:
             d = self.draft
+            self.query_one("#ob_bin_found", LlamaDirSelect).detect()
             self.app.run_bg(lambda: ob.locate_llama(d.bin_dir, self.which),
                             label="Looking for llama.cpp", done=self._located, quiet=True)
 

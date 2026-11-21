@@ -45,6 +45,16 @@ def test_locate_prefers_the_configured_folder_then_path(tmp_path: Path) -> None:
     assert not none.found and none.source == ob.SRC_NONE and none.binary == ""
 
 
+def test_llama_dirs_lists_every_build_once_in_preference_order(tmp_path: Path) -> None:
+    cfg_bin = bin_with_server(tmp_path, "cfg")
+    own = bin_with_server(tmp_path, "own")
+    source = bin_with_server(tmp_path, "source")
+    which = lambda name: str(own / name)               # noqa: E731  PATH reaches the install
+    found = ob.llama_dirs(str(cfg_bin), which, own_dir=own, source_dir=source)
+    assert [(loc.bin_dir, loc.source) for loc in found] == [
+        (str(cfg_bin), ob.SRC_CONFIG), (str(own), ob.SRC_LLAMACTL), (str(source), ob.SRC_BUILD)]
+
+
 def test_llama_text_for_found_and_missing(tmp_path: Path) -> None:
     d = bin_with_server(tmp_path)
     found = ob.llama_text(ob.LlamaLocation(str(d), ob.SRC_CONFIG), "0.5.0-dev (build 1)")
