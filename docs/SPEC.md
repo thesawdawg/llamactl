@@ -2006,7 +2006,7 @@ as his dog around an unattended bag of treats, and a small line with the open co
 "you've seen this disclaimer {n} times. Have you ever read it fully?". The counter is kept in
 the config.
 
-**Status.** Phase A is implemented: the tab is view 7 (key `7`), the config block is `agent` (model, searxng_url, github_token, large_download_gb, opened), and the code lives in `llamactl/agent/` and `views/agent.py`.
+**Status.** Phase B is implemented too: `AgentLoop` asks `approve` for every CHANGE call and `confirm` (type the target's name) on top for IRREPARABLE ones, in the loop and not in the prompt; a download is escalated to irreparable above `agent.large_download_gb` or when under 10% of the disk would stay free. Changing tools live in `agent/changes.py`; engine and update tools run the real CLI with `--yes` and then reload the config. `delete_model` opens the existing delete review, and `tune_model` opens the tune screen, so the user still runs and accepts those. Bulk config overwrite does not exist as a tool (one setting per call). Phase A is implemented: the tab is view 7 (key `7`), the config block is `agent` (model, searxng_url, github_token, large_download_gb, opened), and the code lives in `llamactl/agent/` and `views/agent.py`.
 
 **Phases.** A: the tab, the Settings model select, chat with tool cards and saved sessions,
 read-only CLI tools, GitHub / PyPI / Hugging Face tools, web search and model finding, the

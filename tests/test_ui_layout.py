@@ -121,6 +121,18 @@ async def test_agent_tab_and_disclaimer(ui_env: SimpleNamespace, size: tuple[int
 
 
 @pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("word", [None, "chat"])
+async def test_agent_approval(word: str | None, size: tuple[int, int]) -> None:
+    """The approval prompt and the type-the-word confirmation keep their buttons reachable."""
+    from llamactl.screens.agent_approval import AgentApproval
+    detail = "headroom_pct: 10 -> 25\n" * 12
+    app = Harness(AgentApproval("config_set(key='headroom_pct', value='25')", detail, word))
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause(0.1)
+        assert violations(app.screen) == [], f"approval {word} @ {size}"
+
+
+@pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("builder", ["plan", "editor"])
 async def test_plan_and_editor(builder: str, size: tuple[int, int],
                                ui_env: SimpleNamespace) -> None:

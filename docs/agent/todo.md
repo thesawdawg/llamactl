@@ -21,13 +21,13 @@ completes them. Mirrors Phase 53 in [../TODO.md](../TODO.md).
 
 ## Phase B: changing tools
 
-- [ ] Approval flow showing the exact command; Approve / Deny reach the model
-- [ ] download (size and free disk shown), engine install / update / switch
-- [ ] config and preset edits with a before / after diff
-- [ ] load, unload, stop, tune (result in the reader)
-- [ ] Irreparable tools with a second confirmation: model / folder delete, preset / stack / session delete, engine remove and update, bulk config overwrite
-- [ ] Large download rule: over `agent.large_download_gb` or under 10% disk free afterwards
-- [ ] Verify-after-fix step in the prompt
+- [x] Approval flow showing the exact command; Approve / Deny reach the model
+- [x] download (size and free disk shown), engine install / update / switch
+- [x] config and preset edits with a before / after diff
+- [x] load, unload, stop, tune (result in the reader)
+- [x] Irreparable tools with a second confirmation: model / folder delete, preset / stack / session delete, engine remove and update, bulk config overwrite
+- [x] Large download rule: over `agent.large_download_gb` or under 10% disk free afterwards
+- [x] Verify-after-fix step in the prompt
 - [ ] Owner: approve and deny a change; try a delete and confirm the second step
 
 ## Phase C: entry points

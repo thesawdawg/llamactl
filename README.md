@@ -445,7 +445,13 @@ engines, logs and tune history through typed tools, checks the architecture agai
 llama.cpp build, searches llama.cpp releases and issues, PyPI, Hugging Face and the web, and
 finds models for your request with a tag for how each file would run on this machine.
 
-In this version it only reads: it tells you the command or the TUI steps to run. Web text is
+It can also change things, but never on its own: every change shows the exact command (and a
+before/after diff for settings, or the size and free disk for a download) and waits for **Approve**.
+Deleting a model or preset, removing an engine build, `llamactl update`, and downloads above the
+**Large download** setting (or that would leave under 10% of the disk free) ask a second time, and
+you must type the name to go ahead. Changes cover settings and preset values, load / unload / stop,
+downloads, engine install / switch / enable, and opening the tune and delete screens (you run those
+yourself). Engine installs and updates run `llamactl` itself and cannot be interrupted by Stop. Web text is
 treated as untrusted data, API keys and tokens are masked, and every tool call is a collapsible
 card. Conversations are saved and can be reopened from the list at the top. Each time the tab
 opens it shows a disclaimer (with a counter). A step cap (12 tool calls) pauses a long

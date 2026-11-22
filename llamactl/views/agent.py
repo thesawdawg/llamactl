@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 
 from rich.text import Text
 from textual import on
@@ -13,9 +15,12 @@ from textual.widgets import Button, Collapsible, Input, Select, Static
 
 from .. import actions, hf
 from ..agent import prompt, session as store
+from ..agent.changes import Hands
 from ..agent.loop import AgentLoop, Event, LoopResult
 from ..agent.toolbox import Env, build_registry
+from ..agent.tools import Tool, ToolError
 from ..agent.web import Web
+from ..screens.agent_approval import AgentApproval
 from ..screens.agent_notice import AgentNotice
 from ..screens.confirm import ConfirmScreen
 from ..widgets.buttonbar import ButtonBar
@@ -30,7 +35,7 @@ class AgentView(BaseView):
     """The agent tab: sessions, transcript, input and Stop / Continue.
 
     The model call and the tools run in a worker; every event is marshalled back to the UI
-    thread. In this version the agent only reads (no changing tools exist yet).
+    thread. Changing tools wait for the user in `AgentApproval`; irreversible ones ask twice.
     """
 
     BINDINGS = [Binding("escape", "stop_run", "Stop", show=False)]
@@ -98,7 +103,7 @@ class AgentView(BaseView):
         """Header, buttons and input for the current state."""
         a = self.app.cfg.agent
         self.query_one("#ag_head", Static).update(
-            f"llamactl-agent  model: {a.model}  (reads only; changes are not available yet)"
+            f"llamactl-agent  model: {a.model}  (asks before it changes anything)"
             if a.model else "llamactl-agent is off. Choose an Agent model in Settings.")
         self.query_one("#ag_input", Input).disabled = not self.enabled or self.running
         self.query_one("#ag_send").display = not self.running
@@ -287,13 +292,43 @@ class AgentView(BaseView):
 
         def work() -> tuple[LoopResult, list[dict]]:
             chat = actions.agent_chat(app.cfg, app.gateway)
-            loop = AgentLoop(chat, build_registry(env), cancel=cancel,
+            registry = build_registry(env, Hands(app, cancel))
+            loop = AgentLoop(chat, registry, cancel=cancel,
+                             approve=lambda t, a: self._ask(t, a, cancel, final=False),
+                             confirm=lambda t, a: self._ask(t, a, cancel, final=True),
                              on_event=lambda e: app.ui(self._event, e))
             return loop.run(messages), messages
 
         self._worker = app.run_bg(work, label="Asking llamactl-agent", group="agent",
                                   exclusive=True, quiet=True, done=self._finished,
                                   failed=self._failed)
+
+    def _ask(self, tool: Tool, args: dict, cancel: threading.Event, *, final: bool) -> bool:
+        """Block the worker until the user answers an approval prompt.
+
+        Args:
+            tool: The changing tool.
+            args: Its validated arguments.
+            cancel: The run's stop flag; a stopped run counts as a no.
+            final: The second, type-the-word confirmation of an irreversible change.
+
+        Returns:
+            True only when the user approved.
+        """
+        try:
+            detail = tool.preview(args) if tool.preview is not None else ""
+        except ToolError as e:
+            detail = f"(could not preview: {e})"
+        word = (tool.target(args) if tool.target is not None else tool.name) if final else None
+        answer: Future[bool] = Future()
+        self.app.ui(lambda: self.app.push_screen(
+            AgentApproval(tool.describe(args), detail, word), answer.set_result))
+        while not cancel.is_set():
+            try:
+                return bool(answer.result(timeout=0.2))
+            except FutureTimeout:
+                continue
+        return False
 
     def _event(self, e: Event) -> None:
         """Show one loop event as it happens (UI thread)."""

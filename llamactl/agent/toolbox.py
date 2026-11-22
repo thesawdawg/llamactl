@@ -11,7 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from .. import advisor, discover, hf, intents
 from ..calibration import Calibration
@@ -20,8 +20,11 @@ from ..fmt import human, params_str
 from ..gguf import ModelInfo
 from ..hardware import Host
 from ..support import SupportChecker
-from .tools import Param, Registry, Risk, Tool, ToolError
+from .tools import Param, Registry, Tool, ToolError
 from .web import Web
+
+if TYPE_CHECKING:
+    from .changes import Hands
 
 CLI_TIMEOUT = 90                 # seconds a CLI tool may run
 FIND_REPOS = 8                   # repos whose files are judged for find_models
@@ -61,12 +64,13 @@ class Env:
     python: str = sys.executable
 
 
-def cli(env: Env, argv: list[str]) -> str:
+def cli(env: Env, argv: list[str], timeout: float = CLI_TIMEOUT) -> str:
     """Run one llamactl subcommand and return what it printed.
 
     Args:
         env: The environment (launcher and interpreter).
         argv: Arguments after ``llamactl``.
+        timeout: Seconds it may run (engine installs and updates pass a long one).
 
     Returns:
         Output of the command (stdout then stderr), trimmed.
@@ -76,7 +80,7 @@ def cli(env: Env, argv: list[str]) -> str:
     """
     try:
         p = env.run([env.python, "-m", "llamactl", *argv], capture_output=True, text=True,
-                    timeout=CLI_TIMEOUT, stdin=subprocess.DEVNULL)
+                    timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ToolError(f"llamactl {' '.join(argv)} did not finish: {e}") from e
     text = (p.stdout or "").strip()
@@ -215,11 +219,12 @@ def tune_history(env: Env, limit: int = 10) -> str:
         f"{t.measurement.gen_tps:.1f} tok/s  {t.architecture}" for t in trials)
 
 
-def build_registry(env: Env) -> Registry:
+def build_registry(env: Env, hands: "Hands | None" = None) -> Registry:
     """All tools of the agent for the running app.
 
     Args:
         env: The environment the tools read from.
+        hands: The running app; without it the agent can only read.
 
     Returns:
         The registry; secrets (keys and tokens in the config) are masked out of every answer.
@@ -306,5 +311,7 @@ def build_registry(env: Env) -> Registry:
         Tool("fetch_page", "Read a public web page as text.", lambda a: web.fetch(a["url"]),
              (s("url", doc="http(s) address"),), untrusted=True),
     )
-    assert all(t.risk is Risk.READ for t in reg.tools.values())     # phase A has no changes
+    if hands is not None:
+        from .changes import change_tools          # changes imports this module
+        reg.add(*change_tools(env, hands))
     return reg

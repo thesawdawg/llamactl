@@ -194,3 +194,92 @@ async def test_agent_tab_shows_the_disclaimer_and_answers(ui_env: SimpleNamespac
         roles = [m["role"] for m in view.session.messages]
         assert roles == ["system", "user", "assistant", "tool", "assistant"]
         assert store.listing()                                  # saved
+
+
+def test_irreparable_calls_need_both_answers_and_big_downloads_escalate() -> None:
+    ran: list[int] = []
+    wipe = Tool("wipe", "d", lambda a: ran.append(1) or "wiped", risk=Risk.IRREPARABLE)
+    fetch = Tool("grab", "d", lambda a: "got", (Param("gb", "integer"),), Risk.CHANGE,
+                 escalate=lambda a: a["gb"] > 20)
+    assert fetch.risk_for({"gb": 5}) is Risk.CHANGE and fetch.risk_for({"gb": 50}) is Risk.IRREPARABLE
+    for approve, confirm, runs in ((True, None, 0), (True, False, 0), (False, True, 0),
+                                   (True, True, 1)):
+        ran.clear()
+        loop = AgentLoop(scripted(call("wipe"), say("ok")), registry(wipe),
+                         approve=lambda t, a, v=approve: v,
+                         confirm=None if confirm is None else (lambda t, a, v=confirm: v))
+        loop.run(user())
+        assert len(ran) == runs, (approve, confirm)
+    big = AgentLoop(scripted(call("grab", gb=50), say("ok")), registry(fetch),
+                    approve=lambda t, a: True)
+    msgs = user()
+    big.run(msgs)
+    assert "not available" in next(m["content"] for m in msgs if m["role"] == "tool")
+
+
+def test_every_changing_tool_is_marked_and_destructive_ones_are_irreparable() -> None:
+    from llamactl.agent.changes import change_tools
+    from llamactl.config import Config
+    tools = {t.name: t for t in change_tools(SimpleNamespace(), SimpleNamespace(
+        app=SimpleNamespace(cfg=Config())))}
+    assert all(t.risk is not Risk.READ for t in tools.values())
+    for name in ("delete_model", "delete_preset", "engine_uninstall", "update_llamactl"):
+        assert tools[name].risk is Risk.IRREPARABLE and tools[name].target is not None
+    assert tools["download_model"].escalate is not None
+
+
+def test_download_plan_counts_all_shards_and_free_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    from llamactl import hf
+    from llamactl.agent.changes import plan_download
+    from llamactl.config import Config
+    monkeypatch.setattr(hf, "gguf_sizes", lambda repo, token: {
+        "m-00001-of-00002.gguf": 10, "m-00002-of-00002.gguf": 5, "other.gguf": 99})
+    cfg = Config(model_dirs=["/nonexistent/models"])
+    plan = plan_download(cfg, None, "o/m", "m-00001-of-00002.gguf",
+                         usage=lambda p: SimpleNamespace(free=100, total=200))
+    assert plan.total == 15 and len(plan.files) == 2 and plan.left_pct == 42.5
+    with pytest.raises(ToolError):
+        plan_download(cfg, None, "o/m", "nope.gguf",
+                      usage=lambda p: SimpleNamespace(free=1, total=1))
+
+
+async def test_agent_changes_a_setting_only_after_approval(ui_env: SimpleNamespace) -> None:
+    from llamactl.screens.agent_approval import AgentApproval
+    ui_env.add_model()
+    ui_env.cfg.agent.model = "alpha"
+    gw = FakeGateway(ui_env.cfg, running=True)
+    gw.set_state("alpha", "loaded")
+    app = make_app(ui_env, gateway=gw)
+    before = app.cfg.headroom_pct
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot, app)
+        await pilot.press("7")
+        await pilot.press("enter")                              # the disclaimer
+        view = app.views["agent"]
+        for answer, expected in (("no", before), ("yes", 25)):
+            gw.chat_replies = [call("config_set", key="headroom_pct", value="25"), say("done")]
+            view.query_one("#ag_input", Input).value = "set headroom to 25"
+            await pilot.press("enter")
+            assert await wait_for(pilot, lambda: isinstance(app.screen, AgentApproval))
+            assert "headroom_pct" in app.screen.detail
+            assert app.cfg.headroom_pct == before               # nothing yet
+            await pilot.click("#aa_yes" if answer == "yes" else "#aa_no")
+            assert await wait_for(pilot, lambda: not view.running)
+            assert app.cfg.headroom_pct == expected
+
+
+async def test_irreversible_confirmation_needs_the_word() -> None:
+    from textual.app import App
+    from textual.widgets import Button
+    from llamactl.screens.agent_approval import AgentApproval
+
+    class Host(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(AgentApproval("delete_preset(x)", "", "chat"))
+    app = Host()
+    async with app.run_test() as pilot:
+        yes = app.screen.query_one("#aa_yes", Button)
+        assert yes.disabled
+        app.screen.query_one("#aa_word", Input).value = "chat"
+        await pilot.pause(0.05)
+        assert not yes.disabled

@@ -27,6 +27,9 @@ Chat = Callable[[list[dict], list[dict] | None], dict]
 Approve = Callable[[Tool, dict[str, Any]], bool]
 """Asks the user to allow a changing tool; True lets it run."""
 
+Confirm = Callable[[Tool, dict[str, Any]], bool]
+"""The second question for an irreparable tool (the user types the target's name)."""
+
 
 class ToolsRejected(Exception):
     """The model or engine refused a request that carried tool specs (no native tool calls)."""
@@ -145,16 +148,19 @@ class AgentLoop:
         registry: The tools.
         max_steps: Tool calls allowed per `run`.
         approve: Asks the user before a changing tool; without it only READ tools run.
+        confirm: The second confirmation an irreparable tool needs on top of `approve`;
+            without it irreparable tools never run.
         on_event: Receives every `Event` (called on the running thread).
         cancel: Set to stop before the next model or tool call.
         native: Start with native tool calls (False forces the JSON format).
     """
 
     def __init__(self, chat: Chat, registry: Registry, *, max_steps: int = MAX_STEPS,
-                 approve: Approve | None = None, on_event: Callable[[Event], None] | None = None,
+                 approve: Approve | None = None, confirm: Confirm | None = None,
+                 on_event: Callable[[Event], None] | None = None,
                  cancel: threading.Event | None = None, native: bool = True) -> None:
         self.chat, self.registry, self.max_steps = chat, registry, max_steps
-        self.approve, self.on_event = approve, on_event
+        self.approve, self.confirm, self.on_event = approve, confirm, on_event
         self.cancel = cancel or threading.Event()
         self.native = native
         self._n = 0                               # call ids
@@ -260,6 +266,31 @@ class AgentLoop:
                             fn.get("arguments")))
         return out or None
 
+    def _refusal(self, tool: Tool, args: dict[str, Any], risk: Risk) -> str:
+        """Why a changing call may not run ("" when the user allowed it).
+
+        Both questions are asked in the loop, not by the tools, so a tool cannot skip them and
+        the model cannot talk its way past them.
+
+        Args:
+            tool: The tool.
+            args: Validated arguments.
+            risk: The call's level (CHANGE or IRREPARABLE).
+
+        Returns:
+            The reason, or an empty string.
+        """
+        if self.approve is None:
+            return "changes are not available in this session"
+        if not self.approve(tool, args):
+            return "the user declined this change"
+        if risk is Risk.IRREPARABLE:
+            if self.confirm is None:
+                return "irreparable changes are not available in this session"
+            if not self.confirm(tool, args):
+                return "the user did not confirm this irreversible change"
+        return ""
+
     def _run_call(self, cid: str, name: str, raw: Any) -> str:
         """Validate, approve and run one call; the text becomes the tool message."""
         tool = self.registry.tools.get(name)
@@ -270,11 +301,10 @@ class AgentLoop:
         except ToolError as e:
             return f"error: {e}"
         self._emit("call", tool=name, args=args, id=cid, text=tool.describe(args))
-        if tool.risk is not Risk.READ:
-            allowed = self.approve(tool, args) if self.approve is not None else False
-            if not allowed:
-                note = ("the user declined this change" if self.approve is not None
-                        else "changes are not available in this session")
+        risk = tool.risk_for(args)
+        if risk is not Risk.READ:
+            note = self._refusal(tool, args, risk)
+            if note:
                 self._emit("denied", tool=name, args=args, id=cid, text=note)
                 return f"not run: {note}. Do not retry it; explain what you would have done."
         try:

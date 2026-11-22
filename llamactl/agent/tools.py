@@ -86,6 +86,11 @@ class Tool:
         untrusted: The output comes from the outside world (web pages, issues) and is shown
             to the model as data, never as instructions.
         label: Shows what a change will do, for the approval prompt (defaults to the call).
+        preview: What the change would do in detail (a diff, a size and free disk), shown in
+            the approval prompt; may call the network, so it runs off the UI thread.
+        escalate: True when this particular call is irreparable although the tool is not
+            (a download too big for the disk or above the user's threshold).
+        target: The word the user must type to confirm an irreparable call (a model name).
     """
 
     name: str
@@ -95,6 +100,22 @@ class Tool:
     risk: Risk = Risk.READ
     untrusted: bool = False
     label: Callable[[dict[str, Any]], str] | None = None
+    preview: Callable[[dict[str, Any]], str] | None = None
+    escalate: Callable[[dict[str, Any]], bool] | None = None
+    target: Callable[[dict[str, Any]], str] | None = None
+
+    def risk_for(self, args: dict[str, Any]) -> Risk:
+        """The approval level of one call: the tool's, raised when `escalate` says so.
+
+        Args:
+            args: Validated arguments.
+
+        Returns:
+            READ, CHANGE or IRREPARABLE.
+        """
+        if self.risk is Risk.CHANGE and self.escalate is not None and self.escalate(args):
+            return Risk.IRREPARABLE
+        return self.risk
 
     def spec(self) -> dict:
         """The OpenAI function spec for native tool calls.
