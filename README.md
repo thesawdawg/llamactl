@@ -436,6 +436,25 @@ Leave out the `Authorization` header when no key is set. For an `embed` preset, 
 A standalone server (`serve --standalone`) has its own URL, shown by `llamactl ps`, and
 serves one model.
 
+## llamactl-agent
+
+An assistant tab (`7`) that works only on llamactl. Choose a chat preset under **Settings >
+Agent > Agent model** (the model must be loaded in the gateway), then ask things like "why does
+inkling-2-mini say the engine does not support inkling-loop?". It reads your config, hardware,
+engines, logs and tune history through typed tools, checks the architecture against your
+llama.cpp build, searches llama.cpp releases and issues, PyPI, Hugging Face and the web, and
+finds models for your request with a tag for how each file would run on this machine.
+
+In this version it only reads: it tells you the command or the TUI steps to run. Web text is
+treated as untrusted data, API keys and tokens are masked, and every tool call is a collapsible
+card. Conversations are saved and can be reopened from the list at the top. Each time the tab
+opens it shows a disclaimer (with a counter). A step cap (12 tool calls) pauses a long
+investigation; press **Continue** to go on and **Stop** to cancel.
+
+Settings under **Agent**: the model, an optional SearXNG address (otherwise DuckDuckGo), an
+optional GitHub token and the large-download threshold used once changes arrive. Design:
+[docs/agent/plan.md](docs/agent/plan.md).
+
 ## Agent stack
 
 The agent stack pairs a generative LLM with a System One (decision) model so both stay
@@ -544,7 +563,7 @@ preset editor.
 
 ## The TUI
 
-Six views in a sidebar. `1` to `6` switch views, `r` rescans models, `q` quits.
+Seven views in a sidebar. `1` to `7` switch views (`7` is the agent), `r` rescans models, `q` quits.
 
 | View | Shows | Keys |
 |------|-------|------|

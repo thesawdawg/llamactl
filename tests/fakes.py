@@ -77,6 +77,7 @@ class FakeGateway:
         self.calls: list[tuple] = []
         self.errors: dict[str, Exception] = {}
         self.states: dict[str, GatewayModel] = {}
+        self.chat_replies: list[dict] = []        # assistant messages `chat_message` returns
         self._running = running
         self.host_override: str | None = None
         self.bound_host = self.cfg.gateway.host      # the listen address of the running router
@@ -156,6 +157,14 @@ class FakeGateway:
         return GatewayStatus(self._running, self.listen_url, self._running and self.healthy,
                              4242 if self._running else 0,
                              self.bound_host if self._running else self.cfg.gateway.host)
+
+    def chat_message(self, model: str, messages: list[dict], *, tools: list[dict] | None = None,
+                     max_tokens: int = 4096) -> dict:
+        """The next scripted assistant message (`chat_replies`), recording the call."""
+        self.calls.append(("chat_message", model, len(messages), bool(tools)))
+        if "chat_message" in self.errors:
+            raise self.errors["chat_message"]
+        return self.chat_replies.pop(0) if self.chat_replies else {"content": "ok"}
 
     def models(self) -> list[GatewayModel]:
         """The router's models."""

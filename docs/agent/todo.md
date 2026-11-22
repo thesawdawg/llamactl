@@ -5,18 +5,18 @@ completes them. Mirrors Phase 53 in [../TODO.md](../TODO.md).
 
 ## Phase A: tab, model, read-only tools, web
 
-- [ ] Config `agent` block (model, searxng_url, large_download_gb, opened) and Settings section
-- [ ] Tool registry with risk levels; READ tools (hw, ls, plan, ps, stats, engines, config get, logs, docs, arch support)
-- [ ] Secrets masked in every tool result and in the opening context
-- [ ] `http_get` helper; GitHub, PyPI and Hugging Face tools; web search (DuckDuckGo / SearXNG) and page fetch
-- [ ] Fetched text wrapped as untrusted data
-- [ ] Loop: native tool calls with JSON fallback, retry on malformed output, step cap with Continue, cancel
-- [ ] Opening context and on-topic system prompt (diagnose unsupported architectures)
-- [ ] Find models: request first, fit verdict tags, download proposal text
-- [ ] Saved, reopenable sessions
-- [ ] Agent tab: transcript, collapsible tool cards, Stop / Esc, Continue, session menu, nav entry
-- [ ] Disclaimer modal on every open with the counter
-- [ ] README and SPEC updated
+- [x] Config `agent` block (model, searxng_url, large_download_gb, opened) and Settings section
+- [x] Tool registry with risk levels; READ tools (hw, ls, plan, ps, stats, engines, config get, logs, docs, arch support)
+- [x] Secrets masked in every tool result and in the opening context
+- [x] `httpx` helper (`agent/web.py`); GitHub, PyPI and Hugging Face tools; web search (DuckDuckGo / SearXNG) and page fetch
+- [x] Fetched text wrapped as untrusted data
+- [x] Loop: native tool calls with JSON fallback, retry on malformed output, step cap with Continue, cancel
+- [x] Opening context and on-topic system prompt (diagnose unsupported architectures)
+- [x] Find models: request first, fit verdict tags, files with size and quant
+- [x] Saved, reopenable sessions
+- [x] Agent tab: transcript, collapsible tool cards, Stop / Esc, Continue, session menu, nav entry
+- [x] Disclaimer modal on every open with the counter
+- [x] README and SPEC updated
 - [ ] Owner: ask it about your engines and a model; check cards, masking and the disclaimer
 
 ## Phase B: changing tools

@@ -106,6 +106,21 @@ async def test_shell_views(ui_env: SimpleNamespace, size: tuple[int, int]) -> No
 
 
 @pytest.mark.parametrize("size", SIZES)
+async def test_agent_tab_and_disclaimer(ui_env: SimpleNamespace, size: tuple[int, int]) -> None:
+    """The agent tab and its disclaimer fit with every control reachable."""
+    ui_env.add_model()
+    app = make_app(ui_env)
+    async with app.run_test(size=size) as pilot:
+        await ready(pilot, app)
+        await pilot.press("7")
+        await pilot.pause(0.1)
+        assert violations(app.screen) == [], f"disclaimer @ {size}"
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert violations(app.screen) == [], f"agent @ {size}"
+
+
+@pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("builder", ["plan", "editor"])
 async def test_plan_and_editor(builder: str, size: tuple[int, int],
                                ui_env: SimpleNamespace) -> None:

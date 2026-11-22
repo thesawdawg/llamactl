@@ -2006,6 +2006,8 @@ as his dog around an unattended bag of treats, and a small line with the open co
 "you've seen this disclaimer {n} times. Have you ever read it fully?". The counter is kept in
 the config.
 
+**Status.** Phase A is implemented: the tab is view 7 (key `7`), the config block is `agent` (model, searxng_url, github_token, large_download_gb, opened), and the code lives in `llamactl/agent/` and `views/agent.py`.
+
 **Phases.** A: the tab, the Settings model select, chat with tool cards and saved sessions,
 read-only CLI tools, GitHub / PyPI / Hugging Face tools, web search and model finding, the
 disclaimer. B: the approval flow with the changing tools and the second confirmation, and the

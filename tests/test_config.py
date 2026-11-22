@@ -103,7 +103,7 @@ def test_v3_round_trip(cfg_dir: Path) -> None:
     assert raw["version"] == 3
     assert list(raw) == ["version", "bin_dir", "model_dirs", "headroom_pct", "gauge_interval",
                          "default_profile", "default_intent", "models", "gateway", "onboarded",
-                         "wsl_windows_ram", "guide"]
+                         "wsl_windows_ram", "guide", "agent"]
     assert raw["models"]["/m/a.gguf"]["active"] == "agent"
     assert raw["models"]["/m/a.gguf"]["presets"]["agent"]["measured"]["gen_tps"] == 41.5
     assert not (cfg_dir / "config.v2.bak.json").exists()   # nothing to back up

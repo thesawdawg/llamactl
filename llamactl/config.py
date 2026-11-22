@@ -487,6 +487,52 @@ class GuideSettings:
 
 
 @dataclass
+class AgentSettings:
+    """llamactl-agent: the assistant tab that works on llamactl itself.
+
+    Attributes:
+        model: Served name clients call (``alias`` or ``alias@preset``); the agent is off
+            while empty.
+        searxng_url: Base URL of a SearXNG instance for web search; empty uses DuckDuckGo.
+        github_token: Optional GitHub token that lifts the API's rate limit.
+        large_download_gb: Downloads above this size need a second confirmation.
+        opened: How many times the agent tab was opened (the disclaimer counts it).
+    """
+
+    model: str = ""
+    searxng_url: str = ""
+    github_token: str = ""
+    large_download_gb: float = 20.0
+    opened: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "AgentSettings":
+        """Build settings from JSON, ignoring unknown keys and falling back on bad values.
+
+        Args:
+            data: Raw ``agent`` object from the config file.
+
+        Returns:
+            The settings.
+        """
+        if not isinstance(data, dict):
+            return cls()
+        try:
+            gb = float(data.get("large_download_gb", 20.0))
+            opened = int(data.get("opened", 0))
+        except (TypeError, ValueError):
+            gb, opened = 20.0, 0
+        return cls(model=str(data.get("model", "")),
+                   searxng_url=str(data.get("searxng_url", "")),
+                   github_token=str(data.get("github_token", "")),
+                   large_download_gb=gb if gb > 0 else 20.0, opened=max(0, opened))
+
+    def to_dict(self) -> dict:
+        """Serialise to a JSON-able dict."""
+        return asdict(self)
+
+
+@dataclass
 class StackSelection:
     """The agent stack: a generative LLM and a System One model served together.
 
@@ -557,6 +603,7 @@ class Config:
     stacks: dict[str, StackSelection] = field(default_factory=dict)  # saved stack presets
     active_stack: str = ""                   # preset the gateway is restricted to ("" = all models)
     guide: GuideSettings = field(default_factory=GuideSettings)
+    agent: AgentSettings = field(default_factory=AgentSettings)
     theme: str = "signal"                        # colour theme (theme.THEMES)
     tui_engine: str = ""                         # engine the TUI is scoped to ("" = ask)
     engines: dict[str, EngineSettings] = field(default_factory=dict)   # named engine blocks
@@ -598,6 +645,7 @@ class Config:
                     and (s := StackSelection.from_dict(d)) is not None},
             active_stack=str(raw.get("active_stack", "")),
             guide=GuideSettings.from_dict(raw.get("guide") or {}),
+            agent=AgentSettings.from_dict(raw.get("agent")),
             theme=str(raw.get("theme", "signal")),
             tui_engine=str(raw.get("tui_engine", "")),
             engines={n: EngineSettings.from_dict(v) for n, v in raw_engines.items()
@@ -651,6 +699,7 @@ class Config:
             "onboarded": self.onboarded,
             "wsl_windows_ram": self.wsl_windows_ram,
             "guide": self.guide.to_dict(),
+            "agent": self.agent.to_dict(),
         } | ({"stack": self.stack.to_dict()} if self.stack else {}) \
           | ({"stacks": {n: s.to_dict() for n, s in self.stacks.items()}} if self.stacks else {}) \
           | ({"active_stack": self.active_stack} if self.active_stack else {}) \

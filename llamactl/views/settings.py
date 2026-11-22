@@ -29,7 +29,8 @@ from .hf import TOKEN_HINT
 LISTEN_OPTIONS = [("This machine (127.0.0.1)", network.LOCAL),
                   ("Local network (0.0.0.0)", network.LAN), ("Custom address", network.CUSTOM)]
 TEXT_INPUTS = ("bin_dir", "gauge_interval", "headroom_pct", "gw_host", "gw_port", "gw_models_max",
-               "gw_sleep_idle", "wsl_ram", "gw_metrics_exclude")
+               "gw_sleep_idle", "wsl_ram", "gw_metrics_exclude", "agent_download_gb")
+CHAT_SELECTS = ("guide_model", "agent_model")     # selects listing the chat presets
 RESTART_FIELDS = (("host", "host"), ("port", "port"), ("api_key", "API key"),
                   ("models_max", "models-max"))     # gateway settings that are command line options
 
@@ -87,6 +88,23 @@ class SettingsView(BaseView):
             yield row("Detected builds", LlamaDirSelect("bin_dir", lambda: self.app.cfg.bin_dir,
                                                         id="bin_found"),
                       "fills the folder above")
+            yield Label("Agent", classes="section")
+            yield Static("llamactl-agent (tab 7) answers questions about llamactl and fixes "
+                         "problems. It uses a model the gateway serves.", classes="hint",
+                         markup=False)
+            yield row("Agent model", Select(
+                self._chat_options(cfg.agent.model), allow_blank=False, id="agent_model",
+                compact=True, value=cfg.agent.model),
+                "chat preset the agent talks to (Off disables it)")
+            yield row("SearXNG address", Input(cfg.agent.searxng_url, id="agent_searxng",
+                                               compact=True, placeholder="empty = DuckDuckGo"),
+                      "your own search instance, optional")
+            yield row("GitHub token", Input(cfg.agent.github_token, id="agent_github",
+                                            password=True, compact=True),
+                      "optional; raises GitHub's rate limit")
+            yield row("Large download (GB)", Input(
+                f"{cfg.agent.large_download_gb:g}", id="agent_download_gb", compact=True,
+                validators=[Number(minimum=0.1)]), "downloads above this ask twice")
             yield Label("Model folders (scanned recursively for .gguf; Delete removes the "
                         "highlighted one)", classes="section")
             yield FolderList(cfg.model_dirs)
@@ -98,7 +116,7 @@ class SettingsView(BaseView):
                 compact=True, value=cfg.default_intent if cfg.default_intent in intent_keys
                 else "chat"), "used when you do not pick one")
             yield row("Tuning guide model", Select(
-                self._guide_options(cfg.guide.model), allow_blank=False, id="guide_model",
+                self._chat_options(cfg.guide.model), allow_blank=False, id="guide_model",
                 compact=True, value=cfg.guide.model),
                 "chat preset the tune asks for starting settings")
             yield Label("Gateway", classes="section")
@@ -176,8 +194,8 @@ class SettingsView(BaseView):
         self.app.run_bg(network.wsl_mode, label="Checking WSL", group="wsl", exclusive=True,
                         done=self._wsl_known, quiet=True)
 
-    def _guide_options(self, current: str) -> list[tuple[str | Text, str]]:
-        """The tuning guide choices: off, each chat preset's served name, and `current`.
+    def _chat_options(self, current: str) -> list[tuple[str | Text, str]]:
+        """The choices of a chat-model select: off, each chat preset's served name, `current`.
 
         Args:
             current: The configured name, kept as a choice even when no preset serves it
@@ -195,14 +213,15 @@ class SettingsView(BaseView):
         return options
 
     def _refresh_guide(self) -> None:
-        """Rebuild the guide choices from the current presets, keeping the selection."""
-        try:
-            select = self.query_one("#guide_model", Select)
-        except NoMatches:
-            return                                  # not composed yet
-        current = str(select.value)
-        select.set_options(self._guide_options(current))
-        select.value = current
+        """Rebuild the chat-model choices from the current presets, keeping each selection."""
+        for sid in CHAT_SELECTS:
+            try:
+                select = self.query_one(f"#{sid}", Select)
+            except NoMatches:
+                return                                  # not composed yet
+            current = str(select.value)
+            select.set_options(self._chat_options(current))
+            select.value = current
 
     def on_activate(self) -> None:
         """Presets and installs may have changed since the form was built: refresh the guide
@@ -342,6 +361,10 @@ class SettingsView(BaseView):
         cfg.headroom_pct = int(self.query_one("#headroom_pct", Input).value)
         cfg.default_intent = str(self.query_one("#default_intent", Select).value)
         cfg.guide.model = str(self.query_one("#guide_model", Select).value)
+        cfg.agent.model = str(self.query_one("#agent_model", Select).value)
+        cfg.agent.searxng_url = self.query_one("#agent_searxng", Input).value.strip()
+        cfg.agent.github_token = self.query_one("#agent_github", Input).value.strip()
+        cfg.agent.large_download_gb = float(self.query_one("#agent_download_gb", Input).value)
         cfg.theme = str(self.query_one("#theme", Select).value)
         g.host = self._form_host()
         g.port = int(self.query_one("#gw_port", Input).value)

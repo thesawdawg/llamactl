@@ -814,6 +814,39 @@ class Gateway:
                                f"(finish_reason={choice.get('finish_reason', '?')}); {hint}")
         return content
 
+    def chat_message(self, model: str, messages: list[dict], *,
+                     tools: list[dict] | None = None, max_tokens: int = 4096) -> dict:
+        """One chat completion that may answer with tool calls.
+
+        Args:
+            model: Served name (``alias`` or ``alias@preset``).
+            messages: OpenAI-style conversation (assistant ``tool_calls`` and ``tool``
+                messages included).
+            tools: OpenAI function specs, or None for a plain reply.
+            max_tokens: Completion cap.
+
+        Returns:
+            The assistant message (``content`` and, when it called tools, ``tool_calls``).
+
+        Raises:
+            GatewayError: When the gateway is down, rejects the request (a model or engine
+                without tool support answers 4xx) or answers badly.
+        """
+        body: dict = {"model": model, "messages": messages, "temperature": 0,
+                      "stream": False, "max_tokens": max_tokens}
+        if tools:
+            body["tools"] = tools
+        r = self._request("POST", "/v1/chat/completions", timeout=CHAT_TIMEOUT, json=body)
+        if r.status_code >= 400:
+            raise GatewayError(self._error_text(r))
+        try:
+            message = r.json()["choices"][0].get("message") or {}
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+            raise GatewayError(f"the gateway answered /v1/chat/completions badly: {e}") from e
+        if not isinstance(message, dict):
+            raise GatewayError("the gateway answered /v1/chat/completions badly: no message")
+        return message
+
     def models(self) -> list[GatewayModel]:
         """The router's models and their states (``GET /models``).
 

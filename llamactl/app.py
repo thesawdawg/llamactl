@@ -45,6 +45,7 @@ from .suggest import (ACT_DISCOVER, ACT_MODELS, ACT_SETTINGS, ACT_START_GATEWAY,
                       Suggestion, binary_found)
 from .support import SupportChecker
 from .tuner import Runner, ServerRunner
+from .views.agent import AgentView
 from .views.base import BaseView
 from .views.hf import HFView
 from .views.home import HomeView
@@ -62,10 +63,11 @@ if TYPE_CHECKING:
     from .engines.base import Engine
 
 VIEWS = (("home", "Home"), ("models", "Models"), ("serving", "Serving"),
-         ("usage", "Usage"), ("discover", "Discover"), ("settings", "Settings"))
+         ("usage", "Usage"), ("discover", "Discover"), ("settings", "Settings"),
+         ("agent", "Agent"))
 VIEW_CLASSES: dict[str, type[BaseView]] = {
     "home": HomeView, "models": ModelsView, "serving": ServingView, "usage": UsageView,
-    "discover": HFView, "settings": SettingsView}
+    "discover": HFView, "settings": SettingsView, "agent": AgentView}
 SERVING_POLL = 2.0          # seconds between serving polls while something runs
 IDLE_EVERY = 3              # ... and every third poll while nothing runs
 UNLOAD_WAIT = 30.0          # seconds to wait for a model to leave memory
@@ -177,6 +179,7 @@ class LlamaCtl(App):
         Binding("4", "view('usage')", "Usage", show=False),
         Binding("5", "view('discover')", "Discover", show=False),
         Binding("6", "view('settings')", "Settings", show=False),
+        Binding("7", "view('agent')", "Agent", show=False),
         Binding("r", "rescan", "Rescan"),
         Binding("q", "quit", "Quit"),
     ]
@@ -222,6 +225,7 @@ class LlamaCtl(App):
         self._scan_gen = 0
         self._poll_n = 0
         self._last_failure = ""
+        self.last_view = "home"                 # the view shown before the current one
         self._status: Label
         self._gwstate: Label
         self._nav: NavBar | None = None   # test harnesses may mount views without the bar
@@ -303,6 +307,9 @@ class LlamaCtl(App):
         Args:
             name: One of the ids in `VIEWS`.
         """
+        before = self.current_view
+        if before != name:
+            self.last_view = before
         self.base.query_one("#main", ContentSwitcher).current = name
         if self._nav is not None:
             self._nav.set_active(name)

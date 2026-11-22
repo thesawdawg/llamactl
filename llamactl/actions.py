@@ -816,6 +816,48 @@ def advisor_suggestion(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
                             attempts=outcome.attempts)
 
 
+def agent_chat(cfg: Config, gateway: Gateway) -> Callable[[list[dict], list[dict] | None], dict]:
+    """The model call of llamactl-agent: the configured chat preset, served by the gateway.
+
+    Args:
+        cfg: Config (``agent.model``).
+        gateway: Gateway serving the model.
+
+    Returns:
+        A function taking (messages, tool specs or None) and returning the assistant message.
+        It raises `agent.loop.ToolsRejected` when the server refuses the tool specs, and
+        `ActionError` for any other failure.
+
+    Raises:
+        ActionError: When no agent model is set, the gateway is down, or the model is not
+            known or not loaded.
+    """
+    from .agent.loop import ToolsRejected          # the agent package imports actions' peers
+    name = cfg.agent.model.strip()
+    if not name:
+        raise ActionError("no agent model is set; choose one under Settings > Agent")
+    try:
+        models = gateway.models()
+    except GatewayError as e:
+        raise ActionError(f"the agent needs a running gateway ({e}); start it with llamactl up") from e
+    match = next((m for m in models if m.name == name), None)
+    if match is None:
+        raise ActionError(f"agent model '{name}' is not known to the gateway; "
+                          "choose one under Settings > Agent")
+    if match.state not in (LOADED, SLEEPING, LOADING):
+        raise ActionError(f"agent model '{name}' is {match.state}; llamactl load {name} first")
+
+    def chat(messages: list[dict], tools: list[dict] | None) -> dict:
+        try:
+            return gateway.chat_message(name, messages, tools=tools)
+        except GatewayError as e:
+            if tools and any(w in str(e).lower() for w in ("tool", "function")):
+                raise ToolsRejected(str(e)) from e
+            raise ActionError(f"the agent call failed: {e}") from e
+
+    return chat
+
+
 def tune_refusal(cfg: Config, model: str, intent_key: str, *, base: Profile | None = None,
                  policy: TuningPolicy | None = None) -> str | None:
     """Validate reviewed settings before allowing the search to launch.
