@@ -573,3 +573,22 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] "What's new?" modal with Updated / Uploaded / Trending tabs; a pick opens the repo in Discover
 - [ ] Sources for sd.cpp (text-to-image), whisper.cpp and audio.cpp repos
 - [ ] Owner: open What's new on each tab, pick a model, download its best fit
+
+## Phase 53 - llamactl-agent (SPEC 26)
+
+### A: tab, model, read-only tools, web
+- [ ] `agent.model` config + Settings select (chat presets); agent off when empty
+- [ ] Agent tab: chat transcript, input, collapsible tool cards, Stop / Esc, step cap with Continue
+- [ ] Gateway client: native tool calls with a JSON action fallback and retry on malformed output
+- [ ] Typed read-only tools (hw, ls, plan, ps, stats, engines, config get, logs, docs); secrets masked
+- [ ] GitHub, PyPI and Hugging Face tools; DuckDuckGo / SearXNG search and page fetch (untrusted data)
+- [ ] Find models: request first, fit verdict tags, download proposal
+- [ ] Saved, reopenable sessions
+- [ ] Disclaimer modal on every open with the open counter (`agent.opened`)
+### B: changing tools
+- [ ] Approval flow showing the exact command; download, engine install / update / switch, config and preset edits with diff, load / unload / stop / tune
+- [ ] Second confirmation for irreparable actions; `agent.large_download_gb` setting (default 20)
+### C: entry points
+- [ ] **Ask agent** button on failed downloads, loads, unsupported architectures and tune failures
+- [ ] `Ctrl+A` to the agent tab
+- [ ] Owner: reproduce "engine doesn't support inkling-loop" and let the agent fix it

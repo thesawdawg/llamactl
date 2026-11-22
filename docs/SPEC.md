@@ -1943,3 +1943,70 @@ enabled engine can serve and whose files fit this host. `whatsnew.py` is the cor
 - **Pick**: Enter (or "Open in Discover") closes the modal, fills Discover's repo list with the
   tab's repos, moves to the picked one and lists its files, so the best-fit marker, the
   architecture confirmation and the download flow are Discover's own.
+
+## 26. llamactl-agent (phase 53)
+
+A focused assistant in the TUI that works only on llamactl: it runs llamactl commands through
+typed tools, searches the web and GitHub / PyPI / Hugging Face for engine, source and model
+information, and fixes problems such as "the engine does not support the inkling-loop
+architecture" by diagnosing, proposing the exact fix and running it once approved.
+
+**Placement.** A full-screen view with its own nav tab; `Ctrl+A` jumps to it from anywhere
+(checked against existing bindings and text inputs). Failures that name a fixable cause
+(failed download or load, unsupported architecture, tune failure) show an **Ask agent**
+button that opens the tab with the error pre-filled. TUI only; no CLI form in the first
+versions.
+
+**Model.** Settings has an **Agent model** select listing the chat presets, like the tuning
+guide's; `agent.model` is stored in the config and empty means the agent is off. The agent
+talks to the gateway with native OpenAI tool calls when the preset supports them and falls
+back to a strict JSON action format (parsed by llamactl, malformed output retried) when it
+does not. Local models may read everything llamactl knows (config, host, engines, logs, tune
+and download history, the bundled docs, the current screen and last error), except that API
+keys and tokens are masked.
+
+**Tools.** Typed tools wrap the CLI's own code paths, each marked read-only or changing in a
+table, so the approval rules are enforced by code and not by the model:
+
+- Read-only, run freely: hw, ls, plan, ps, stats, engines, config get, logs, docs, source and
+  release lookups (PyPI JSON, GitHub API: releases, issues, PRs, code search), Hugging Face
+  model cards, `config.json` architectures and file lists, and web search plus page fetch.
+- Changing, always shown with the exact command and waiting for **Approve**: download, engine
+  install / update / switch, config and preset edits (with a before / after diff), load,
+  unload, stop and tune.
+- Irreparable, needing a second confirmation (a second button, or typing the name): deleting
+  model files or folders; deleting presets, stacks or sessions; uninstalling or replacing an
+  engine build, including `llamactl update`; bulk config overwrites; and a download larger
+  than the **Agent large download** setting (default 20 GB) or one that would leave under 10%
+  of the disk free.
+
+**Web.** No new dependencies: standard-library HTTP. General search uses keyless DuckDuckGo
+HTML, or a SearXNG URL set in Settings. Fetched web, issue and page text is shown to the
+model as untrusted data; since every change needs approval, a hostile page cannot act by
+itself. Searches carry only what the model writes, shown on the tool card.
+
+**Find models.** The agent searches Hugging Face for the request first (task, size, language,
+license), then tags each result with the existing fit verdict for this host (VRAM, RAM,
+headroom, engine support). Results are not dropped: a slow but smart model that fits at
+about 8 tok/s is a valid answer. A pick becomes a download proposal that shows the file,
+quant, size and free disk.
+
+**Bounds.** A step cap per request (default 12 tool calls) stops and asks to continue; Stop
+and Esc cancel the model call or running command; the system prompt confines it to llamactl,
+its engines, models and the host.
+
+**Conversation.** Sessions are saved under the state directory and can be reopened or cleared.
+Each tool call is a collapsible card (command, output, approved / denied); the answer is plain
+text in the reader's soft, narrow column. Long outputs open in the reader modal.
+
+**Disclaimer.** Every time the tab opens a modal lists the standard risks (it can run commands
+and change your setup, models make mistakes, web text is untrusted, nothing irreparable runs
+without a second confirmation). It ends with the developer's note about trusting AI as much
+as his dog around an unattended bag of treats, and a small line with the open count:
+"you've seen this disclaimer {n} times. Have you ever read it fully?". The counter is kept in
+the config.
+
+**Phases.** A: the tab, the Settings model select, chat with tool cards and saved sessions,
+read-only CLI tools, GitHub / PyPI / Hugging Face tools, web search and model finding, the
+disclaimer. B: the approval flow with the changing tools and the second confirmation, and the
+download threshold setting. C: Ask agent buttons and `Ctrl+A`.
