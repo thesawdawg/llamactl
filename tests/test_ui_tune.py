@@ -498,3 +498,20 @@ async def test_guide_stop_unhangs_the_panel(ui_env: SimpleNamespace, monkeypatch
             assert not scr.query_one("#guide", Button).disabled
     finally:
         gate.set()      # release the worker so the app can shut down cleanly
+
+
+async def test_quantised_cache_in_the_preset_is_not_replaced(ui_env: SimpleNamespace) -> None:
+    """A q4_0 KV cache chosen in the preset starts pinned; f16 leaves the tuner free."""
+    from textual.widgets import Checkbox
+    from llamactl.config import Preset, Profile
+    for kv, allowed in (("q4_0", False), ("f16", True)):
+        m = ui_env.add_model()
+        ui_env.cfg.set_preset(str(m), Preset("chat", Profile(cache_type_k=kv, cache_type_v=kv),
+                                             "edited"), activate=True)
+        app = make_app(ui_env, gateway=FakeGateway(ui_env.cfg, running=True), runner=FakeRunner())
+        async with app.run_test(size=SIZE) as pilot:
+            await ready(pilot, app)
+            app.views["models"].model_table.focus()
+            await pilot.press("t")
+            assert await wait_for(pilot, lambda: isinstance(app.screen, TuneScreen))
+            assert app.screen.query_one("#t_cache", Checkbox).value is allowed, kv

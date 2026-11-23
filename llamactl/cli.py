@@ -859,7 +859,8 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
                                               profile=base), **overrides)
     except ValueError as e:
         raise UsageError(str(e)) from None
-    policy = TuningPolicy(not args.keep_cache, not args.keep_placement, not args.keep_threads,
+    policy = TuningPolicy(not args.keep_cache and not TuningPolicy.pins_cache(base),
+                          not args.keep_placement, not args.keep_threads,
                           info.is_decision and not args.keep_batches)
     if refusal := actions.tune_refusal(sv.cfg, str(path), intent.key, base=base, policy=policy):
         raise CliError(f"cannot tune {alias}: {refusal}")

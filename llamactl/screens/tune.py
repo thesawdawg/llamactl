@@ -362,6 +362,11 @@ class TuneScreen(ModalScreen[str | None]):
             self.goals = actions.default_goals(a.cfg, self.info, host, self.intent.key,
                                                profile=self.base)
         self._fill_goals(self.goals)
+        if TuningPolicy.pins_cache(self.base):
+            cache = self.query_one("#t_cache", Checkbox)
+            cache.value = False
+            cache.label = (f"Allow cache precision changes (kept: your preset uses "
+                           f"{self.base.cache_type_k}/{self.base.cache_type_v})")
         self._slow_prompt_hint()
         self._show_setup()
 

@@ -137,6 +137,22 @@ class TuningPolicy:
     threads: bool = True
     batches: bool = False
 
+    @staticmethod
+    def pins_cache(profile: Any) -> bool:
+        """Whether the profile chose a cache type below q8_0 on purpose (q4_0, q5_1, iq4_nl...).
+
+        The tuner only knows f16 and q8_0, so it would otherwise replace such a choice; the
+        user picked it for the model (MoE models often need it), so it stays fixed by default.
+
+        Args:
+            profile: The reviewed profile (any object with cache_type_k / cache_type_v).
+
+        Returns:
+            True when either cache type is neither f32, f16, bf16 nor q8_0.
+        """
+        return any(t not in ("f32", "f16", "bf16", "q8_0")
+                   for t in (profile.cache_type_k, profile.cache_type_v))
+
     @property
     def adjustable(self) -> frozenset[str]:
         """Return launch fields the search may change, including context.
