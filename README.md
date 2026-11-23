@@ -438,7 +438,7 @@ serves one model.
 
 ## llamactl-agent
 
-An assistant tab (`7`) that works only on llamactl. Choose a chat preset under **Settings >
+(Not the *agent stack* below, which pairs an LLM with a System One model.) An assistant tab (`7`) that works only on llamactl. Choose a chat preset under **Settings >
 Agent > Agent model** (the model must be loaded in the gateway), then ask things like "why does
 inkling-2-mini say the engine does not support inkling-loop?". It reads your config, hardware,
 engines, logs and tune history through typed tools, checks the architecture against your
@@ -464,6 +464,8 @@ optional GitHub token and the large-download threshold used once changes arrive.
 [docs/agent/plan.md](docs/agent/plan.md).
 
 ## Agent stack
+
+(Looking for the assistant tab? See [llamactl-agent](#llamactl-agent).)
 
 The agent stack pairs a generative LLM with a System One (decision) model so both stay
 loaded at once: the LLM generates, the small decision model answers typed routing and

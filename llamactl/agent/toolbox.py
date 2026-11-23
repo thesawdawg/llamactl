@@ -266,7 +266,7 @@ def build_registry(env: Env, hands: "Hands | None" = None) -> Registry:
                   s("name", doc="'gateway', or a standalone server's name"),
                   s("lines", "integer", "lines from the end (default 80, at most 300)",
                     required=False)),
-        Tool("search_docs", "Search llamactl's own documentation (README, SPEC).",
+        Tool("search_docs", "Search llamactl's own documentation (user guide, CLI and config reference, README). Use a few keywords; hyphenated names are split.",
              lambda a: advisor.search_docs(a["query"], docs) or "no matching documentation",
              (s("query", doc="words to look for"),)),
         Tool("local_model", "Describe a local model: architecture, size and whether the "

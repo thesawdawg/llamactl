@@ -284,9 +284,10 @@
 
       <h3 id="cmd-docs"><code>docs</code> — local documentation <span class="badge b-dim">read-only</span></h3>
       <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
-<pre><code><span class="p">$ </span>llamactl docs [--port PORT] [--no-browser] [--lan | --host ADDR]</code></pre></div>
+<pre><code><span class="p">$ </span>llamactl docs [--port PORT] [--no-browser] [--lan | --host ADDR] [--search WORDS]</code></pre></div>
       <p>Serves this bundled site (including <a href="agent.md">agent.md</a>) on a free port
-      and opens a browser on a TTY. You're reading its output now.</p>
+      and opens a browser on a TTY. You're reading its output now. <code>--search WORDS</code>
+      prints the best matching sections in the terminal instead (the same search llamactl-agent uses).</p>
     </div>
   </section>
 
@@ -316,7 +317,19 @@
           <tr><td><code>headroom_pct</code></td><td>int 0–50 — memory kept free when planning</td><td><code>10</code></td><td>—</td></tr>
           <tr><td><code>guide.model</code></td><td>served name of a model that proposes tune settings</td><td><code>""</code> (off)</td><td>—</td></tr>
         </tbody>
-      </table></div>
+      </table>
+      <h3>Settings-only keys</h3>
+      <p>Edited in the TUI Settings view; <code>llamactl config</code> does not accept them.</p>
+      <table>
+        <thead><tr><th>Key</th><th>Values</th><th>Default</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>theme</code></td><td><code>signal</code>, <code>soft</code></td><td><code>signal</code></td><td>Colour theme; <em>Soft</em> is a warmer, darker palette for long reading</td></tr>
+          <tr><td><code>agent.model</code></td><td>served chat preset</td><td><code>""</code> (off)</td><td>Model llamactl-agent talks to; must be loaded in the gateway</td></tr>
+          <tr><td><code>agent.searxng_url</code></td><td>URL</td><td><code>""</code></td><td>Optional SearXNG instance for the agent's web search (default DuckDuckGo)</td></tr>
+          <tr><td><code>agent.github_token</code></td><td>token</td><td><code>""</code></td><td>Optional GitHub token for the agent; masked</td></tr>
+          <tr><td><code>agent.large_download_gb</code></td><td>number &gt; 0</td><td><code>20</code></td><td>Downloads above this size need a typed second confirmation</td></tr>
+          <tr><td><code>generic_engines</code></td><td>list</td><td><code>[]</code></td><td>Verbatim extra engine entries (config.json only)</td></tr>
+        </tbody></table></div>
       <p>Other <code>Config</code> fields (not <code>config</code>-settable):
       <code>bin_dir</code> (default <code>~/llama.cpp/build/bin</code>),
       <code>model_dirs</code> (default <code>~/models</code>), <code>default_profile</code>,

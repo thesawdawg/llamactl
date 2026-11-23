@@ -114,3 +114,13 @@ def test_proposal_lines_cover_every_group() -> None:
     text = "\n".join(advisor.proposal_lines(p, Profile(ctx_size=8192), TuningGoals()))
     assert "n" in text and "ctx_size: 8192 -> 4096" in text
     assert "benchmark" in text and "gateway.models_max=2" in text and "search_docs" in text
+
+
+def test_docs_search_covers_the_shipped_site() -> None:
+    """Hyphenated names and config keys find their sections in the packaged docs."""
+    docs = advisor.llamactl_docs()
+    assert any(name == "site/agent.md" for name, _ in docs)
+    assert "Agent stack" in advisor.search_docs("agent-stack", docs)
+    assert "gateway.models_max" in advisor.search_docs("gateway.models_max", docs)
+    assert "agent.large_download_gb" in advisor.search_docs("large download threshold", docs)
+    assert "inkling-loop" in advisor.search_docs("unsupported architecture inkling-loop", docs)

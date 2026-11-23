@@ -21,6 +21,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
 
@@ -398,47 +399,167 @@ def validate(data: dict, cfg: Config, *, tool_log: tuple[str, ...] = (),
     return out
 
 
+_HEADING = re.compile(r"^(#{1,4})\s+(.*)$", re.M)
+_SHOWN = 1800                                       # characters of a section shown per hit
+_HITS = 4
+
+
+class _Text(HTMLParser):
+    """Turn a docs HTML page into markdown-ish text with `##` headings."""
+
+    SKIP = {"script", "style", "svg", "nav", "head"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag in self.SKIP:
+            self._skip += 1
+        elif tag in ("h1", "h2", "h3", "h4"):
+            self.out.append("\n\n" + "#" * int(tag[1]) + " ")
+        elif tag in ("p", "li", "tr", "pre", "div", "section", "table"):
+            self.out.append("\n")
+        elif tag in ("td", "th"):
+            self.out.append(" | ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.SKIP:
+            self._skip = max(0, self._skip - 1)
+        elif tag in ("h1", "h2", "h3", "h4"):
+            self.out.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip:
+            self.out.append(data)
+
+
+def html_text(html: str) -> str:
+    """Plain text of a docs page, headings kept as markdown `#` lines.
+
+    Args:
+        html: The page source.
+
+    Returns:
+        Readable text with collapsed whitespace.
+    """
+    parser = _Text()
+    parser.feed(html)
+    text = "".join(parser.out)
+    lines = [ln.strip(" |") if ln.lstrip().startswith("|") else ln.strip()
+             for ln in re.sub(r"[ \t]+", " ", text).splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _sections(name: str, text: str) -> list[tuple[str, str, str]]:
+    """Split a document at its headings.
+
+    Args:
+        name: Document name.
+        text: Markdown-ish text.
+
+    Returns:
+        (document, heading, body) triples; text before the first heading has heading "".
+    """
+    marks = list(_HEADING.finditer(text))
+    if not marks:
+        return [(name, "", text.strip())]
+    out = [(name, "", text[:marks[0].start()].strip())] if marks[0].start() else []
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        out.append((name, m.group(2).strip(), text[m.end():end].strip()))
+    return out
+
+
+def _stem(word: str) -> str:
+    """Crude plural/-ing folding so "presets" finds "preset" and "tuning" finds "tune"."""
+    for tail in ("ing", "es", "s"):
+        if word.endswith(tail) and len(word) - len(tail) >= 3:
+            return word[:-len(tail)]
+    return word
+
+
+def _window(body: str, keys: list[str]) -> str:
+    """The part of a long section around its best-matching line.
+
+    Args:
+        body: Section text.
+        keys: Lower-case search words.
+
+    Returns:
+        The whole body when short, else about `_SHOWN` characters starting a few lines
+        before the line that matches most words (so a table row keeps its header).
+    """
+    if len(body) <= _SHOWN:
+        return body
+    lines = body.splitlines()
+    best = max(range(len(lines)), key=lambda i: sum(k in lines[i].lower() for k in keys))
+    start = max(0, best - 3)
+    out, size = [], 0
+    for line in lines[start:]:
+        if size + len(line) > _SHOWN:
+            break
+        out.append(line)
+        size += len(line) + 1
+    lead = "" if start == 0 else "..."
+    return lead + "\n".join(out)
+
+
 def search_docs(query: str, docs: tuple[tuple[str, str], ...]) -> str:
-    """Rank doc sections by query-term overlap and return the best excerpts.
+    """Rank doc sections for a query and return the best ones with their headings.
+
+    Headings count far more than body text, sections that cover more of the query's words
+    beat one word repeated, hyphens and underscores split words ("agent-stack" finds
+    "agent" and "stack"), and plurals fold.
 
     Args:
         query: Free-text search.
         docs: (name, text) pairs to search.
 
     Returns:
-        Up to three excerpts with their source names, or an explanation.
+        Up to four sections as "[document > heading] text", or an explanation.
     """
-    # Split on hyphens and underscores too: "agent-stack" must match "agent" and "stack".
-    terms = {t for t in re.split(r"[^a-z0-9]+", query.lower()) if len(t) >= 3}
-    scored: list[tuple[int, str, str]] = []
+    terms = {_stem(t) for t in re.split(r"[^a-z0-9]+", query.lower()) if len(t) >= 3}
+    exact = [w for w in query.lower().split() if len(w) >= 4 and re.search(r"[._/=-]", w)]
+    scored: list[tuple[float, str, str, str]] = []
     for name, text in docs:
-        for chunk in re.split(r"\n{2,}", text):
-            hits = sum(chunk.lower().count(t) for t in terms)
-            if hits:
-                scored.append((hits, name, chunk.strip()))
+        for doc, heading, body in _sections(name, text):
+            low, head = body.lower(), heading.lower()
+            covered = [t for t in terms if t in low or t in head or t in doc.lower()]
+            if not covered and not any(w in low for w in exact):
+                continue
+            score = sum(min(low.count(t), 5) + 6 * head.count(t) for t in covered)
+            score += sum(12 * min(low.count(w), 3) for w in exact)   # `gateway.models_max` as written
+            scored.append((score * (1 + len(covered) / max(len(terms), 1)), doc, heading, body))
     scored.sort(key=lambda s: -s[0])
     if not scored:
         names = ", ".join(name for name, _ in docs) or "none shipped"
         return f"nothing in the docs matches {query!r}; try fewer or different words (docs: {names})"
-    return "\n\n".join(f"[{name}] {chunk[:1500]}" for _, name, chunk in scored[:3])
+    keys = list(terms) + exact
+    return "\n\n".join(f"[{doc}{' > ' + head if head else ''}] {_window(body, keys)}"
+                       for _, doc, head, body in scored[:_HITS])
 
 
 def llamactl_docs() -> tuple[tuple[str, str], ...]:
-    """The docs shipped with this llamactl tree (README and docs/**/*.md, without the archive).
+    """Every user-facing document: the README and the docs site, which ship in the package.
+
+    Design notes (SPEC, TODO, plans) are left out; they describe intent, not behaviour.
 
     Returns:
-        (name, text) pairs; empty when the package was installed without them.
+        (name, text) pairs; the site pages are always present, the README only in a
+        source checkout.
     """
     docs: list[tuple[str, str]] = []
     readme = PACKAGE_ROOT / "README.md"
     if readme.exists():
         docs.append(("README.md", readme.read_text(errors="replace")))
-    docdir = PACKAGE_ROOT / "docs"
-    if docdir.is_dir():
-        for path in sorted(docdir.rglob("*.md")):
-            rel = path.relative_to(docdir)
-            if rel.parts[0] != "archive":                  # old designs would out-rank current ones
-                docs.append((f"docs/{rel}", path.read_text(errors="replace")))
+    site = Path(__file__).resolve().parent / "site"
+    for page in ("agent.md", "reference.html", "guide.html", "index.html"):
+        path = site / page
+        if path.exists():
+            text = path.read_text(errors="replace")
+            docs.append((f"site/{page}", html_text(text) if page.endswith(".html") else text))
     return tuple(docs)
 
 

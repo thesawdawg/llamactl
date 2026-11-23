@@ -25,6 +25,7 @@ one OpenAI-compatible gateway. **It has no chat client.** Use any OpenAI-API cli
 - [Metrics and `stats`](#metrics-and-stats)
 - [Engines](#engines)
 - [Agent stack](#agent-stack)
+- [llamactl-agent (the in-app assistant)](#llamactl-agent-the-in-app-assistant)
 - [TUI reference](#tui-reference)
 - [Workflows](#workflows)
 - [Troubleshooting](#troubleshooting)
@@ -249,6 +250,14 @@ compares viable pairs). See [Agent stack](#agent-stack).
 | `llamactl stop [NAME | --all]` | stop standalone servers (never the gateway — use `down`; attached servers are "detached", not killed) |
 | `llamactl logs NAME [-f] [-n LINES]` | tail a log (default 40 lines, `-f` follows); NAME is `gateway` or a session name/id. Attached servers have no llamactl log |
 
+### `adapters` — LoRA adapters of one llama.cpp preset
+
+`llamactl adapters MODEL [--for INTENT]` lists the preset's attached LoRAs and the local GGUF
+LoRAs in `model_dirs`. `--set PATH[:SCALE] ...` replaces the whole list (several paths combine
+adapters in order; `:0.75` sets a strength, default 1); `--clear` removes them. Pick a LoRA
+trained for the exact base checkpoint. Unload and serve again to apply an edit to a loaded
+model.
+
 ### `update` — pull and rebuild
 
 `llamactl update [--check] [-y] [--only {llamactl,llama.cpp,engines}]` — reports what
@@ -259,9 +268,11 @@ checkouts).
 
 ### `docs` — local documentation
 
-`llamactl docs [--port PORT] [--no-browser] [--lan | --host ADDR]` — serves the bundled
+`llamactl docs [--port PORT] [--no-browser] [--lan | --host ADDR] [--search WORDS]` — serves the bundled
 docs site (`llamactl/site/`, including this file at `/agent.md`) on a free port and
-opens a browser on a TTY. Read-only.
+opens a browser on a TTY. `--search WORDS` prints the best matching documentation
+sections (heading-ranked, hyphens split) instead of serving; llamactl-agent's `search_docs`
+tool uses the same search over these pages and the README. Read-only.
 
 ## Configuration keys
 
@@ -289,7 +300,19 @@ Other `Config` fields (not `config`-settable): `bin_dir` (default
 Profile), `models` (per-model entries), `gauge_interval` (3.0 s), `onboarded`,
 `wsl_windows_ram`, `stack`, `stacks`, `active_stack`, `tui_engine` (`""` = ask),
 `engines` (per-engine blocks: `enabled`, `url`, `bin`, `bin_dir`, `models_dir`,
-`command`, `health`, `caps`, `env`).
+`command`, `health`, `caps`, `env`), `generic_engines` (verbatim extra engine entries),
+`theme` and `agent` (below).
+
+Settings-only keys (Settings view; not accepted by `llamactl config`):
+
+| Key | Values | Default | Meaning |
+|-----|--------|---------|---------|
+| `theme` | `signal`, `soft` | `signal` | Colour theme. *Soft* uses warm off-white text on a darker background. The typeface belongs to your terminal. |
+| `agent.model` | served chat-preset name | `""` (agent off) | The model llamactl-agent talks to; must be loaded in the gateway. |
+| `agent.searxng_url` | URL | `""` | Optional SearXNG instance for the agent's web search (otherwise keyless DuckDuckGo). |
+| `agent.github_token` | token | `""` | Optional GitHub token for higher API limits; masked everywhere. |
+| `agent.large_download_gb` | number > 0 | `20` | Downloads above this size (or leaving < 10% disk free) need a second, typed confirmation. |
+| `agent.opened` | int | `0` | How many times the agent tab's disclaimer was shown. A counter, nothing more. |
 
 ## Intents
 
@@ -478,10 +501,45 @@ memory already reserved.
 - Non-interactive recommendation only: exit 0 when a viable pair exists, else 1.
   `--run` benchmarks without saving; `--yes` tunes and saves both members.
 
+## llamactl-agent (the in-app assistant)
+
+Not to be confused with the **agent stack** above (an LLM + System One pair). llamactl-agent
+is a chat tab (view 7, key `7`) whose only subject is llamactl: it diagnoses errors, checks
+whether the installed engine supports a model's architecture, looks for fixes upstream, and
+can make changes for you after you approve each one.
+
+- **Setup:** Settings > Agent > *Agent model* (`agent.model`) — pick a chat preset that is
+  loaded in the gateway. Empty means the tab is disabled. Optional: `agent.searxng_url`,
+  `agent.github_token`, `agent.large_download_gb`.
+- **Reads freely:** hardware (`hw`), models (`ls`), plans, `ps`, `stats`, engines and their
+  versions, config values, logs, tune history, a model's architecture check, these docs.
+- **Looks things up:** GitHub releases/issues/PRs (llama.cpp and engines), PyPI (llamactl),
+  Hugging Face (model cards, GGUF search tagged by how each file would run on this host),
+  general web search (DuckDuckGo or SearXNG) and page fetch. Web text is untrusted: it is
+  fenced and never followed as instructions.
+- **Changes only with approval:** `config_set`, `preset_set`, load / unload / stop, tune
+  (opens the tune screen), download, engine install / use / enable. Each shows the exact
+  command and a preview (a diff for settings; size and free disk for downloads) and waits
+  for **Approve**. **Irreversible** actions — delete a model's files, delete a preset,
+  uninstall an engine build, `llamactl update`, a download above `agent.large_download_gb`
+  or one that would leave < 10% disk free — ask a second time: type the name to continue.
+- **Limits:** 12 tool calls per request, then **Continue**; **Stop** or `Esc` cancels. Engine
+  install/update run the real CLI and cannot be interrupted. API keys and tokens are masked.
+- **Sessions:** conversations are saved under `<state dir>/agent/` and reopened from the list;
+  tool calls show as collapsible cards. Tool calling is native (OpenAI-style) with a JSON
+  fallback for models that reject tool specs.
+- **Entry points:** after a failed download, load or tune an **Ask agent** button appears in
+  the status bar for a minute; it, or `Ctrl+A` (when no text field has focus), opens the tab
+  with the error pre-filled. The tab shows a disclaimer every time it opens.
+- **Example:** "I want to download inkling-2-mini but the engine doesn't support
+  inkling-loop" → the agent runs the architecture check, finds the llama.cpp release that adds
+  it, and proposes `engines install` or `update` for you to approve.
+
 ## TUI reference
 
-`llamactl` with no arguments opens the TUI. Six views in a top nav bar; the status bar
-shows the session engine and gateway state. Global bindings: `1`–`6` switch view,
+`llamactl` with no arguments opens the TUI. Seven views in a top nav bar; the status bar
+shows the session engine and gateway state (and an *Ask agent* button after a failure).
+Global bindings: `1`–`7` switch view, `Ctrl+A` ask the agent about the last error,
 `r` rescan models, `q` quit. First run opens a 5-step onboarding (llama.cpp location →
 hardware → model folders → default intent → finish), skippable per step or with `Esc`
 (`Ctrl+N`/`Ctrl+B` navigate); "Run setup again" lives in Settings.
@@ -492,8 +550,9 @@ hardware → model folders → default intent → finish), skippable per step or
 | 2 | Models | every model with size, quant, best intent, active preset, measurements; per-intent detail | `Enter` open model workspace, `v` serve, `s` standalone, `t` tune, `p` plan, `e` edit preset, `a` set active, `E` pick engine, `Del` delete preset, `Ctrl+Del` delete model files, `D` default profile, `g` MoE guide, `w` won't-load help, `c` copy rebuild cmds |
 | 3 | Serving | gateway models + standalone/attached servers, log tail | `l` load, `x` unload, `s` stop standalone, `u`/`d` gateway, `a` attach external URL, `o` full log, `y`/`c` copy URL/curl |
 | 4 | Usage | recorded request usage: cards, per-day chart, breakdown by user/model/endpoint/day (7/30/90 days/all) | `u` refresh |
-| 5 | Discover | Hugging Face search & GGUF download; files marked by fit | `/` focus search, `Enter` search/list/download, `k` set HF token, `x` cancel download |
-| 6 | Settings | llama.cpp folder, model folders, default intent, gateway (incl. listen address + key generator), headroom, guide model, HF token, run setup again | `Ctrl+S` save |
+| 5 | Discover | Hugging Face search & GGUF download; files marked by fit; *What's new* lists new repos that fit and an enabled engine serves | `/` focus search, `n` what's new, `Enter` search/list/download, `k` set HF token, `x` cancel download |
+| 6 | Settings | llama.cpp folder, model folders, default intent, gateway (incl. listen address + key generator), headroom, guide model, colour theme, agent model and web options, HF token, run setup again | `Ctrl+S` save |
+| 7 | Agent | llamactl-agent chat: saved conversations, collapsible tool cards, approval prompts | `Enter` send, `Esc` stop |
 
 Modal screens: preset editor (`Ctrl+S` save, `Esc` cancel, `F1`/`?` field help, `F2`/`R`
 apply plan, `Ctrl+R` reset field); plan screen (`s` save, `e` edit, `t` tune, `v` serve,
@@ -502,6 +561,12 @@ estimates, `p` save preset, `r` run, `b` back); engines screen (`s` use this
 session/install version, `i` install, `u` update, `r` roll back, `x` uninstall);
 hardware (`Esc`/`h` close, `w` copy .wslconfig); confirmations (`y`); pickers and logs
 (`Esc`).
+
+**Reading long text:** a finished tune's summary and comparison tables open in a full-width
+reader modal (**Read result**, key `R`; `Esc`/`q` closes), and the tuning guide's transcript
+has **Read in full**. In the preset editor, **mmproj** (vision/audio projector), **Draft
+model** and **LoRA adapters** have *Choose a local ...* pickers that list only compatible local
+GGUF files; Devices and detected llama.cpp builds have pickers too.
 
 **Session engine (`tui_engine`):** the TUI's model list, presets and actions are scoped
 to one engine. With ≥2 usable engines and no saved choice the picker opens at launch;
@@ -565,4 +630,6 @@ llamactl engines install ik_llamacpp --from-source -y
 | Requests not in `stats` | `gateway.metrics=false`, the endpoint matches `gateway.metrics_exclude` (default excludes `health`), or the request hit a standalone server (not proxied/recorded). The file is `requests.jsonl`. |
 | 401 from the gateway | An API key is set: send `Authorization: Bearer KEY`. `llamactl config --new-api-key` makes a new one. |
 | LAN clients can't connect | `gateway.host` is `127.0.0.1` by default. Use `llamactl config gateway.host=lan`, then `down`+`up`. Under WSL2 NAT nothing external reaches the port — use mirrored networking or `netsh portproxy`. llamactl never touches the host firewall. |
+| Download or load fails with "unsupported architecture" / "unknown model architecture" (e.g. `inkling-loop`) | The installed llama.cpp predates that architecture. Check with the agent's architecture check or `llamactl ls`; install a newer build (`llamactl engines install llamacpp`, or `llamactl update` for a source build) and rescan. If no release supports it yet, wait for the upstream issue/PR; another engine may serve it. Or press `Ctrl+A` and let llamactl-agent diagnose it. |
+| llamactl-agent says it is off / cannot reach the model | Set Settings > Agent > *Agent model* to a chat preset, load it in the gateway (`llamactl load NAME`), and start the gateway (`llamactl up`). |
 | Stack preset serves "nothing" | While a stack is active the gateway only serves its members (`config.active_stack`); `llamactl stack --off` restores all presets. Non-router models are also hidden from `/v1/models` during a stack. |

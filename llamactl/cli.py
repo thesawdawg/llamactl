@@ -2142,7 +2142,10 @@ def _docs_server(host: str, port: int) -> ThreadingHTTPServer:
 
 
 def cmd_docs(args: argparse.Namespace, sv: Services) -> int:
-    """``llamactl docs``: serve the bundled documentation site and open it in a browser."""
+    """``llamactl docs``: serve the bundled documentation site, or ``--search`` it in the terminal."""
+    if args.search:
+        sv.say(advisor.search_docs(args.search, advisor.llamactl_docs()))
+        return EXIT_OK
     host = _requested_host(args) or "127.0.0.1"
     httpd = _docs_server(host, args.port)
     port = httpd.server_address[1]
@@ -2369,6 +2372,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="listen on this port (default: a free one)")
     sp.add_argument("--no-browser", action="store_true",
                     help="print the URL without opening a browser")
+    sp.add_argument("--search", metavar="WORDS",
+                    help="print the best matching documentation sections instead of serving")
     _add_bind(sp)
     return p
 
