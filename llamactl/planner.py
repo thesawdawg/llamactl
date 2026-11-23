@@ -190,11 +190,39 @@ def verdict_label(verdict: str, prof: Profile, info: ModelInfo,
     return verdict
 
 
+SCORES_BUDGET = 2048 * MiB   # target size of the context-proportional attention-score buffer
+UBATCH_MIN = 32
+
+
+def scores_ubatch(info: ModelInfo, ctx_total: int) -> int:
+    """Largest power-of-two microbatch (32..512) keeping the attention-score buffer small.
+
+    Only models whose compute buffer grows with ``ubatch x context`` need this
+    (`ModelInfo.scores_per_head`); the cost is slower prompt processing (about 10% from
+    512 to 128, 25% at 32 on Inkling 2) while generation speed is unchanged.
+
+    Args:
+        info: Model metadata.
+        ctx_total: The total ``-c`` the server will run with.
+
+    Returns:
+        The microbatch size, or 0 when the model has no such buffer.
+    """
+    per_token = info.scores_per_head * info.n_head
+    if not per_token or ctx_total <= 0:
+        return 0
+    fit = int(SCORES_BUDGET / (per_token * ctx_total))
+    return max(UBATCH_MIN, min(512, 1 << max(0, fit.bit_length() - 1)))
+
+
 def _budget(info: ModelInfo, prof: Profile, factor: float) -> Budget:
     """Budget of a profile with an explicit calibration factor."""
     # -c is the total KV pool: parallel slots each get ctx // np, not ctx each
     cache = CacheLayout(info).estimate(prof)
-    compute = max(COMPUTE_MIN, info.n_embd * (prof.ubatch_size or 512) * 4 * 8)
+    ubatch = prof.ubatch_size or 512
+    compute = max(COMPUTE_MIN, info.n_embd * ubatch * 4 * 8)
+    if info.scores_per_head and prof.ctx_size:
+        compute += round(info.scores_per_head * info.n_head * ubatch * prof.ctx_size)
     return Budget(weights=info.size, kv=cache.total, compute=compute, overhead=OVERHEAD,
                   scale=factor, cache_description=cache.description,
                   kv_attention=cache.attention, cpu_only=prof.cpu_only)
@@ -399,6 +427,8 @@ class _Env:
                                 flash_attn="on" if self.host.gpus or kv != F16 else "auto")
         if self.info.requires_full_batch:
             prof = prof.merged(batch_size=ctx, ubatch_size=ctx)
+        elif not self.base.ubatch_size and (ub := scores_ubatch(self.info, prof.ctx_size)):
+            prof = prof.merged(ubatch_size=ub)
         return estimate_budget(self.info, prof, self.host, self.calibration)
 
     def fits(self, ctx: int, kv: str, limit: int) -> bool:
@@ -642,6 +672,10 @@ def _apply_ctx(d: _Draft, env: _Env, lay: _Layout) -> None:
     f16_kv = env.budget(lay.ctx, F16).kv
     why = (f"{lay.kv} K/V: KV {_gb(b.kv)} instead of {_gb(f16_kv)} at f16" if lay.kv != F16
            else f"f16 K/V: the {env.intent.key} intent keeps the cache unquantised or it fits")
+    if not d.base.ubatch_size and not env.info.requires_full_batch \
+            and (ub := scores_ubatch(env.info, total_ctx)):
+        d.set("ubatch_size", ub, f"the attention-score buffer grows with ubatch x context: "
+                                 f"{ub} keeps it near {SCORES_BUDGET // MiB} MiB at {total_ctx} -c")
     d.set("cache_type_k", lay.kv, why)
     d.set("cache_type_v", lay.kv, why if lay.kv == F16 else "quantised V requires flash_attn on")
     if env.host.gpus:

@@ -909,8 +909,10 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         base = base.merged(parallel=slots, ctx_size=base.ctx_size or info.ctx_train
                            or planner.ctx_ceiling(intent, info) * slots)
         intent = replace(intent, slots=slots, extra={})
+    free = policy.adjustable | ({"ubatch_size"} if info.scores_per_head and not base.ubatch_size
+                                else set())          # the planner sizes it to the context
     fixed = ({key: value for key, value in base.to_dict().items()
-              if key not in policy.adjustable} if baseline or policy != TuningPolicy() else {})
+              if key not in free} if baseline or policy != TuningPolicy() else {})
     space = SearchSpace(intent, info, host, headroom_pct, fixed)
     plan = planner.plan(intent, info, host, base, headroom_pct, calibration)
     if plan.verdict == VERDICT_NO and not baseline:

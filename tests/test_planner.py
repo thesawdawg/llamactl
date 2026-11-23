@@ -594,3 +594,17 @@ def test_blocking_support_makes_every_intent_unsupported(dense8b: ModelInfo,
     ok = plan_all(dense8b, gpu_host, Profile(),
                   support=ArchSupport("qwen35", Support.OK, "b1"))
     assert all(p.verdict != VERDICT_UNSUPPORTED for p in ok.values())
+
+
+def test_inkling_attention_scores_scale_the_compute_buffer() -> None:
+    """Inkling's score buffer grows with ubatch x context: the planner shrinks ubatch to fit."""
+    from dataclasses import replace
+    from llamactl import planner
+    from llamactl.config import Profile
+    info = replace(_info(12e9, 24, 8, 1048576, experts=128), architecture="inkling2_loop", n_head=24)
+    assert planner.scores_ubatch(info, 32768) == 256
+    assert planner.scores_ubatch(info, 131072) == 64
+    assert planner.scores_ubatch(replace(info, architecture="llama"), 131072) == 0
+    big = planner.estimate_budget(info, Profile(ctx_size=65536, ubatch_size=512), Host())
+    small = planner.estimate_budget(info, Profile(ctx_size=65536, ubatch_size=128), Host())
+    assert big.compute > 3 * small.compute

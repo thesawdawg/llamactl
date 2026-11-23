@@ -176,9 +176,12 @@ class CacheLayout:
                 size += v * BYTES_PER_ELEM[profile.cache_type_v]
             tokens = window_tokens if window and swa[i] and not full else ctx
             attention += size * heads[i] * tokens
+        attention *= info.kv_passes
         state_bytes = sum(recurrent) * elements * 4 * slots
         count = sum(not recurrent[i] for i in range(own))
         details = [f"KV on {count} of {info.n_layer} layers"]
+        if info.kv_passes > 1:
+            details.append(f"loop model: layers run {info.kv_passes}x, each pass keeps its KV")
         if any(recurrent):
             details.append(f"hybrid/recurrent + {state_bytes / 1e6:.1f} MB f32 state")
         if window and not full:

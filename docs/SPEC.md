@@ -182,6 +182,15 @@ forgets `isolated` still cannot reach the real directory.
 
 ## 5. Intents and the planner
 
+> **Models with unfused attention scores (Inkling 2).** Their CUDA compute buffer is not flat: it
+> is about `8.5 B x n_head x ubatch x context` (measured: 1632 MiB at `-ub 128 -c 65536`, 3365 MiB
+> at `-ub 512 -c 32768`). `ModelInfo.scores_per_head` marks them; `planner.scores_ubatch` picks the
+> largest power-of-two `ubatch_size` (32..512) that keeps the buffer near 2 GiB, the budget adds
+> the term, and the tuner leaves `ubatch_size` free when the preset has not set it. Loop models
+> (`*_loop`) also keep one KV per pass (`kv_passes`). On a 16 GB card this moved the usable context
+> of inkling-2-mini IQ3_XXS from 65k (22 expert layers in RAM, 19 tok/s) to 131k fully on the GPU
+> (42 tok/s); prompt processing is about 10-25% slower at the smaller microbatch.
+
 ### 5.1 Intents (`intents.py`)
 
 An intent is declarative data, so adding one never touches the planner.

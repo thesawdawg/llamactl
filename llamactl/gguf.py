@@ -96,6 +96,25 @@ class ModelInfo:
         return self.is_decision and (self.decision_type in kinds or self.architecture in kinds)
 
     @property
+    def scores_per_head(self) -> float:
+        """Bytes per head and per (microbatch token x context token) the compute buffer holds.
+
+        Inkling 2 materialises its attention scores even with flash attention on, so the
+        CUDA compute buffer grows with ``ubatch x context`` (measured 1632 MiB at -ub 128,
+        -c 65536 and 3365 MiB at -ub 512, -c 32768 on 24 heads: about 8.5 B per head), where
+        other models need a flat buffer.
+
+        Returns:
+            0 for models whose compute buffer does not depend on the context.
+        """
+        return 8.5 if self.architecture.startswith("inkling2") else 0.0
+
+    @property
+    def kv_passes(self) -> int:
+        """Times the layers run per token, each pass keeping its own KV (loop models: 2)."""
+        return 2 if self.architecture.endswith("_loop") else 1
+
+    @property
     def is_embedding(self) -> bool:
         """True for embedding/reranker models: the GGUF declares a pooling type."""
         return self.pooling_type > 0 and not self.is_decision
