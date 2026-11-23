@@ -408,7 +408,8 @@ def search_docs(query: str, docs: tuple[tuple[str, str], ...]) -> str:
     Returns:
         Up to three excerpts with their source names, or an explanation.
     """
-    terms = {t.lower() for t in re.findall(r"[a-z0-9_-]{3,}", query)}
+    # Split on hyphens and underscores too: "agent-stack" must match "agent" and "stack".
+    terms = {t for t in re.split(r"[^a-z0-9]+", query.lower()) if len(t) >= 3}
     scored: list[tuple[int, str, str]] = []
     for name, text in docs:
         for chunk in re.split(r"\n{2,}", text):
@@ -417,12 +418,13 @@ def search_docs(query: str, docs: tuple[tuple[str, str], ...]) -> str:
                 scored.append((hits, name, chunk.strip()))
     scored.sort(key=lambda s: -s[0])
     if not scored:
-        return f"nothing in the docs matches {query!r}"
+        names = ", ".join(name for name, _ in docs) or "none shipped"
+        return f"nothing in the docs matches {query!r}; try fewer or different words (docs: {names})"
     return "\n\n".join(f"[{name}] {chunk[:1500]}" for _, name, chunk in scored[:3])
 
 
 def llamactl_docs() -> tuple[tuple[str, str], ...]:
-    """The docs shipped with this llamactl tree (README and docs/*.md).
+    """The docs shipped with this llamactl tree (README and docs/**/*.md, without the archive).
 
     Returns:
         (name, text) pairs; empty when the package was installed without them.
@@ -433,8 +435,10 @@ def llamactl_docs() -> tuple[tuple[str, str], ...]:
         docs.append(("README.md", readme.read_text(errors="replace")))
     docdir = PACKAGE_ROOT / "docs"
     if docdir.is_dir():
-        for path in sorted(docdir.glob("*.md")):
-            docs.append((f"docs/{path.name}", path.read_text(errors="replace")))
+        for path in sorted(docdir.rglob("*.md")):
+            rel = path.relative_to(docdir)
+            if rel.parts[0] != "archive":                  # old designs would out-rank current ones
+                docs.append((f"docs/{rel}", path.read_text(errors="replace")))
     return tuple(docs)
 
 

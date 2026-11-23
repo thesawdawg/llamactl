@@ -382,6 +382,10 @@ class AgentView(BaseView):
         """The worker raised (gateway down, model not loaded): say so in the transcript."""
         self.running = False
         self._line(str(error), "err")
+        try:
+            store.save(self.session)                  # keep the question that was asked
+        except OSError:
+            pass
         self.query_one("#ag_status", Static).update("")
         self._draw()
         self.focus_primary()
