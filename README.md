@@ -457,6 +457,8 @@ card. Conversations are saved and can be reopened from the list at the top. Each
 opens it shows a disclaimer (with a counter). A step cap (12 tool calls) pauses a long
 investigation; press **Continue** to go on and **Stop** to cancel.
 
+After a failed download, load or tune, an **Ask agent** button appears in the status bar for a minute; it (or `Ctrl+A`, outside text fields) opens the agent tab with the error ready to send.
+
 Settings under **Agent**: the model, an optional SearXNG address (otherwise DuckDuckGo), an
 optional GitHub token and the large-download threshold used once changes arrive. Design:
 [docs/agent/plan.md](docs/agent/plan.md).

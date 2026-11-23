@@ -26,7 +26,7 @@ from textual.containers import Horizontal
 from textual.content import Content
 from textual.message import Message
 from textual.widget import Widget
-from textual.widgets import ContentSwitcher, Footer, Label
+from textual.widgets import Button, ContentSwitcher, Footer, Label
 from textual.worker import Worker, get_current_worker
 
 from . import (actions, hardware, library, metrics as metrics_mod, network, onboarding,
@@ -152,6 +152,9 @@ class LlamaCtl(App):
     #engine { width: auto; height: 1; color: $accent; padding-right: 2; }
     #status { width: 1fr; height: 1; }
     #gwstate { width: auto; height: 1; color: $text-muted; }
+    #askagent { display: none; width: auto; min-width: 0; height: 1; border: none; padding: 0 1;
+                margin-right: 1; }
+    #askagent.-shown { display: block; }
 
     Footer { background: $surface; }
     Footer FooterKey { background: $boost; color: $muted; }
@@ -180,6 +183,7 @@ class LlamaCtl(App):
         Binding("5", "view('discover')", "Discover", show=False),
         Binding("6", "view('settings')", "Settings", show=False),
         Binding("7", "view('agent')", "Agent", show=False),
+        Binding("ctrl+a", "ask_agent", "Ask agent", show=False),
         Binding("r", "rescan", "Rescan"),
         Binding("q", "quit", "Quit"),
     ]
@@ -252,6 +256,7 @@ class LlamaCtl(App):
         with Horizontal(id="statusbar"):
             yield Label("", id="engine")
             yield Label("", id="status")
+            yield Button("Ask agent", id="askagent")
             yield Label("", id="gwstate")
         yield Footer(compact=True)
 
@@ -431,7 +436,30 @@ class LlamaCtl(App):
         self.say(msg)
         if notify and msg != self._last_failure and self._alive():
             self.notify(msg, severity="error", timeout=10, markup=False)
+            self._offer_agent()
         self._last_failure = msg
+
+    def _offer_agent(self) -> None:
+        """Show the status-bar "Ask agent" button for a while after a failure (UI thread)."""
+        button = self.screen_stack[0].query_one("#askagent", Button)
+        button.add_class("-shown")
+        self.set_timer(60, lambda: button.remove_class("-shown"))
+
+    @on(Button.Pressed, "#askagent")
+    def _ask_pressed(self) -> None:
+        """The status-bar button was clicked."""
+        self.action_ask_agent()
+
+    def action_ask_agent(self) -> None:
+        """Open the agent tab with the last failure ready to send (Ctrl+A or the button).
+
+        Does nothing while a dialog is open, so it never switches views under a modal.
+        """
+        if len(self.screen_stack) > 1:
+            return
+        self.screen_stack[0].query_one("#askagent", Button).remove_class("-shown")
+        self.switch_view("agent")
+        self.views["agent"].ask_about(self._last_failure)
 
     # ------------------------------------------------------------------ host
 

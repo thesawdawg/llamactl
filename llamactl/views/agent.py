@@ -130,6 +130,16 @@ class AgentView(BaseView):
         self._draw()
         self.app.push_screen(AgentNotice(a.opened), lambda _: self.focus_primary())
 
+    def ask_about(self, failure: str) -> None:
+        """Put a question about the last failure in the input, ready to send.
+
+        Args:
+            failure: The error text; empty when nothing has failed.
+        """
+        inp = self.query_one("#ag_input", Input)
+        if failure and not self.running and not inp.value:
+            inp.value = f"This failed: {failure}. What is wrong, and how do I fix it?"
+
     def on_config_changed(self) -> None:
         """The agent model may have changed."""
         self._draw()

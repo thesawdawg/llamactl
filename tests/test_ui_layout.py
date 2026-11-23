@@ -236,3 +236,21 @@ async def test_onboarding(ui_env: SimpleNamespace, size: tuple[int, int]) -> Non
             await to_step(pilot, app, step)
             await pilot.pause(0.1)
             assert violations(app.screen) == [], f"step {step} @ {size}"
+
+
+async def test_ask_agent_after_failure(ui_env: SimpleNamespace) -> None:
+    """A failure offers the Ask agent button; Ctrl+A opens the agent tab with the error ready."""
+    ui_env.add_model()
+    app = make_app(ui_env)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await ready(pilot, app)
+        app.fail("download inkling-2-mini: unsupported architecture inkling-loop")
+        await pilot.pause(0.1)
+        assert app.screen_stack[0].query_one("#askagent").has_class("-shown")
+        await pilot.press("ctrl+a")
+        await pilot.pause(0.1)
+        assert app.current_view == "agent"
+        await pilot.press("enter")                      # close the disclaimer
+        await pilot.pause(0.1)
+        assert "inkling-loop" in app.views["agent"].query_one("#ag_input").value
+        assert not app.screen_stack[0].query_one("#askagent").has_class("-shown")

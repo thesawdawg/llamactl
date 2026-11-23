@@ -32,6 +32,6 @@ completes them. Mirrors Phase 53 in [../TODO.md](../TODO.md).
 
 ## Phase C: entry points
 
-- [ ] Ask agent button on failed download, load, unsupported architecture and tune failure
-- [ ] `Ctrl+A` jumps to the agent tab (no binding or input conflicts)
+- [x] Ask agent button on failed download, load, unsupported architecture and tune failure
+- [x] `Ctrl+A` jumps to the agent tab (no binding or input conflicts)
 - [ ] Owner: reproduce the inkling-loop unsupported-architecture error and let the agent fix it
