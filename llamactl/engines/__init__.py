@@ -36,6 +36,10 @@ KNOWN: dict[str, str] = {
 }
 """Every engine planned in SPEC 22.8, by config key (the generic adapter is not one)."""
 
+ATTACHED: frozenset[str] = frozenset({"ollama"})
+"""Daemons the user installs and runs themselves: probed at their default URL with no config
+block, and never installed by llamactl."""
+
 IMPLEMENTED: dict[str, Callable[[], Engine]] = {
     "llamacpp": llamacpp.LlamaCpp,
     "ik_llamacpp": ik_llamacpp.IkLlamaCpp,
@@ -111,8 +115,8 @@ def detect_all(cfg: Config, *,
     """Probe llama.cpp and every configured engine.
 
     An engine block with ``enabled: false`` is listed but never probed; an engine with a
-    config block but no adapter gets the `LATER_PHASE` problem. llama.cpp is always listed
-    (it needs no block and cannot be disabled through the CLI).
+    config block but no adapter gets the `LATER_PHASE` problem. llama.cpp and the attached daemons
+    (`ATTACHED`) are always listed: they need no block, so a running Ollama is found as is.
 
     Args:
         cfg: The config (``engines`` blocks pick what else is probed).
@@ -123,7 +127,7 @@ def detect_all(cfg: Config, *,
         One status per name, llama.cpp first, then the configured ones in `KNOWN` order.
     """
     impl = dict(IMPLEMENTED if implemented is None else implemented)
-    names = [n for n in KNOWN if n == "llamacpp" or n in cfg.engines]
+    names = [n for n in KNOWN if n == "llamacpp" or n in ATTACHED or n in cfg.engines]
     names += [n for n, block in cfg.engines.items()
               if n not in KNOWN and block.command]      # generic argv engines
     out: list[EngineStatus] = []

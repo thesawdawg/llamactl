@@ -121,6 +121,17 @@ def fake_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def no_real_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the default Ollama URL at a closed port so a daemon on the dev host is never probed.
+
+    Detection looks for Ollama without any config block; a real one would count as a second
+    usable engine and open the engine picker in unrelated UI tests.
+    """
+    from llamactl.engines import ollama
+    monkeypatch.setattr(ollama, "DEFAULT_URL", "http://127.0.0.1:9")
+
+
+@pytest.fixture(autouse=True)
 def quick_pilot(monkeypatch: pytest.MonkeyPatch) -> None:
     """Shorter waits where the tests would only sit through real time.
 

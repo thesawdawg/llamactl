@@ -302,6 +302,9 @@ class EnginesScreen(Screen[None]):
         """Install the highlighted recipe."""
         name = self._engine_name()
         recipe = RECIPES.get(name)
+        if name in engines.ATTACHED:
+            return self.app.say(f"{engines.KNOWN[name]} is installed and run by you "
+                                f"(ollama.com/download); llamactl attaches when it answers")
         if recipe is None:
             return self.app.say(f"{name} has no install recipe")
         install_flow(self.app, recipe, log=self._log,

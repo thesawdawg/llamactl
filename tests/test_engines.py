@@ -79,8 +79,8 @@ def test_detect_all(isolated: SimpleNamespace, tmp_path: Path) -> None:
 def test_detect_all_missing_llamacpp(isolated: SimpleNamespace) -> None:
     """A missing llama-server reports the onboarding hint as its problem."""
     impl = {"llamacpp": lambda: llamacpp.LlamaCpp(locate=lambda b: LlamaLocation())}
-    [st] = engines.detect_all(Config(), implemented=impl)
-    assert st.info is None and st.enabled and st.implemented
+    st = engines.detect_all(Config(), implemented=impl)[0]
+    assert st.name == "llamacpp" and st.info is None and st.enabled and st.implemented
     assert any("llama-server" in p for p in st.problems)
 
 
@@ -136,3 +136,16 @@ def test_cli_key_store_and_clear(isolated: SimpleNamespace,
 
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))         # EOF: empty key
     assert cli.main(["engines", "key", "ollama"], sv) == 2
+
+
+def test_running_ollama_is_found_without_a_config_block(isolated: SimpleNamespace) -> None:
+    """An attached daemon is probed at its default URL even when never configured."""
+    names = [s.name for s in engines.detect_all(Config(), implemented={"ollama": lambda: _Up()})]
+    assert names == ["llamacpp", "ollama"]
+
+
+class _Up:
+    """A stand-in daemon that always answers detection."""
+
+    def detect(self, cfg: Config) -> engines.EngineInfo:
+        return engines.EngineInfo("ollama", "0", "", "attached", frozenset(), ())

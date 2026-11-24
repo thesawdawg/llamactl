@@ -1262,6 +1262,12 @@ class LlamaCtl(App):
         if block is not None and block.enabled and (block.bin or block.bin_dir
                                                   or block.command or block.url):
             return None
+        if engine in engines_mod.ATTACHED:       # no block: is the daemon answering?
+            status = next((s for s in engines_mod.detect_all(self.cfg) if s.name == engine), None)
+            if status is not None and status.info is not None:
+                return None
+            return status.problems[0] if status is not None and status.problems else \
+                f"{engine} is not running"
         return f"{engine} is not installed or configured; see Engines"
 
     def _show_engine(self) -> None:
