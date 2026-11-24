@@ -608,3 +608,17 @@ def test_inkling_attention_scores_scale_the_compute_buffer() -> None:
     big = planner.estimate_budget(info, Profile(ctx_size=65536, ubatch_size=512), Host())
     small = planner.estimate_budget(info, Profile(ctx_size=65536, ubatch_size=128), Host())
     assert big.compute > 3 * small.compute
+
+
+def test_attention_buffer_warning_before_tuning() -> None:
+    """The tune pre-flight warns when ubatch x context cannot fit; a fitting ubatch is quiet."""
+    from dataclasses import replace
+    from llamactl import tuner
+    info = replace(_info(11.7e9, 24, 1, 1048576, experts=128), architecture="inkling2_loop",
+                   n_head=24, dense_bytes=int(0.9e9))
+    host = _gpu_host(16.0)
+    risky = tuner.attention_buffer_warning(info, Profile(ctx_size=76000), host, 3)
+    assert "ubatch_size to" in risky and "out-of-memory" in risky
+    assert tuner.attention_buffer_warning(info, Profile(ctx_size=76000, ubatch_size=64), host, 3) == ""
+    assert tuner.attention_buffer_warning(replace(info, architecture="llama"),
+                                          Profile(ctx_size=76000), host, 3) == ""

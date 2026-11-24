@@ -1383,6 +1383,44 @@ def oversize_note(plan: Plan, host: Host) -> str:
             "the search steps down to a smaller context or placement")
 
 
+def attention_buffer_warning(info: ModelInfo, profile: Profile, host: Host, pct: float) -> str:
+    """Warn when the reviewed context and microbatch cannot fit on a model with a score buffer.
+
+    Models with `ModelInfo.scores_per_head` (Inkling 2) allocate a CUDA compute buffer that
+    grows with ``ubatch x context``, which the usual memory check does not see: a preset can
+    look fine and still fail to start. The GPU-resident part is the dense weights (all of
+    them unless experts are held in RAM) plus KV, that buffer and the runtime overhead.
+
+    Args:
+        info: Model metadata.
+        profile: The reviewed launch settings (ubatch 0 means llama.cpp's default of 512).
+        host: Host snapshot.
+        pct: Headroom percentage.
+
+    Returns:
+        A warning naming the buffer and the microbatch that would fit, or "" when the model
+        has no such buffer, the host has no GPU, or the settings fit.
+    """
+    if not info.scores_per_head or not host.gpus or profile.cpu_only or not profile.ctx_size:
+        return ""
+    budget = planner.estimate_budget(info, profile, host)
+    experts_in_ram = profile.n_cpu_moe > 0 or bool(profile.override_tensor)
+    weights = info.dense_bytes if experts_in_ram and info.dense_bytes else info.size
+    resident = weights + budget.kv + budget.compute + budget.overhead
+    limit = planner.gpu_limit(host, pct)
+    if resident <= limit:
+        return ""
+    ubatch = profile.ubatch_size or 512
+    fitting = planner.scores_ubatch(info, profile.ctx_size)
+    return (f"{info.architecture} builds an attention-score buffer that grows with microbatch x "
+            f"context: {profile.ctx_size} ctx at ubatch {ubatch} needs about "
+            f"{budget.compute / GB:.1f} GB of compute buffer, so the GPU-resident part "
+            f"({resident / GB:.1f} GB) exceeds the {limit / GB:.1f} GB usable VRAM and the "
+            f"reviewed settings are likely to fail with an out-of-memory error. Set "
+            f"ubatch_size to {fitting} (or lower the context); the tuner will try that "
+            "because ubatch_size is left free for this model")
+
+
 # --------------------------------------------------------------------------- the real runner
 
 def _now() -> str:

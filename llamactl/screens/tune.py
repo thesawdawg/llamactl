@@ -898,6 +898,11 @@ class TuneScreen(ModalScreen[str | None]):
             t = Text(f"Pre-flight ok: {facts}.", style="green")
             if note := tuner.oversize_note(plan, h):
                 t.append(f"\nNote: {note}.", style="yellow")
+            if warning := tuner.attention_buffer_warning(self.info, plan.profile, h,
+                                                         self.app.cfg.headroom_pct):
+                t.append(f"\nWarning: {warning}.", style="bold yellow")
+                self.app.notify("The reviewed context and ubatch are unstable on this GPU "
+                                "(see the pre-flight text).", severity="warning", timeout=12)
             self._say_pre(t)
             return self.start()
         self.state = REFUSED

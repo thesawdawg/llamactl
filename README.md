@@ -328,7 +328,7 @@ Ctrl-C stops the running trial and keeps the trials so far.
 `--set KEY=VALUE` can override any model setting for this draft, using the schema keys shown
 in the setup output. Repeat it for additional parameters. `--keep-cache`, `--keep-placement`
 and `--keep-threads` hold those groups at the reviewed values. A preset whose KV cache is
-below q8_0 (for example `q4_0`) is kept automatically, since the tuner only tries f16 and q8_0. Context is searched up to the
+below q8_0 (for example `q4_0`) is kept automatically, since the tuner only tries f16 and q8_0. For Inkling 2 models the pre-flight also warns when the reviewed context and `ubatch_size` need a larger attention buffer than the GPU has, and the tuner picks a fitting `ubatch_size`. Context is searched up to the
 goal; slots, batch sizes and other unrelated parameters remain fixed. For example:
 
 ```bash

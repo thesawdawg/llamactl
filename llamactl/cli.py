@@ -910,6 +910,8 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
     if note := tuner.oversize_note(tuner.profile_plan(intent, info, planning_host, base,
                                                       sv.calibration), planning_host):
         sv.note(f"note: {note}")
+    if warning := tuner.attention_buffer_warning(info, base, planning_host, sv.cfg.headroom_pct):
+        sv.note(f"WARNING: {warning}")
     sv.note(f"tuning {alias} for {intent.key}: up to {args.trials} trials, each launches "
             "llama-server (Ctrl-C cancels)")
     try:
