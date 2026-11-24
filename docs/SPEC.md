@@ -186,7 +186,7 @@ forgets `isolated` still cannot reach the real directory.
 > is about `8.5 B x n_head x ubatch x context` (measured: 1632 MiB at `-ub 128 -c 65536`, 3365 MiB
 > at `-ub 512 -c 32768`). `ModelInfo.scores_per_head` marks them; `planner.scores_ubatch` picks the
 > largest power-of-two `ubatch_size` (32..512) that keeps the buffer near 2 GiB, the budget adds
-> the term, and the tuner leaves `ubatch_size` free when the preset has not set it. Loop models
+> the term, and the planner and tuner always own `ubatch_size` for these models (a value left in a preset by an earlier tune is replaced). The Optimal walkthrough also estimates the read time of a 20k-token prompt and the generation speed at that depth (`optimal.prompt_seconds`; prompt speed depends on the microbatch, not on generation speed), and warns above 60 s. Loop models
 > (`*_loop`) also keep one KV per pass (`kv_passes`). On a 16 GB card this moved the usable context
 > of inkling-2-mini IQ3_XXS from 65k (22 expert layers in RAM, 19 tok/s) to 131k fully on the GPU
 > (42 tok/s); prompt processing is about 10-25% slower at the smaller microbatch.

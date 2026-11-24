@@ -622,3 +622,21 @@ def test_attention_buffer_warning_before_tuning() -> None:
     assert tuner.attention_buffer_warning(info, Profile(ctx_size=76000, ubatch_size=64), host, 3) == ""
     assert tuner.attention_buffer_warning(replace(info, architecture="llama"),
                                           Profile(ctx_size=76000), host, 3) == ""
+
+
+def test_old_ubatch_in_the_preset_is_resized_for_inkling() -> None:
+    """A ubatch left behind by an earlier tune must not pin a too-small (slow) or too-big value."""
+    from dataclasses import replace
+    from llamactl import optimal, planner
+    info = replace(_info(11.7e9, 24, 1, 1048576, experts=128), architecture="inkling2_loop",
+                   n_head=24, dense_bytes=int(0.9e9))
+    for stale in (32, 512):
+        fixed = dataclasses.replace(intents.by_key["agent"], ctx_min=76000, ctx_target=76000,
+                                    ctx_max=76000)
+        plan = planner.plan(fixed, info, _gpu_host(16.0),
+                            Profile(ctx_size=76000, ubatch_size=stale), 3)
+        assert plan.profile.ubatch_size == 128
+    slow = optimal.prompt_seconds(info, Profile(ubatch_size=32), 42.0)
+    fast = optimal.prompt_seconds(info, Profile(ubatch_size=128), 42.0)
+    assert slow > fast > 0
+    assert optimal.prompt_seconds(replace(info, architecture="llama"), Profile(), 42.0) == 0.0

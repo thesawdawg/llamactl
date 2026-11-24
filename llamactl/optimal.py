@@ -30,6 +30,25 @@ ASSUMED_GPU_BW = 300e9
 ASSUMED_CPU_BW = 40e9
 """Bytes/s assumed for a CPU-only host."""
 
+TYPICAL_PROMPT = 20_000
+"""Tokens of a typical long request (an agent's system prompt plus history) in the read-time estimate."""
+
+PROMPT_RATIO = 12.0
+"""Prompt tokens/s per generated token/s at ubatch 256 and no depth, for models with a score buffer.
+Measured on Inkling 2 Mini IQ3_XXS (RTX 4060 Ti): 386 prompt vs 42 generation tok/s at 24k tokens."""
+
+PROMPT_DEPTH = 75_000
+"""Prompt speed halves-ish with depth: average speed is ``speed / (1 + tokens / PROMPT_DEPTH)``."""
+
+GEN_DEPTH = 188_000
+"""Generation speed at depth: ``speed / (1 + tokens / GEN_DEPTH)`` (47 -> 36 tok/s at 58k tokens)."""
+
+UBATCH_FACTOR = {32: 0.70, 64: 0.82, 128: 0.91, 256: 1.0, 512: 1.04}
+"""Relative prompt speed by microbatch size (measured 248 / 350 / 386 tok/s at 32 / 128 / 256)."""
+
+SLOW_PROMPT_S = 60.0
+"""Reading a typical long prompt slower than this earns a warning."""
+
 
 @dataclass(frozen=True)
 class Speed:
@@ -169,6 +188,31 @@ def speed_of(info: ModelInfo, prof: Profile, host: Host,
     return Speed(tps, "estimate", f"{how}, {where}")
 
 
+def prompt_seconds(info: ModelInfo, prof: Profile, gen_tps: float,
+                   tokens: int = TYPICAL_PROMPT) -> float:
+    """Estimated seconds to read a long prompt, or 0 when the model is not one we measured.
+
+    Only models with an attention-score buffer (`ModelInfo.scores_per_head`) are covered: for
+    them the microbatch that fits the context decides prompt speed, which generation speed
+    alone hides.
+
+    Args:
+        info: Model metadata.
+        prof: The launch settings (`ubatch_size`).
+        gen_tps: Estimated generation speed of the profile.
+        tokens: Prompt length.
+
+    Returns:
+        Seconds, or 0.0 when there is no estimate.
+    """
+    if not info.scores_per_head or gen_tps <= 0:
+        return 0.0
+    ub = prof.ubatch_size or 512
+    factor = UBATCH_FACTOR[min(UBATCH_FACTOR, key=lambda k: abs(k - ub))]
+    speed = PROMPT_RATIO * gen_tps * factor / (1.0 + tokens / PROMPT_DEPTH)
+    return tokens / speed
+
+
 def recommend(info: ModelInfo, host: Host, intent: Intent, base: Profile, headroom_pct: float,
               calibration: Calibration | None = None, floor: float = SPEED_FLOOR) -> Recommendation:
     """The largest context whose estimated generation speed reaches `floor`.
@@ -246,11 +290,21 @@ def _describe(info: ModelInfo, host: Host, intent: Intent, base: Profile, plan: 
     if "ubatch_size" in plan.reasons or info.scores_per_head:
         steps.append(Step("Microbatch", f"ubatch_size {p.ubatch_size or 512}",
                           reasons.get("ubatch_size", "unchanged from your settings")))
+    wait = prompt_seconds(info, p, speed.tps)
+    deep = speed.tps / (1.0 + TYPICAL_PROMPT / GEN_DEPTH) if wait else 0.0
+    depth = (f" With a {TYPICAL_PROMPT:,}-token prompt in context, expect about {deep:.0f} tok/s "
+             f"generating and about {wait:.0f} s to read the prompt the first time (estimate; "
+             "later turns reuse the cached prefix)." if wait else "")
     steps.append(Step(
         "Expected speed", f"about {speed.tps:.1f} tok/s ({speed.source})",
         f"{speed.note}. {'Measured numbers come from your own tunes; ' if speed.source == 'measured' else 'This is an estimate, so tune to confirm it; '}"
-        "Tune benchmarks the real speed. Input processing is slower than generation and is not part of this number."))
+        "Tune benchmarks the real speed. Input processing is slower than generation and is not "
+        "part of this number." + depth))
     warnings = tuple(plan.warnings)
+    if wait > SLOW_PROMPT_S:
+        warnings += (f"a {TYPICAL_PROMPT:,}-token prompt would take about {wait:.0f} s to read "
+                     f"at ubatch {p.ubatch_size or 512}; a smaller context allows a larger "
+                     "ubatch and reads faster",)
     if not met:
         warnings += (f"no context reaches {floor:g} tok/s on this machine; try a smaller model "
                      "or a lower floor",)

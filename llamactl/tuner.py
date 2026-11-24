@@ -909,7 +909,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         base = base.merged(parallel=slots, ctx_size=base.ctx_size or info.ctx_train
                            or planner.ctx_ceiling(intent, info) * slots)
         intent = replace(intent, slots=slots, extra={})
-    free = policy.adjustable | ({"ubatch_size"} if info.scores_per_head and not base.ubatch_size
+    free = policy.adjustable | ({"ubatch_size"} if info.scores_per_head
                                 else set())          # the planner sizes it to the context
     fixed = ({key: value for key, value in base.to_dict().items()
               if key not in free} if baseline or policy != TuningPolicy() else {})
@@ -1418,7 +1418,7 @@ def attention_buffer_warning(info: ModelInfo, profile: Profile, host: Host, pct:
             f"({resident / GB:.1f} GB) exceeds the {limit / GB:.1f} GB usable VRAM and the "
             f"reviewed settings are likely to fail with an out-of-memory error. Set "
             f"ubatch_size to {fitting} (or lower the context); the tuner will try that "
-            "because ubatch_size is left free for this model")
+            "because it sizes ubatch_size to the context for this model")
 
 
 # --------------------------------------------------------------------------- the real runner

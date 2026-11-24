@@ -198,7 +198,8 @@ def scores_ubatch(info: ModelInfo, ctx_total: int) -> int:
     """Largest power-of-two microbatch (32..512) keeping the attention-score buffer small.
 
     Only models whose compute buffer grows with ``ubatch x context`` need this
-    (`ModelInfo.scores_per_head`); the cost is slower prompt processing (about 10% from
+    (`ModelInfo.scores_per_head`); the planner and tuner own the value for them, so a size
+    left in a preset by an earlier tune is replaced, not respected; the cost is slower prompt processing (about 10% from
     512 to 128, 25% at 32 on Inkling 2) while generation speed is unchanged.
 
     Args:
@@ -427,7 +428,7 @@ class _Env:
                                 flash_attn="on" if self.host.gpus or kv != F16 else "auto")
         if self.info.requires_full_batch:
             prof = prof.merged(batch_size=ctx, ubatch_size=ctx)
-        elif not self.base.ubatch_size and (ub := scores_ubatch(self.info, prof.ctx_size)):
+        elif ub := scores_ubatch(self.info, prof.ctx_size):    # sized to the context, never pinned
             prof = prof.merged(ubatch_size=ub)
         return estimate_budget(self.info, prof, self.host, self.calibration)
 
@@ -672,8 +673,7 @@ def _apply_ctx(d: _Draft, env: _Env, lay: _Layout) -> None:
     f16_kv = env.budget(lay.ctx, F16).kv
     why = (f"{lay.kv} K/V: KV {_gb(b.kv)} instead of {_gb(f16_kv)} at f16" if lay.kv != F16
            else f"f16 K/V: the {env.intent.key} intent keeps the cache unquantised or it fits")
-    if not d.base.ubatch_size and not env.info.requires_full_batch \
-            and (ub := scores_ubatch(env.info, total_ctx)):
+    if not env.info.requires_full_batch and (ub := scores_ubatch(env.info, total_ctx)):
         d.set("ubatch_size", ub, f"the attention-score buffer grows with ubatch x context: "
                                  f"{ub} keeps it near {SCORES_BUDGET // MiB} MiB at {total_ctx} -c")
     d.set("cache_type_k", lay.kv, why)
