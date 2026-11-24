@@ -254,3 +254,26 @@ async def test_ask_agent_after_failure(ui_env: SimpleNamespace) -> None:
         await pilot.pause(0.1)
         assert "inkling-loop" in app.views["agent"].query_one("#ag_input").value
         assert not app.screen_stack[0].query_one("#askagent").has_class("-shown")
+
+
+@pytest.mark.parametrize("size", SIZES)
+async def test_optimal_walkthrough_and_apply(size: tuple[int, int], ui_env: SimpleNamespace) -> None:
+    """The Optimal settings modal fits, pages through its steps and fills the form on Apply."""
+    from llamactl.screens.optimal import OptimalScreen
+    m = ui_env.add_model()
+    scr = PresetEditor(Config(), Profile(), ui_env.host, make_info(str(m)), "alpha - chat")
+    app = Harness(scr)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause(0.1)
+        scr.query_one("#optimal", Button).press()
+        await pilot.pause(0.2)
+        assert isinstance(app.screen, OptimalScreen)
+        assert violations(app.screen) == [], f"optimal @ {size}"
+        for _ in range(len(app.screen.rec.steps) - 1):
+            app.screen.query_one("#op_next", Button).press()
+            await pilot.pause(0.05)
+        assert violations(app.screen) == [], f"optimal last page @ {size}"
+        ctx = app.screen.rec.profile.ctx_size
+        app.screen.query_one("#op_apply", Button).press()
+        await pilot.pause(0.2)
+        assert scr._draft.ctx_size == ctx

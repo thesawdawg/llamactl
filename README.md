@@ -208,6 +208,13 @@ are metadata, not a verified model-card maximum: publisher extensions may requir
 RoPE settings. Unknown metadata is labelled unknown; its 262,144-token search fallback does
 not establish model capability. Unsaved workspace goals carry into Advanced's Apply plan.
 
+**Optimal settings** (a button in the model settings form) opens a short walkthrough: the largest
+context that keeps generation at or above a floor (11.5 tok/s by default, editable in the dialog),
+then the KV cache, where the model runs, the microbatch and the expected speed, each with its
+reason. The speed is *measured* when one of your tunes used the same placement, otherwise an
+*estimate* from how much of the model is read from RAM instead of VRAM (tune to confirm it).
+**Apply** fills the form; you still review and save. A KV cache type you chose below q8_0 is kept.
+
 Saved measurements retain their benchmark level, actual token counts, repetitions and number
 of active requests. Quick/Normal do not establish speed throughout a larger allocated window.
 Full checks high-occupancy turns; all current text benchmarks use one active request and

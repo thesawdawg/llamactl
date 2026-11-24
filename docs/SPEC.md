@@ -191,6 +191,14 @@ forgets `isolated` still cannot reach the real directory.
 > of inkling-2-mini IQ3_XXS from 65k (22 expert layers in RAM, 19 tok/s) to 131k fully on the GPU
 > (42 tok/s); prompt processing is about 10-25% slower at the smaller microbatch.
 
+> **Optimal settings (`optimal.py`, `screens/optimal.py`).** `recommend()` plans each context tier
+> of an intent from the largest down with the normal planner and keeps the first whose speed reaches
+> the floor (`SPEED_FLOOR` 11.5 generation tok/s). `speed_of()` returns a measured number when a
+> tune of the same model used the same cache types, slots and placement, else scales the model's
+> fastest all-GPU tune (or an assumed 300 GB/s) by `1 + 6 x cpu_fraction`, where `cpu_fraction`
+> is the share of per-token weight traffic held in RAM. The modal pages through the steps and
+> returns the changed fields to the preset editor.
+
 ### 5.1 Intents (`intents.py`)
 
 An intent is declarative data, so adding one never touches the planner.

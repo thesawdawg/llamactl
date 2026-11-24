@@ -35,7 +35,9 @@ from ..widgets import layout
 from ..widgets.budget import BudgetPanel
 from ..widgets.buttonbar import ButtonBar
 from ..widgets.field import SettingField
+from ..optimal import Recommendation
 from .help import GuideScreen, HelpPanel
+from .optimal import OptimalScreen
 
 Options = Callable[[list[str], ModelInfo | None, Host], list[tuple[Text, str]]]
 """Lists a picker's (label, value) options from the model dirs, the model and the host; runs
@@ -300,6 +302,7 @@ class PresetEditor(Screen[Profile | None]):
             yield Button(self.save_label or ("Review changes" if self.info is not None else "Save"),
                          id="save", variant="primary")
             yield Button("Apply plan", id="plan")
+            yield Button("Optimal settings", id="optimal")
             yield Button("Cancel", id="cancel")
         yield Label("", id="ed_status")
         yield Footer()
@@ -560,6 +563,30 @@ class PresetEditor(Screen[Profile | None]):
     def _plan_btn(self) -> None:
         """The Apply plan button."""
         self.action_apply_plan()
+
+    @on(Button.Pressed, "#optimal")
+    def _optimal_btn(self) -> None:
+        """Open the walkthrough of the recommended settings."""
+        if self.info is None:
+            return self._say("No model - optimal settings need parsed model metadata.")
+        intent = self.intent or actions.choose_intent(None, self.cfg.default_intent, self.info)
+        self.app.push_screen(
+            OptimalScreen(self.info, self.host, intent, self._draft, self.cfg.headroom_pct,
+                          self.calibration), self._optimal_applied)
+
+    def _optimal_applied(self, rec: "Recommendation | None") -> None:
+        """Fill the fields the recommendation changes; the user still reviews and saves."""
+        if rec is None:
+            return
+        for key, value in rec.changes.items():
+            if key in self.fields:
+                self.fields[key].set_value(value)
+                self.fields[key].show_reason(rec.reasons.get(key, ""))
+        self._draft = self._draft.merged(**{k: v for k, v in rec.changes.items()
+                                            if k in self.fields})
+        self._recompute()
+        self._say(f"Optimal settings applied: {rec.ctx_per_slot:,} ctx, about "
+                  f"{rec.speed.tps:.1f} tok/s ({rec.speed.source}). Review, then Ctrl+S to save.")
 
     @on(Button.Pressed, "#ot_layers")
     def _ot_layers_btn(self) -> None:
