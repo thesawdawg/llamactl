@@ -99,8 +99,11 @@ class Host:
 - `detect(bin_dir, runner=subprocess.run) -> Host`. The device list (ids, names, totals) is cached
   per process; free memory is refreshed by `refresh(host)`: `nvidia-smi` when every device is CUDA
   (cheap), otherwise `--list-devices` again, no more than once every 15 s.
-- RAM/CPU: `/proc` on Linux; `sysctl` on macOS; zeros elsewhere. `unified=True` when backend is
-  `metal`.
+- Linux and Android read RAM and CPU data from `/proc`. Android can fall back to libc page
+  counts for RAM and the Android SoC property for the CPU name. macOS uses `sysctl` and
+  `vm_stat`. Metal and Android Vulkan/OpenCL devices share the system RAM pool.
+- On Android, the default llama.cpp folder comes from `llama-server` on `PATH` when available.
+  An explicitly configured folder takes precedence.
 - More than one device: budgets are computed per device and `tensor_split` is planned in
   proportion to usable memory (section 5.3).
 

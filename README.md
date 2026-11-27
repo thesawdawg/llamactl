@@ -42,6 +42,12 @@ llamactl
 
 Or with pip in a virtual environment: `python -m pip install llama-tui`.
 
+On Android in Termux, `pkg install python python-pip llama-cpp` supplies Python and
+`llama-server`. Install llamactl in a virtual environment, then run `llamactl hw` to
+check CPU, RAM, and the devices your `llama-server --list-devices` reports. A fresh
+configuration uses the `llama-server` on `PATH`. For an existing configuration, pick
+its folder under **Detected** in the TUI's **Settings → Bin dir**.
+
 To run from a source checkout:
 
 ```bash

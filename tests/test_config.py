@@ -89,6 +89,24 @@ def test_defaults() -> None:
     assert cfg.gateway == GatewaySettings("127.0.0.1", 8080, "", 1, 600, False)
 
 
+def test_android_default_bin_dir(monkeypatch: pytest.MonkeyPatch, cfg_dir: Path) -> None:
+    """Use the Termux package on PATH as the default while honoring saved settings.
+
+    Args:
+        monkeypatch: Replaces platform and PATH lookups.
+        cfg_dir: Scratch configuration directory.
+    """
+    monkeypatch.setattr(config, "is_android", lambda: True)
+    monkeypatch.setattr(config.shutil, "which", lambda name: f"/termux/bin/{name}")
+    default = config._default_bin_dir()
+    assert default == Path("/termux/bin")
+    monkeypatch.setattr(config, "DEFAULT_BIN_DIR", default)
+    (cfg_dir / "config.json").write_text(json.dumps({"version": 3}))
+    assert Config.load().bin_dir == str(default)
+    Config(bin_dir="/custom/bin").save()
+    assert Config.load().bin_dir == "/custom/bin"
+
+
 def test_v3_round_trip(cfg_dir: Path) -> None:
     cfg = Config(bin_dir="/b", default_intent="agent", onboarded=True,
                  gateway=GatewaySettings(host="0.0.0.0", port=9000, api_key="k", models_max=2,

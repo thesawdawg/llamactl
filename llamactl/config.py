@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import schema
+from .hardware import is_android
 from .measure import Measurement
 from .goals import TuningGoals
 
@@ -60,11 +61,18 @@ def data_dir(env: Mapping[str, str] | None = None, home: Path | None = None) -> 
     return (home or Path.home()) / ".local" / "share" / "llamactl"
 
 
+def _default_bin_dir() -> Path:
+    """Return the llama.cpp build folder or the packaged Android binary's folder."""
+    if is_android() and (server := shutil.which("llama-server")):
+        return Path(server).absolute().parent
+    return Path.home() / "llama.cpp" / "build" / "bin"
+
+
 CONFIG_DIR = state_dir()
 DATA_DIR = data_dir()
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LOG_DIR = CONFIG_DIR / "logs"
-DEFAULT_BIN_DIR = Path.home() / "llama.cpp" / "build" / "bin"
+DEFAULT_BIN_DIR = _default_bin_dir()
 DEFAULT_MODEL_DIRS = [str(Path.home() / "models")]
 CONFIG_VERSION = 3
 BACKUP_NAME = "config.v2.bak.json"

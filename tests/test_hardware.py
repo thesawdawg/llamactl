@@ -262,6 +262,78 @@ def test_macos_readings() -> None:
     assert hardware.read_cpu(run, "win32")[0] == ""
 
 
+@pytest.mark.parametrize("platform", ["android", "linux"])
+def test_termux_detects_arm_hardware(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    """Detect RAM, ARM cores and a shared Adreno GPU on current and older Termux Python.
+
+    Args:
+        monkeypatch: Replaces platform, procfs and CPU queries with Android readings.
+        platform: Platform name reported by the Android Python build.
+    """
+    monkeypatch.setattr(hardware.sys, "platform", platform)
+    if platform == "linux":
+        monkeypatch.setattr(hardware.sys, "getandroidapilevel", lambda: 24, raising=False)
+    monkeypatch.setattr(hardware.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(hardware.os, "uname", lambda: SimpleNamespace(machine="aarch64"))
+    procfs = {"/proc/cpuinfo": "processor: 0\nCPU implementer: 0x51\n",
+              "/proc/meminfo": "MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n"}
+    monkeypatch.setattr(hardware.Path, "read_text", lambda path: procfs[str(path)])
+
+    def run(argv: list[str], **kw: object) -> SimpleNamespace:
+        """Return an Android SoC property or llama-server's offload listing.
+
+        Args:
+            argv: Command line.
+            **kw: Subprocess options.
+
+        Returns:
+            The corresponding fake completed process.
+        """
+        if argv == ["/system/bin/getprop", "ro.soc.model"]:
+            return proc("SM8750\n")
+        assert argv == ["/termux/bin/llama-server", "--list-devices"]
+        return proc("Available devices:\n  GPUOpenCL: Adreno (TM) 830 (8192 MiB, 4096 MiB free)\n")
+
+    clock = Clock()
+    host = hardware.detect("/termux/bin", run, clock)
+    assert (host.cpu_name, host.cpu_threads, host.cpu_cores) == ("SM8750", 8, 8)
+    assert (host.ram_total, host.ram_free) == (8192 * MiB, 4096 * MiB)
+    assert host.gpus == [Device.of("GPUOpenCL", "Adreno (TM) 830", 8192 * MiB, 4096 * MiB)]
+    assert host.unified
+    procfs["/proc/meminfo"] = "MemTotal: 8388608 kB\nMemAvailable: 0 kB\n"
+    refreshed = hardware.refresh(host, "/termux/bin", run, clock)
+    assert refreshed.unified and refreshed.ram_free == 0
+
+
+def test_android_without_procfs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fall back to libc RAM and the architecture when Android probes are restricted.
+
+    Args:
+        monkeypatch: Replaces procfs and system calls with restricted Android readings.
+    """
+    def denied(*args: object, **kwargs: object) -> str:
+        """Raise a permission error for an unavailable Android probe.
+
+        Args:
+            *args: Ignored positional arguments.
+            **kwargs: Ignored keyword arguments.
+
+        Raises:
+            PermissionError: Always.
+        """
+        raise PermissionError
+
+    values = {"SC_PAGESIZE": 16384, "SC_PHYS_PAGES": 524288, "SC_AVPHYS_PAGES": 65536}
+    monkeypatch.setattr(hardware.Path, "read_text", denied)
+    monkeypatch.setattr(hardware.os, "sysconf", values.__getitem__)
+    monkeypatch.setattr(hardware.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(hardware.os, "uname", lambda: SimpleNamespace(machine="aarch64"))
+    assert hardware.read_memory(platform="android") == (8192 * MiB, 1024 * MiB)
+    assert hardware.read_cpu(denied, "android") == ("aarch64", 4, 4)
+    values["SC_PHYS_PAGES"] = -1
+    assert hardware.read_memory(platform="android") == (0, 0)
+
+
 def test_wsl_advice_suggests_leaving_room_for_windows() -> None:
     """WSL sees 23.5 GiB of a 32 GiB machine: suggest 28 GiB (Windows keeps 4)."""
     host = Host(ram_total=int(23.5 * hardware.GiB), cpu_threads=8)

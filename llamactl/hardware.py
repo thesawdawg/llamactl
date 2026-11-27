@@ -7,9 +7,9 @@ missing or prints no devices. Every subprocess call goes through an injectable `
 """
 from __future__ import annotations
 
-import os
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -276,14 +276,15 @@ def list_devices(bin_dir: str | os.PathLike | None = None,
     return devices or nvidia_smi_devices(runner)
 
 
-def physical_cores(cpuinfo: str | None = None) -> int:
+def physical_cores(cpuinfo: str | None = None, *, fallback: int | None = None) -> int:
     """Count unique (physical id, core id) pairs in /proc/cpuinfo.
 
     Args:
         cpuinfo: Contents of /proc/cpuinfo; read from disk when None.
+        fallback: Core count to use when topology is missing, if known.
 
     Returns:
-        Physical core count; falls back to os.cpu_count() // 2.
+        Physical core count; defaults to half the logical CPUs when topology is missing.
     """
     if cpuinfo is None:
         try:
@@ -301,7 +302,9 @@ def physical_cores(cpuinfo: str | None = None) -> int:
             if core is not None:
                 pairs.add((phys or "0", core))
             phys = core = None
-    return len(pairs) or (os.cpu_count() or 2) // 2
+    if fallback is None:
+        fallback = (os.cpu_count() or 2) // 2
+    return len(pairs) or fallback
 
 
 def parse_meminfo(text: str) -> tuple[int, int]:
@@ -345,6 +348,33 @@ def _sysctl(runner: Runner, name: str) -> str:
     return _run(runner, ["sysctl", "-n", name], SMI_TIMEOUT).strip()
 
 
+def is_android(platform: str | None = None) -> bool:
+    """Recognize native Android, including Python versions before 3.13.
+
+    Args:
+        platform: Explicit sys.platform value for tests.
+
+    Returns:
+        True when Python is running on Android.
+    """
+    if platform is not None:
+        return platform == "android"
+    return sys.platform == "android" or hasattr(sys, "getandroidapilevel")
+
+
+def _android_memory() -> tuple[int, int]:
+    """Return total and free RAM in bytes via bionic when procfs is unavailable."""
+    try:
+        page_size = os.sysconf("SC_PAGESIZE")
+        total = os.sysconf("SC_PHYS_PAGES")
+        free = os.sysconf("SC_AVPHYS_PAGES")
+    except (OSError, ValueError):
+        return 0, 0
+    if page_size <= 0 or total <= 0:
+        return 0, 0
+    return total * page_size, max(0, min(free, total)) * page_size
+
+
 def read_memory(runner: Runner = subprocess.run, platform: str | None = None) -> tuple[int, int]:
     """Total and available system RAM.
 
@@ -355,12 +385,14 @@ def read_memory(runner: Runner = subprocess.run, platform: str | None = None) ->
     Returns:
         (total, free) bytes; zeros on unsupported platforms or failure.
     """
+    android = is_android(platform)
     platform = platform or sys.platform
-    if platform.startswith("linux"):
+    if android or platform.startswith("linux"):
         try:
-            return parse_meminfo(Path("/proc/meminfo").read_text())
+            total, free = parse_meminfo(Path("/proc/meminfo").read_text())
         except OSError:
-            return 0, 0
+            total, free = 0, 0
+        return _android_memory() if android and not total else (total, free)
     if platform == "darwin":
         total = _sysctl(runner, "hw.memsize")
         free = parse_vm_stat(_run(runner, ["vm_stat"], SMI_TIMEOUT))
@@ -368,26 +400,51 @@ def read_memory(runner: Runner = subprocess.run, platform: str | None = None) ->
     return 0, 0
 
 
+def _android_soc(runner: Runner) -> str:
+    """Read the SoC model from Android's system properties when it is available.
+
+    Args:
+        runner: subprocess.run compatible callable.
+
+    Returns:
+        The SoC identifier, or an empty string when the property is unavailable.
+    """
+    try:
+        result = runner(["/system/bin/getprop", "ro.soc.model"], capture_output=True,
+                        text=True, timeout=SMI_TIMEOUT, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (result.stdout or "").strip()
+
+
 def read_cpu(runner: Runner = subprocess.run, platform: str | None = None) -> tuple[str, int, int]:
     """CPU name, logical threads and physical cores.
 
     Args:
-        runner: subprocess.run compatible callable (macOS only).
+        runner: subprocess.run compatible callable for macOS and Android.
         platform: sys.platform override for tests.
 
     Returns:
         (name, threads, cores); name "" and cores from os.cpu_count() where unknown.
     """
+    android = is_android(platform)
     platform = platform or sys.platform
     threads = os.cpu_count() or 0
-    if platform.startswith("linux"):
+    if android or platform.startswith("linux"):
         try:
             text = Path("/proc/cpuinfo").read_text()
         except OSError:
-            return "", threads, physical_cores("")
+            text = ""
         name = next((ln.split(":", 1)[1].strip() for ln in text.splitlines()
                      if ln.startswith("model name")), "")
-        return name, threads, physical_cores(text)
+        fallback = None
+        if android:
+            machine = os.uname().machine
+            if machine.startswith(("arm", "aarch64")):
+                # ARM Android devices typically expose one logical CPU per core.
+                fallback = threads
+            name = name or _android_soc(runner) or machine
+        return name, threads, physical_cores(text, fallback=fallback)
     if platform == "darwin":
         cores = _sysctl(runner, "hw.physicalcpu")
         return (_sysctl(runner, "machdep.cpu.brand_string"), threads,
@@ -450,7 +507,7 @@ def _host(devices: list[Device], runner: Runner) -> Host:
     total, free = read_memory(runner)
     name, threads, cores = read_cpu(runner)
     return Host(gpus=devices, ram_total=total, ram_free=free, cpu_name=name, cpu_threads=threads,
-                cpu_cores=cores, unified=any(d.backend == "metal" for d in devices))
+                cpu_cores=cores, unified=_unified(devices))
 
 
 def refresh(host: Host, bin_dir: str | os.PathLike | None = None,
@@ -488,8 +545,22 @@ def _with(host: Host, gpus: list[Device], runner: Runner) -> Host:
     """Copy of `host` with new devices and freshly read RAM."""
     total, free = read_memory(runner)
     return replace(host, gpus=gpus, ram_total=total or host.ram_total,
-                   ram_free=free or host.ram_free,
-                   unified=any(d.backend == "metal" for d in gpus))
+                   ram_free=free if total else host.ram_free, unified=_unified(gpus))
+
+
+def _unified(devices: list[Device]) -> bool:
+    """Check whether local offload devices use the system RAM pool.
+
+    Args:
+        devices: Devices reported by llama.cpp or nvidia-smi.
+
+    Returns:
+        True for Metal, or for mobile Vulkan and OpenCL devices on Android.
+    """
+    shared_backends = {"metal"}
+    if is_android():
+        shared_backends.update({"vulkan", "gpuopencl", "opencl"})
+    return any(device.backend in shared_backends for device in devices)
 
 
 # --------------------------------------------------------------------------- WSL
