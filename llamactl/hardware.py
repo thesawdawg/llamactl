@@ -447,7 +447,7 @@ def _sysctl(runner: Runner, name: str) -> str:
 
 
 def is_android(platform: str | None = None) -> bool:
-    """Recognize native Android, including Python versions before 3.13.
+    """Recognize Android from Python or the host visible to a Linux runtime.
 
     Args:
         platform: Explicit sys.platform value for tests.
@@ -457,7 +457,18 @@ def is_android(platform: str | None = None) -> bool:
     """
     if platform is not None:
         return platform == "android"
-    return sys.platform == "android" or hasattr(sys, "getandroidapilevel")
+    if sys.platform == "android" or hasattr(sys, "getandroidapilevel"):
+        return True
+    if not sys.platform.startswith("linux"):
+        return False
+    # Termux and its Linux guests can report Linux as the Python platform.
+    if os.environ.get("TERMUX_VERSION") or os.environ.get("TERMUX_APP__APP_VERSION_NAME"):
+        return True
+    try:
+        release = os.uname().release
+        return bool(re.search(r"(?:^|-)android\d+(?:-|$)", release)) or Path("/system/bin/getprop").is_file()
+    except OSError:
+        return False
 
 
 def _android_memory() -> tuple[int, int]:

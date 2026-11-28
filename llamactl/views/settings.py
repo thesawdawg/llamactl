@@ -65,6 +65,7 @@ class SettingsView(BaseView):
     def compose(self) -> ComposeResult:
         """The settings form: label, control and hint per row."""
         cfg = self.app.cfg
+        self._saved_android = cfg.android_optimizations
         g = cfg.gateway
         intent_keys = [i.key for i in INTENTS]
 
@@ -234,6 +235,16 @@ class SettingsView(BaseView):
         self._refresh_guide()
         self.query_one("#bin_found", LlamaDirSelect).detect()
         super().on_activate()
+
+    def on_config_changed(self) -> None:
+        """Reflect a saved Android choice made outside this form, including setup."""
+        value = self.app.cfg.android_optimizations
+        if value != getattr(self, "_saved_android", value):
+            self._saved_android = value
+            try:
+                self.query_one("#android_optimize", Switch).value = value
+            except NoMatches:
+                pass
 
     def on_scan_done(self) -> None:
         """Every model header is read: decision and embedding models drop out of the guide."""

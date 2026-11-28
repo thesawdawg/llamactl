@@ -199,8 +199,11 @@ def fit_bytes(host: Host, intent: Intent, headroom_pct: float) -> int:
         Bytes of weights; 0 when even a tiny model would not fit.
     """
     reserve = planner.OVERHEAD + planner.COMPUTE_MIN + TYPICAL_KV_PER_TOKEN * intent_ctx(intent)
-    pool = (planner.gpu_limit(host, headroom_pct) if host.gpus else
-            max(0, host.ram_total - planner.headroom_bytes(host.ram_total, headroom_pct)))
+    if host.gpus:
+        pool = planner.gpu_limit(host, headroom_pct)
+    else:
+        available = host.ram_free if host.android_optimized else host.ram_total
+        pool = planner.usable_ram(host.ram_total, available, headroom_pct)
     return max(0, pool - reserve)
 
 
@@ -246,9 +249,10 @@ def hardware_lines(host: Host) -> list[str]:
     Returns:
         Lines such as ``CUDA0   NVIDIA GeForce RTX 4060 Ti  16.0 GB (15.2 GB free)``.
     """
+    lines = ["Platform Android"] if host.android else []
     if not host.gpus and not host.ram_total:
-        return ["detecting..."]
-    lines = [f"{d.id:<9}{d.name}  {_gb(d.total)} GB ({_gb(d.free)} GB free)" for d in host.gpus]
+        return [*lines, "detecting..."]
+    lines.extend(f"{d.id:<9}{d.name}  {_gb(d.total)} GB ({_gb(d.free)} GB free)" for d in host.gpus)
     if not host.gpus:
         lines.append("no GPU found: models run on the CPU")
     lines.append(f"{'RAM':<9}{_gb(host.ram_total)} GB ({_gb(host.ram_free)} GB free)"
@@ -406,6 +410,7 @@ class Draft:
         wsl_seen: The hardware step detected WSL and showed the Windows-RAM question.
         wsl_windows_ram: The Windows machine's RAM in bytes, None while the field is empty
             or invalid.
+        android_optimizations: Explicit Android preference, or None to keep the saved value.
     """
 
     bin_dir: str = ""
@@ -417,6 +422,7 @@ class Draft:
     reachable: bool = False
     wsl_seen: bool = False
     wsl_windows_ram: int | None = None
+    android_optimizations: bool | None = None
 
 
 class Flow:
@@ -599,6 +605,9 @@ def finish(cfg: Config, draft: Draft, infos: dict[str, ModelInfo], host: Host,
     if draft.wsl_seen:
         # They saw the Windows-RAM question: an empty or invalid field counts as skipped.
         cfg.wsl_windows_ram = draft.wsl_windows_ram or 0
+    android_before = cfg.android_optimizations
+    if host.android and draft.android_optimizations is not None:
+        cfg.android_optimizations = draft.android_optimizations
     new_key = _apply_reachable(cfg, draft.reachable)
     wildcard = network.is_wildcard(cfg.gateway.host)
     urls = network.client_urls_for(base_url.rstrip("/"), cfg.gateway.host if wildcard else "")
@@ -618,7 +627,11 @@ def finish(cfg: Config, draft: Draft, infos: dict[str, ModelInfo], host: Host,
                                          embedding=info.is_embedding, decision=info.is_decision),
             start_gateway=draft.start_gateway and runnable, tune=draft.tune and runnable,
             bin_changed=bin_changed, dirs_changed=dirs_changed)
-    cfg.save()
+    try:
+        cfg.save()
+    except OSError:
+        cfg.android_optimizations = android_before
+        raise
     return out
 
 
@@ -634,13 +647,16 @@ def summary_lines(draft: Draft, llama_ok: bool, model_alias: str) -> list[str]:
         One line per setting.
     """
     n = len(draft.model_dirs)
-    return [
+    lines = [
         f"llama.cpp      {draft.bin_dir.strip() or 'not set'}"
         + ("" if llama_ok else "  (llama-server not found: fix it in Settings later)"),
         f"Model folders  {n} folder{'s' * (n != 1)}",
         f"Default intent {INTENT_LABELS.get(draft.default_intent, draft.default_intent)}",
         f"First model    {model_alias or 'none: pick one later in Models'}",
     ]
+    if draft.android_optimizations is not None:
+        lines.append(f"Android        optimizations {'enabled' if draft.android_optimizations else 'off'}")
+    return lines
 
 
 def skip(cfg: Config) -> bool:

@@ -55,9 +55,10 @@ Hardware discovery runs in read-only `llamactl hw --json`. Use the configured
 build exposes. Termux packages Vulkan and OpenCL as `llama-cpp-backend-vulkan` and
 `llama-cpp-backend-opencl` for supported devices.
 
-Android optimizations start off. Review them with `llamactl hw`, then opt in with
-`llamactl config android.optimize=true` or enable **Android optimizations** in TUI
-Settings and save. This gives new chat and speed presets a 4K context ceiling and a
+Android optimizations start off. The TUI setup wizard identifies Android on its **Hardware**
+step. Select **Enable Android optimizations** and finish setup to save your choice. You can
+also opt in from TUI Settings or with `llamactl config android.optimize=true`.
+This gives new chat and speed presets a 4K context ceiling and a
 smaller default microbatch, adds phone-aware thread candidates, and checks live
 shared RAM before serving. Saved presets keep their context, cache and thread
 settings until you save a plan or accept a tune. Use `android.optimize=false` to

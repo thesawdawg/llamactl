@@ -349,6 +349,35 @@ def test_termux_detects_arm_hardware(monkeypatch: pytest.MonkeyPatch, platform: 
     assert refreshed.unified and refreshed.ram_free == 0
 
 
+@pytest.mark.parametrize(("termux_var", "release", "getprop", "expected"), [
+    ("TERMUX_VERSION", "6.1.90", False, True),
+    ("TERMUX_APP__APP_VERSION_NAME", "6.1.90", False, True),
+    ("", "6.1.90-android14-12-g1234567", False, True),
+    ("", "6.1.90", True, True),
+    ("", "6.1.90-generic", False, False),
+])
+def test_android_platform_from_linux_runtime(monkeypatch: pytest.MonkeyPatch, termux_var: str,
+                                             release: str, getprop: bool, expected: bool) -> None:
+    """Recognize Android signals when Python reports Linux and has no Android API hook.
+
+    Args:
+        monkeypatch: Controls Python, Termux, kernel and filesystem signals.
+        termux_var: Termux version environment variable, when present.
+        release: Simulated kernel release string.
+        getprop: Whether Android's system executable is visible to the process.
+        expected: Expected Android detection result.
+    """
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
+    monkeypatch.delattr(hardware.sys, "getandroidapilevel", raising=False)
+    for name in ("TERMUX_VERSION", "TERMUX_APP__APP_VERSION_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    if termux_var:
+        monkeypatch.setenv(termux_var, "0.118.3")
+    monkeypatch.setattr(hardware.os, "uname", lambda: SimpleNamespace(release=release))
+    monkeypatch.setattr(hardware.Path, "is_file", lambda path: getprop and str(path) == "/system/bin/getprop")
+    assert hardware.is_android() is expected
+
+
 def test_android_without_procfs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fall back to libc RAM and the architecture when Android probes are restricted.
 

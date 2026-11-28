@@ -8,6 +8,7 @@ the draft on the UI thread.
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
@@ -22,7 +23,8 @@ from textual.widgets import (Button, Checkbox, ContentSwitcher, Footer, Header, 
                              OptionList, Static)
 from textual.widgets.option_list import Option
 
-from .. import hardware, library, network, onboarding as ob
+from .. import actions, hardware, library, network, onboarding as ob
+from ..config import Config
 from ..fmt import FITS_STYLE, human
 from ..gguf import ModelInfo
 from ..hardware import Host
@@ -67,6 +69,8 @@ class OnboardingScreen(Screen[Dismissal]):
     OnboardingScreen #ob_hw { height: auto; border: round $primary; padding: 0 1; margin-bottom: 1; }
     OnboardingScreen #ob_hw:focus-within { border: round $accent; }
     OnboardingScreen #ob_sentence { height: auto; }
+    OnboardingScreen #ob_android { display: none; height: auto; margin-top: 1; }
+    OnboardingScreen #ob_android_optimize { width: 1fr; text-wrap: wrap; }
     OnboardingScreen #ob_wsl_row { display: none; }
     OnboardingScreen #ob_wsl { width: 1fr; max-width: 12; }
     OnboardingScreen #ob_wsl_advice { display: none; }
@@ -93,7 +97,7 @@ class OnboardingScreen(Screen[Dismissal]):
         self.was_onboarded = False
         self.loc = ob.LlamaLocation()
         self.build = ""
-        self.host = Host()
+        self.host = Host(android=hardware.is_android())
         self.models: list[Path] = []
         self.infos: dict[str, ModelInfo] = {}
         self.scanned: tuple | None = None            # folders the shown scan is for
@@ -129,6 +133,13 @@ class OnboardingScreen(Screen[Dismissal]):
                 with VerticalScroll(id=ob.STEP_HARDWARE, classes="step"):
                     yield Static("", id="ob_hw")
                     yield Static("", id="ob_sentence")
+                    with Vertical(id="ob_android"):
+                        yield Checkbox("Enable Android optimizations",
+                                       self.app.cfg.android_optimizations, id="ob_android_optimize")
+                        yield Static("Use 4K defaults for new chat and speed presets, test mobile "
+                                     "thread counts when you tune, and check live shared RAM "
+                                     "before serving. Finish setup to save your choice.",
+                                     classes="hint", markup=False)
                     with Horizontal(id="ob_wsl_row", classes="row"):
                         yield Label("Windows RAM (GiB)")
                         yield Input(id="ob_wsl", compact=True)
@@ -438,9 +449,19 @@ class OnboardingScreen(Screen[Dismissal]):
     def _draw_hardware(self) -> None:
         """Devices, RAM, CPU and the one-sentence meaning."""
         self.query_one("#ob_hw", Static).update("\n".join(ob.hardware_lines(self.host)))
+        self.query_one("#ob_android", Vertical).display = self.host.android
+        cfg = self._preview_config()
         intent = by_key.get(self.draft.default_intent, by_key["chat"])
+        goals = actions.tuning_goals(cfg, "", intent.key, host=self.host)
+        host = cfg.planning_host(self.host).for_android_devices(cfg.default_profile.device)
         self.query_one("#ob_sentence", Static).update(
-            ob.hardware_sentence(self.host, intent, self.app.cfg.headroom_pct))
+            ob.hardware_sentence(host, goals.resolve_intent(intent), cfg.headroom_pct))
+
+    def _preview_config(self) -> Config:
+        """Use the Android draft choice when previewing the hardware and first model."""
+        cfg = self.app.cfg
+        android = self.draft.android_optimizations
+        return replace(cfg, android_optimizations=android) if android is not None else cfg
 
     # -- step 3: models ------------------------------------------------------------------
 
@@ -532,16 +553,18 @@ class OnboardingScreen(Screen[Dismissal]):
 
     def _refresh_choices(self) -> None:
         """Recompute each model's verdict for the drafted intent in a worker."""
-        key = (self.draft.default_intent, self.host.ram_total, len(self.host.gpus),
+        key = (self.draft.default_intent, self.draft.android_optimizations,
+               self.host.ram_total, len(self.host.gpus),
                tuple(sorted(self.infos)))
         if key == self._choices_for:
             return
         self._choices_for = key
         a, host, infos, models = self.app, self.host, dict(self.infos), list(self.models)
+        cfg = self._preview_config()
         intent = self.draft.default_intent
         if not infos or (not host.gpus and not host.ram_total):
             return self._fill_models([])
-        a.run_bg(lambda: (key, ob.model_choices(models, infos, host, a.cfg, a.calibration, intent,
+        a.run_bg(lambda: (key, ob.model_choices(models, infos, host, cfg, a.calibration, intent,
                                               support=a.support, build=a.build)),
                  label="Checking models", group="ob-choices", exclusive=True,
                  done=self._choices_ready, quiet=True)
@@ -605,6 +628,9 @@ class OnboardingScreen(Screen[Dismissal]):
     def _box_changed(self, event: Checkbox.Changed) -> None:
         """Remember that the user chose, so a later redraw does not undo it."""
         event.checkbox.add_class("touched")
+        if event.checkbox.id == "ob_android_optimize" and self.host.android and self.flow is not None:
+            self.draft.android_optimizations = event.value
+            self._draw_hardware()
 
     def _finish(self) -> None:
         """Apply the draft and show the endpoint."""
@@ -623,6 +649,7 @@ class OnboardingScreen(Screen[Dismissal]):
         """
         a, d = self.app, self.draft
         d.model = model
+        android_before = a.cfg.android_optimizations
         try:
             res = ob.finish(a.cfg, d, self.infos, self.host, a.calibration, a.gateway.listen_url)
         except ERRORS as e:
@@ -636,6 +663,9 @@ class OnboardingScreen(Screen[Dismissal]):
         if running is not None and running.host and network.is_exposed(running.host) != res.exposed:
             self.bind_note = (f"The gateway already runs on {running.host}: stop it (d) and start "
                               "it (u) in Home to apply the new setting.")
+        if running is not None and a.cfg.android_optimizations != android_before:
+            self.bind_note += ("\nRestart the running gateway to apply the Android memory admission "
+                               "setting.")
         self._draw_result(res)
         if res.start_gateway:
             self.gateway_note = "Starting the gateway..."

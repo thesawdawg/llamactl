@@ -85,6 +85,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 ## Phase 7 - Onboarding and Discover
 
 - [x] Onboarding flow
+- [x] Show Android detection and save an explicit optimization choice in setup
 - [x] Discover: fit-aware file lists, post-download intent picker
 
 ## Phase 8 - Release prep

@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from textual.widgets import Button, Checkbox, Input, Label, OptionList, Static
+import pytest
+from textual.widgets import Button, Checkbox, Input, Label, OptionList, Static, Switch
 
 from fakes import FakeGateway, FakeRunner, ok, plain, sparse_copy, wait_for
 from llamactl.config import Config
@@ -65,6 +66,7 @@ async def test_fresh_config_walks_all_five_steps_and_ends_onboarded(
         await press(pilot, app, "ob_next")
         # 2: hardware
         assert progress(app) == "Step 2 of 5: Hardware"
+        assert not shown(app, "ob_android")
         assert await wait_for(pilot, lambda: "CUDA0" in plain(scr.query_one("#ob_hw", Static)))
         sentence = plain(scr.query_one("#ob_sentence", Static))
         assert "fully on the GPU" in sentence and "Chat intent" in sentence
@@ -106,6 +108,54 @@ async def test_fresh_config_walks_all_five_steps_and_ends_onboarded(
         await press(pilot, app, "ob_close")
         assert await wait_for(pilot, lambda: not isinstance(app.screen, OnboardingScreen))
         assert Config.load().preset(str(m)).intent == "agent"
+
+
+@pytest.mark.parametrize("finish", [True, False])
+async def test_android_setup_detects_platform_and_saves_only_on_finish(
+        ui_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, finish: bool) -> None:
+    """Expose Android in the Hardware step and keep opt-in drafts private until saved.
+
+    Args:
+        ui_env: Isolated models, hardware snapshot and config.
+        monkeypatch: Simulates a Termux shell for runtime detection.
+        finish: Finish setup or cancel after selecting Android optimizations.
+    """
+    monkeypatch.setenv("TERMUX_VERSION", "0.118.3")
+    ui_env.host.android = True
+    model = ui_env.add_model("android.gguf")
+    cfg = fresh(ui_env)
+    gw = FakeGateway(cfg)
+    app = make_app(ui_env, gateway=gw, which=lambda _: None)
+    async with app.run_test(size=(70, 26)) as pilot:
+        scr = await open_setup(pilot, app)
+        await press(pilot, app, "ob_next")
+        assert await wait_for(pilot, lambda: shown(app, "ob_android"))
+        assert "Platform Android" in plain(scr.query_one("#ob_hw", Static))
+        opt_in = scr.query_one("#ob_android_optimize", Checkbox)
+        assert not opt_in.value
+        opt_in.value = True
+        assert await wait_for(pilot, lambda: scr.draft.android_optimizations is True)
+        assert not cfg.android_optimizations and not Config.load().android_optimizations
+        if not finish:
+            await press(pilot, app, "ob_skip")
+            assert await wait_for(pilot, lambda: not isinstance(app.screen, OnboardingScreen))
+            assert not Config.load().android_optimizations
+            return
+
+        await to_step(pilot, app, 4)
+        models = scr.query_one("#ob_models", OptionList)
+        assert await wait_for(pilot, lambda: models.option_count == 2)
+        assert "4096 ctx" in str(models.get_option_at_index(1).prompt)
+        models.highlighted = 1
+        assert await wait_for(pilot, lambda: scr.draft.model == str(model))
+        await press(pilot, app, "ob_next")
+        assert "optimizations enabled" in plain(scr.query_one("#ob_summary", Static))
+        scr.query_one("#ob_gateway", Checkbox).value = False
+        await press(pilot, app, "ob_next")
+        assert await wait_for(pilot, lambda: Config.load().android_optimizations)
+        assert Config.load().preset(str(model)).profile.ctx_size == 4096
+        assert app.views["settings"].query_one("#android_optimize", Switch).value
+        assert not gw.called("start")
 
 
 async def test_skip_marks_onboarded_and_changes_nothing_else(ui_env: SimpleNamespace) -> None:

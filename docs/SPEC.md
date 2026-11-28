@@ -702,7 +702,8 @@ planning run in workers through `run_bg`.
 2. **Hardware**: devices, RAM, CPU and one sentence from the pure `hardware_sentence`: the largest
    model file that runs fully on the GPU at the default intent's context (a typical 8B model's f16
    KV cache is assumed, so it is a guide; "trained" contexts count as 32k), or the RAM equivalent
-   without a GPU.
+   without a GPU. On Android the step names the platform and offers an explicit optimization
+   checkbox. The draft choice applies to the model preview and is saved when setup is applied.
 3. **Models**: the Settings `FolderList` editor, a scan in a worker, then "N models, X GB in total".
    With none, "Find a model" applies the draft, finishes and lands on Discover.
 4. **Purpose**: intent cards without per-model numbers (the highlighted one becomes the default
