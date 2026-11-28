@@ -275,6 +275,11 @@ def device_usable(total: int, headroom_pct: float) -> int:
     return max(0, total - headroom_bytes(total, headroom_pct))
 
 
+def usable_ram(total: int, available: int, headroom_pct: float) -> int:
+    """Return currently available system RAM after reserving headroom in bytes."""
+    return max(0, min(total, available) - headroom_bytes(total, headroom_pct))
+
+
 def gpu_limit(host: Host, headroom_pct: float = 10) -> int:
     """Bytes a launch may occupy when everything stays in GPU memory.
 
@@ -288,10 +293,12 @@ def gpu_limit(host: Host, headroom_pct: float = 10) -> int:
     Returns:
         Usable bytes; 0 without a GPU.
     """
-    usable = sum(max(0, device_usable(g.total, headroom_pct) - g.reserved)
-                 for g in host.gpus)
+    devices = host.distinct_android_gpus() if host.android_optimized else host.gpus
+    usable = sum(max(0, device_usable(g.total, headroom_pct) - g.reserved) for g in devices)
     if host.unified and host.ram_total:
         usable = min(usable, device_usable(host.ram_total, headroom_pct))
+        if host.android_optimized:
+            usable = min(usable, usable_ram(host.ram_total, host.ram_free, headroom_pct))
     return usable
 
 
@@ -327,7 +334,7 @@ def verdict(budget: Budget, host: Host, headroom_pct: float = 10) -> str:
         host = host.for_cpu()
     total = budget.total()
     if not host.gpus:
-        return VERDICT_CPU if total <= host.ram_free else VERDICT_NO
+        return VERDICT_CPU if total <= _cpu_limit(host, headroom_pct) else VERDICT_NO
     if total <= gpu_limit(host, headroom_pct):
         return VERDICT_GPU
     if total <= spill_limit(host, headroom_pct):
@@ -507,6 +514,8 @@ def _make_env(intent: Intent, info: ModelInfo, host: Host, base: Profile, pct: f
     """Assemble the planning environment."""
     cands, target, floor = ctx_bounds(intent, info)
     prof = base.merged(parallel=intent.slots, **intent.extra)
+    if host.android_optimized and intent.key in ("chat", "speed") and not base.ubatch_size:
+        prof = prof.merged(ubatch_size=min(base.batch_size or 128, 128))
     return _Env(intent, info, host, prof, pct,
                 cands, target, floor, gpu_limit(host, pct), spill_limit(host, pct), calibration)
 
@@ -548,9 +557,16 @@ def _fallback(env: _Env, mode: str) -> _Layout:
     return _Layout(env.cands[0], kv, mode)
 
 
+def _cpu_limit(host: Host, pct: float) -> int:
+    """Return available CPU memory with a system reserve on opted-in Android hosts."""
+    if host.android_optimized and host.ram_total:
+        return usable_ram(host.ram_total, host.ram_free, pct)
+    return host.ram_free
+
+
 def _choose_cpu(env: _Env) -> _Layout:
     """Layout for a host without a GPU: context against free RAM."""
-    pick = _search(env, env.host.ram_free)
+    pick = _search(env, _cpu_limit(env.host, env.pct))
     return _Layout(pick.ctx, pick.kv, _CPU) if pick else _fallback(env, _CPU)
 
 
@@ -641,8 +657,15 @@ def _apply_fixed(d: _Draft, env: _Env) -> None:
     """Threads, parallel slots and the intent's extra settings."""
     host, intent = env.host, env.intent
     cores = host.cpu_cores or host.cpu_threads // 2
-    if cores:
+    if host.android_optimized and host.cpu_available:
+        decode = host.cpu_performance or max(1, host.cpu_available // 2)
+        d.set("threads", env.base.threads or decode, "conservative Android decode thread count")
+        d.set("threads_batch", env.base.threads_batch or host.cpu_available,
+              "CPUs available to Termux for prompt processing")
+    elif cores:
         d.set("threads", cores, f"host has {cores} physical cores")
+    if host.android_optimized and env.base.ubatch_size:
+        d.set("ubatch_size", env.base.ubatch_size, "smaller microbatch limits compute memory on Android")
     slots = intent.slots
     d.set("parallel", slots, f"{slots} slot{'s' * (slots != 1)} for the {intent.key} intent")
     for key, value in intent.extra.items():
@@ -786,9 +809,14 @@ def plan(intent: Intent, info: ModelInfo, host: Host, base: Profile, headroom_pc
     if support is not None and support.blocks:
         return Plan(intent.key, base, {}, estimate_budget(info, base, host, calibration),
                     VERDICT_UNSUPPORTED, 0, (support.reason(),), support=support)
+    discovered = host
+    host = host.for_android_devices(base.device)
     env = _make_env(intent, info, host, base, headroom_pct, calibration)
     lay = _choose(env)
     d = _Draft(base)
+    if not base.device and host.gpus != discovered.gpus:
+        d.set("device", ",".join(device.id for device in host.gpus),
+              "use a single GPU backend for the shared Android device")
     _apply_fixed(d, env)
     _apply_ctx(d, env, lay)
     if info.is_decision:

@@ -48,6 +48,34 @@ check CPU, RAM, and the devices your `llama-server --list-devices` reports. A fr
 configuration uses the `llama-server` on `PATH`. For an existing configuration, pick
 its folder under **Detected** in the TUI's **Settings → Bin dir**.
 
+### Android serving and tuning
+
+Hardware discovery runs in read-only `llamactl hw --json`. Use the configured
+`llama-server --list-devices` to check which Vulkan, OpenCL or Hexagon devices that
+build exposes. Termux packages Vulkan and OpenCL as `llama-cpp-backend-vulkan` and
+`llama-cpp-backend-opencl` for supported devices.
+
+Android optimizations start off. Review them with `llamactl hw`, then opt in with
+`llamactl config android.optimize=true` or enable **Android optimizations** in TUI
+Settings and save. This gives new chat and speed presets a 4K context ceiling and a
+smaller default microbatch, adds phone-aware thread candidates, and checks live
+shared RAM before serving. Saved presets keep their context, cache and thread
+settings until you save a plan or accept a tune. Use `android.optimize=false` to
+turn the policy off. Restart a running gateway to apply either change to its
+admission checks.
+
+For a single resident model that releases its memory after two idle minutes, explicitly
+set `llamactl config gateway.models_max=1 gateway.sleep_idle=120`. Compare CPU and
+accelerator presets with the same model and context. `llamactl tune MODEL --for speed --cpu-only --run`
+benchmarks the CPU draft without accepting it. For an accelerator, use the exact listed ID.
+
+```bash
+llamactl tune MODEL --for speed --run --set device=DEVICE_ID --set cpu_only=false \
+  --set gpu_layers=all --set tensor_split= --keep-placement
+```
+
+Choose a candidate to save only after reviewing the measured results.
+
 To run from a source checkout:
 
 ```bash

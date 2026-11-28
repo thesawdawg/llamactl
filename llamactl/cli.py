@@ -589,7 +589,7 @@ def _gateway_host(sv: Services) -> str:
 def cmd_hw(args: argparse.Namespace, sv: Services) -> int:
     """``llamactl hw``: devices, RAM, CPU, calibration factors and the llama.cpp build."""
     found = sv.binary_found()
-    data = report.hw_data(sv.host(), sv.calibration, sv.cfg.bin_dir, found,
+    data = report.hw_data(sv.cfg.planning_host(sv.host()), sv.calibration, sv.cfg.bin_dir, found,
                           sv.build() if found else "", sv.cfg.wsl_windows_ram)
     sv.emit(args.json, data, render.render_hw)
     return EXIT_OK
@@ -808,7 +808,7 @@ def cmd_plan(args: argparse.Namespace, sv: Services) -> int:
     sv.emit(args.json, report.plan_data(cfg, path, alias, info, host, plan, intent),
             render.render_plan)
     if args.save:
-        actions.store_plan(cfg, str(path), plan, overwrite=args.force)
+        actions.store_plan(cfg, str(path), plan, overwrite=args.force, host=host)
         sv.note(f"saved as the '{intent.key}' preset of {cfg.models[str(path)].alias} (estimated)")
     return EXIT_OK
 
@@ -829,7 +829,7 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
         "min_effective_tps", "min_prompt_tps", "min_gen_tps", "max_context", "benchmark", "max_latency_ms")
                  if getattr(args, key) is not None}
     try:
-        goals = replace(actions.tuning_goals(sv.cfg, str(path), intent.key), **overrides)
+        goals = replace(actions.tuning_goals(sv.cfg, str(path), intent.key, host=host), **overrides)
     except ValueError as e:
         raise UsageError(str(e)) from None
     planning_host = host.for_cpu() if args.cpu_only else host

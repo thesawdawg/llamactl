@@ -79,6 +79,24 @@ def _run(intent: str, info: ModelInfo, host: Host, runner: Scripted, **kw) -> Tu
     return tune(intents.by_key[intent], info, host, Profile(), runner, **kw)
 
 
+def test_android_tune_trials_vary_decode_and_batch_threads_independently() -> None:
+    """An opted-in CPU tune compares eligible thread counts without changing context."""
+    info = _info(1e9, 12, 4, 8192)
+    host = Host(android=True, cpu_available=6, cpu_performance=2, cpu_threads=8,
+                cpu_cores=8, ram_total=8 << 30, ram_free=6 << 30)
+    cfg = Config(android_optimizations=True)
+    base = Profile(ctx_size=4096, parallel=1, threads=2, threads_batch=6, cpu_only=True)
+    runner = Scripted(lambda p: ok(0, gen=60 if (p.threads, p.threads_batch) == (3, 2) else
+                                   55 if p.threads == 3 else 50))
+    result = actions.search_tune(cfg, info, host, intents.by_key["speed"], runner, Calibration(),
+                                 trials=8, base=base, goals=TuningGoals(max_context=4096))
+    counts = [(p.threads, p.threads_batch) for p in runner.profiles]
+    assert counts[0] == (2, 6) and (3, 6) in counts and (3, 2) in counts
+    assert all(0 < decode <= 6 and 0 < batch <= 6 for decode, batch in counts)
+    assert all(p.ctx_size == 4096 for p in runner.profiles)
+    assert result.best is not None and result.best.profile.threads_batch == 2
+
+
 # --------------------------------------------------------------------------- stepping down
 
 

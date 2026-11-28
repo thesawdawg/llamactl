@@ -16,7 +16,7 @@ from rich.text import Text
 
 from .. import cfgedit, hf, network
 from ..gateway import chat_sections
-from ..hardware import GiB
+from ..hardware import GiB, is_android
 from ..intents import INTENTS
 from ..theme import DEFAULT_THEME, THEMES
 from ..screens.prompt import PromptScreen
@@ -162,6 +162,11 @@ class SettingsView(BaseView):
                                                   "endpoint names or /path-prefixes")]),
                       "endpoints (health, models, ...) or /path-prefixes, comma-separated")
             yield Label("Planning and display", classes="section")
+            if is_android():
+                yield row("Android optimizations", Switch(cfg.android_optimizations,
+                                                          id="android_optimize"),
+                          "4K chat/speed defaults, mobile thread tuning and shared RAM checks. "
+                          "Turn on and save to enable. Restart the gateway for RAM checks.")
             yield row("VRAM headroom (%)", Input(str(cfg.headroom_pct), id="headroom_pct",
                                                  compact=True, validators=[
                 Integer(minimum=0, maximum=50)]),
@@ -353,12 +358,15 @@ class SettingsView(BaseView):
             return self._msg("Fix the invalid fields first.")
         a = self.app
         cfg, g = a.cfg, a.cfg.gateway
+        android_before = cfg.android_optimizations
         before = (cfg.bin_dir, list(cfg.model_dirs), cfg.headroom_pct, g.host, g.port, g.api_key,
                   g.models_max)
         cfg.bin_dir = self.query_one("#bin_dir", Input).value.strip()
         cfg.model_dirs = self.query_one(FolderList).dirs()
         cfg.gauge_interval = float(self.query_one("#gauge_interval", Input).value)
         cfg.headroom_pct = int(self.query_one("#headroom_pct", Input).value)
+        if is_android():
+            cfg.android_optimizations = self.query_one("#android_optimize", Switch).value
         cfg.default_intent = str(self.query_one("#default_intent", Select).value)
         cfg.guide.model = str(self.query_one("#guide_model", Select).value)
         cfg.agent.model = str(self.query_one("#agent_model", Select).value)
@@ -394,6 +402,8 @@ class SettingsView(BaseView):
         after = (g.host, g.port, g.api_key, g.models_max)
         changed = [label for (_, label), old, new in zip(RESTART_FIELDS, before[3:], after)
                    if old != new]
+        if android_before != cfg.android_optimizations:
+            changed.append("Android memory admission policy")
         if changed and a.gateway.running:
             self._msg(f"Settings saved. The gateway keeps its old {', '.join(changed)} until it "
                       "is restarted: stop it (d) and start it (u) in Home or Serving.")

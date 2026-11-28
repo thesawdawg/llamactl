@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from textual.widgets import Button, Input, ListView, Select, Static, Switch
 
 from conftest import FAKE_LAN
@@ -10,6 +11,7 @@ from fakes import FakeGateway, plain, wait_for
 from llamactl import hf, network
 from llamactl.config import Config
 from llamactl.gateway import GatewayError
+from llamactl.views import settings
 from test_ui_shell import SIZE, add_preset, make_app
 
 
@@ -24,6 +26,26 @@ async def open_settings(pilot, app):
 def setv(view, wid: str, value: str) -> None:
     """Type a value into an input."""
     view.query_one(f"#{wid}", Input).value = value
+
+
+async def test_android_opt_in_requires_saving_settings(ui_env: SimpleNamespace,
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Android switch remains a draft until the user saves it.
+
+    Args:
+        ui_env: Isolated app and config.
+        monkeypatch: Shows Android settings in the terminal test.
+    """
+    monkeypatch.setattr(settings, "is_android", lambda: True)
+    app = make_app(ui_env)
+    async with app.run_test(size=SIZE) as pilot:
+        view = await open_settings(pilot, app)
+        switch = view.query_one("#android_optimize", Switch)
+        assert not switch.value and not Config.load().android_optimizations
+        switch.value = True
+        assert not app.cfg.android_optimizations and not Config.load().android_optimizations
+        view.action_save()
+        assert await wait_for(pilot, lambda: Config.load().android_optimizations)
 
 
 async def test_save_writes_gateway_settings_default_intent_and_reloads(

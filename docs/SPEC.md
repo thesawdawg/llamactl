@@ -104,6 +104,16 @@ class Host:
   `vm_stat`. Metal and Android Vulkan/OpenCL devices share the system RAM pool.
 - On Android, the default llama.cpp folder comes from `llama-server` on `PATH` when available.
   An explicitly configured folder takes precedence.
+- Report device-list failures separately from an empty successful list. Keep full Hexagon
+  IDs, including virtual session suffixes, and report allowed Android CPUs and performance
+  tier when visible.
+- Android mobile planning requires explicit opt-in through `android.optimize` or TUI Settings.
+  Enable 4K defaults for new chat and speed presets, a smaller default microbatch, and
+  independent decode and batch thread trials within process affinity. With opt-in, count
+  matching Vulkan and OpenCL aliases once when choosing a device, and check live shared RAM
+  with headroom during planning and admission. Existing presets and gateway settings change
+  only through their save workflows. A running gateway adopts the admission policy on its
+  next start.
 - More than one device: budgets are computed per device and `tensor_split` is planned in
   proportion to usable memory (section 5.3).
 

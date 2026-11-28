@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import schema
-from .hardware import is_android
+from .hardware import Host, is_android
 from .measure import Measurement
 from .goals import TuningGoals
 
@@ -616,6 +616,7 @@ class Config:
     tui_engine: str = ""                         # engine the TUI is scoped to ("" = ask)
     engines: dict[str, EngineSettings] = field(default_factory=dict)   # named engine blocks
     generic_engines: list[dict] = field(default_factory=list)          # verbatim, phase 44
+    android_optimizations: bool = False
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Config":
@@ -660,6 +661,7 @@ class Config:
                      if n != "generic" and isinstance(n, str) and isinstance(v, dict)},
             generic_engines=[e for e in generic
                              if isinstance(e, dict)] if isinstance(generic, list) else [],
+            android_optimizations=raw.get("android_optimizations") is True,
         )
         if cfg.stack is not None and cfg.stack not in cfg.stacks.values():
             # A pre-presets stack becomes the "default" preset so it can be run.
@@ -713,7 +715,20 @@ class Config:
           | ({"active_stack": self.active_stack} if self.active_stack else {}) \
           | ({"theme": self.theme} if self.theme != "signal" else {}) \
           | ({"tui_engine": self.tui_engine} if self.tui_engine else {}) \
-          | ({"engines": self._engines_dict()} if self.engines or self.generic_engines else {})
+          | ({"engines": self._engines_dict()} if self.engines or self.generic_engines else {}) \
+          | ({"android_optimizations": True} if self.android_optimizations else {})
+
+    def planning_host(self, host: Host) -> Host:
+        """Apply the user's Android preference to a hardware snapshot.
+
+        Args:
+            host: Detected resources, before applying planning preferences.
+
+        Returns:
+            A snapshot with Android planning enabled only on Android after opt-in.
+        """
+        enabled = host.android and self.android_optimizations
+        return replace(host, android_optimized=enabled) if enabled != host.android_optimized else host
 
     def _engines_dict(self) -> dict:
         """The ``engines`` block: named blocks plus verbatim generic entries."""

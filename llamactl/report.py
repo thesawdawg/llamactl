@@ -58,7 +58,10 @@ def hw_data(host: Host, calibration: Calibration, bin_dir: str, found: bool, bui
                         for name, e in summaries.items()},
         "llama_cpp": {"bin_dir": bin_dir, "found": found, "build": build},
         "wsl": wsl_data(host, windows_ram),
-    }
+    } | ({"device_probe": asdict(host.device_probe)} if host.device_probe.status != "unknown" else {}) \
+      | ({"android": {"available_cpus": host.cpu_available,
+                       "performance_cpus": host.cpu_performance or None,
+                       "optimize": host.android_optimized}} if host.android else {})
 
 
 def wsl_data(host: Host, windows_ram: int | None) -> dict | None:
@@ -234,17 +237,21 @@ def plan_data(cfg: Config, path: Path, alias: str, info: ModelInfo, host: Host, 
     b = plan.budget
     pct = cfg.headroom_pct
     existing = cfg.preset(str(path), plan.intent)
+    host = cfg.planning_host(host).for_android_devices(plan.profile.device)
+    goals = actions.tuning_goals(cfg, str(path), plan.intent, host=host)
+    planned_intent = goals.resolve_intent(intent) if host.android_optimized else intent
     return {
         "model": _model(path, alias, info),
         "intent": {"key": intent.key, "label": intent.label, "description": intent.description,
-                   "ctx_min": planner.ctx_bounds(intent, info)[2], "slots": intent.slots},
+                   "ctx_min": planner.ctx_bounds(planned_intent, info)[2],
+                   "slots": intent.slots},
         "verdict": plan.verdict,
         "verdict_label": planner.verdict_label(plan.verdict, plan.profile, info, plan.support),
         "ctx_per_slot": plan.ctx_per_slot,
         "slots": intent.slots,
         "ctx_total": plan.profile.ctx_size,
         "context_guidance": context_guidance(
-            info, intent, actions.tuning_goals(cfg, str(path), plan.intent)),
+            info, intent, goals),
         "budget": {"weights": b.weights, "kv": b.kv, "compute": b.compute,
                    "overhead": b.overhead, "scale": b.scale, "total": b.total(),
                    "uncalibrated_total": b.raw_total(), "calibration": b.calibration_note,

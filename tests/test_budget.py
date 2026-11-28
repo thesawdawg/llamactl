@@ -10,7 +10,7 @@ from llamactl import routing
 from llamactl.budget import Budget, Footprint, ResidencyStore
 from llamactl.config import Config
 from llamactl.engines.base import Residency, Upstream
-from llamactl.gateway import LOADED, UNLOADED, Gateway, GatewayError, GatewayModel
+from llamactl.gateway import LOADED, SLEEPING, UNLOADED, Gateway, GatewayError, GatewayModel
 from llamactl.gateway_supervisor import AdmissionController
 from test_routing import _Engine, _hub_model, _route
 
@@ -212,6 +212,41 @@ def test_prepare_calls_admit_only_on_an_actual_load(tmp_path: Path) -> None:
     with controller.lease("m"):
         pass
     assert calls == ["admit:m", "load:m"]
+
+
+def test_android_budget_uses_live_shared_ram_after_opt_in() -> None:
+    """Use one RAM pool for CPU and GPU bytes and re-read it at each admission."""
+    gib = 1 << 30
+    available = 2 * gib
+    cfg = _cfg()
+    budget = Budget(lambda: (16 * gib, 15 * gib), list, lambda _: False,
+                    shared_ram=lambda: (8 * gib, available))
+    need = Footprint(gib, gib, "estimated")
+    assert budget.admit(cfg, "m", need, strict=True) == []
+    cfg.android_optimizations = True
+    with pytest.raises(GatewayError, match="shared RAM"):
+        budget.admit(cfg, "m", need, strict=True)
+    with pytest.raises(GatewayError, match="shared RAM"):
+        budget.admit(cfg, "m", Footprint(0, 2 * gib, "estimated"), strict=True)
+    assert budget.admit(cfg, "m", Footprint(gib, gib, "measured"), strict=True) == []
+    available = 3 * gib
+    assert budget.admit(cfg, "m", need, strict=True) == []
+
+
+def test_opted_in_gateway_checks_ram_before_waking_sleeping_model(tmp_path: Path) -> None:
+    """Reserve memory for a wake without issuing a redundant router load.
+
+    Args:
+        tmp_path: Isolated gateway configuration directory.
+    """
+    backend = _Backend(SLEEPING)
+    controller = AdmissionController(backend, tmp_path / "config.json", "")
+    controller.admit_sleeping = True
+    checks: list[str] = []
+    controller.admit = checks.append
+    with controller.lease("m"):
+        assert backend.state == SLEEPING
+    assert checks == ["m"]
 
 
 # ----------------------------------------------------------------- Upstreams hook

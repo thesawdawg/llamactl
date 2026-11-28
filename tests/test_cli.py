@@ -367,6 +367,48 @@ def test_hw_without_llama_cpp_still_works(world, capsys) -> None:
     assert r.code == 0 and "llama-server not found" in r.out
 
 
+def test_android_optimization_requires_explicit_config(world: SimpleNamespace,
+                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    """Keep diagnostics read-only and enable mobile plans only from an explicit setting.
+
+    Args:
+        world: Isolated configuration, models and runner.
+        capsys: CLI output capture.
+    """
+    from llamactl.hardware import Device
+
+    host = world.host
+    host.android, host.unified = True, True
+    host.cpu_available, host.cpu_performance = 6, 2
+    host.gpus = [Device.of("Vulkan0", "Adreno 830", 8 << 30, 7 << 30),
+                 Device.of("GPUOpenCL", "QUALCOMM Adreno (TM) 830", 8 << 30, 7 << 30)]
+    path = str(world.llama)
+    world.cfg.set_preset(path, Preset("chat", Profile(ctx_size=12345, threads=3), "edited"))
+    world.cfg.save()
+    before = saved_config(world)
+    report_before = json.loads(world.run(capsys, "hw", "--json").out)
+    assert report_before["android"] == {"optimize": False, "available_cpus": 6, "performance_cpus": 2}
+    legacy = json.loads(world.run(capsys, "plan", "qwen3", "--for", "chat", "--json").out)
+    assert legacy["ctx_total"] > 4096 and legacy["profile"]["device"] == ""
+    assert saved_config(world) == before and world.runner.profiles == []
+
+    enabled = world.run(capsys, "config", "android.optimize=true", "--json")
+    assert enabled.code == 0 and json.loads(enabled.out)["android"]["optimize"]
+    after = saved_config(world)
+    assert after.pop("android_optimizations") is True and after == before
+    assert Config.load().android_optimizations and world.runner.profiles == []
+    mobile = json.loads(world.run(capsys, "plan", "qwen3", "--for", "chat", "--save", "--json").out)
+    profile = mobile["profile"]
+    assert (mobile["ctx_total"], profile["parallel"], profile["ubatch_size"]) == (4096, 1, 128)
+    assert (profile["threads"], profile["threads_batch"], profile["device"]) == (2, 6, "Vulkan0")
+    assert mobile["memory"]["devices"] == 1
+    assert world.cfg.preset(str(world.qwen), "chat").goals.max_context == 4096
+    host.ram_free = 1 << 30
+    assert json.loads(world.run(capsys, "plan", "qwen3", "--json").out)["verdict"] == "NO"
+    assert world.run(capsys, "config", "android.optimize=false").code == 0
+    assert not Config.load().android_optimizations
+
+
 # --------------------------------------------------------------------------- ls
 
 def test_ls_rows_fits_presets_and_errors(world, capsys) -> None:

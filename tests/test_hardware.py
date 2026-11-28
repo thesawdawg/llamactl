@@ -97,6 +97,46 @@ def test_backend_of() -> None:
     assert hardware.backend_of("CUDA12") == "cuda" and hardware.backend_of("Metal") == "metal"
 
 
+def test_snapdragon_device_sessions_keep_distinct_ids() -> None:
+    """Preserve Hexagon virtual and grouped device IDs exactly as llama-server emits them."""
+    listed = hardware.parse_devices(
+        "Available devices:\n  HTP0:0: Hexagon (2048 MiB, 2048 MiB free)\n"
+        "  HTP0:1: Hexagon (2048 MiB, 2048 MiB free)\n"
+        "  HTP1[0,1]: Hexagon group (2048 MiB, 2048 MiB free)\n")
+    assert [(d.id, d.name, d.backend) for d in listed] == [
+        ("HTP0:0", "Hexagon", "htp"), ("HTP0:1", "Hexagon", "htp"),
+        ("HTP1[0,1]", "Hexagon group", "htp"),
+    ]
+    host = Host(gpus=listed, android=True, android_optimized=True)
+    assert host.for_android_devices("HTP1[0,1],HTP0:0").gpus == [listed[2], listed[0]]
+
+
+def test_device_probe_distinguishes_empty_list_from_backend_failure() -> None:
+    """Show successful CPU-only probes, timeouts and backend failures separately."""
+    clock = Clock()
+    empty = hardware.detect("/cpu", FakeRunner(server="Available devices:\n  (none)"), clock)
+    assert not empty.gpus and empty.device_probe.status == "empty"
+    timeout = hardware.detect("/slow", FakeRunner(server=subprocess.TimeoutExpired("llama", 20)), clock)
+    assert timeout.device_probe.status == "timeout"
+
+    def run(argv: list[str], **kwargs: object) -> SimpleNamespace:
+        """Simulate a failed backend start with its diagnostic on stderr.
+
+        Args:
+            argv: Command line.
+            **kwargs: Subprocess options.
+
+        Returns:
+            The fake result.
+        """
+        if argv[0] == "nvidia-smi":
+            return proc()
+        return SimpleNamespace(returncode=1, stdout="", stderr="OpenCL driver failed to load\n")
+
+    failed = hardware.detect("/bad", run, clock)
+    assert failed.device_probe == hardware.DeviceProbe("error", "--list-devices exited 1 (OpenCL driver failed to load)")
+
+
 def test_list_devices_reads_stderr_too() -> None:
     run = lambda argv, **kw: proc("", REAL)
     assert hardware.list_devices("/b", run)[0].id == "CUDA0"
@@ -275,8 +315,11 @@ def test_termux_detects_arm_hardware(monkeypatch: pytest.MonkeyPatch, platform: 
         monkeypatch.setattr(hardware.sys, "getandroidapilevel", lambda: 24, raising=False)
     monkeypatch.setattr(hardware.os, "cpu_count", lambda: 8)
     monkeypatch.setattr(hardware.os, "uname", lambda: SimpleNamespace(machine="aarch64"))
+    monkeypatch.setattr(hardware.os, "sched_getaffinity", lambda _: {2, 3, 4, 5})
     procfs = {"/proc/cpuinfo": "processor: 0\nCPU implementer: 0x51\n",
-              "/proc/meminfo": "MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n"}
+              "/proc/meminfo": "MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n",
+              **{f"/sys/devices/system/cpu/cpu{cpu}/cpu_capacity": str(capacity)
+                 for cpu, capacity in ((2, 350), (3, 350), (4, 1024), (5, 1024))}}
     monkeypatch.setattr(hardware.Path, "read_text", lambda path: procfs[str(path)])
 
     def run(argv: list[str], **kw: object) -> SimpleNamespace:
@@ -299,7 +342,8 @@ def test_termux_detects_arm_hardware(monkeypatch: pytest.MonkeyPatch, platform: 
     assert (host.cpu_name, host.cpu_threads, host.cpu_cores) == ("SM8750", 8, 8)
     assert (host.ram_total, host.ram_free) == (8192 * MiB, 4096 * MiB)
     assert host.gpus == [Device.of("GPUOpenCL", "Adreno (TM) 830", 8192 * MiB, 4096 * MiB)]
-    assert host.unified
+    assert host.unified and host.android and not host.android_optimized
+    assert (host.cpu_available, host.cpu_performance) == (4, 2)
     procfs["/proc/meminfo"] = "MemTotal: 8388608 kB\nMemAvailable: 0 kB\n"
     refreshed = hardware.refresh(host, "/termux/bin", run, clock)
     assert refreshed.unified and refreshed.ram_free == 0

@@ -203,6 +203,12 @@ class HardwareDetails(ModalScreen[None]):
         yield Static("llama.cpp installation", classes="section")
         yield Static("llama-server found" if self.found else "llama-server not found")
         yield Static(Text(f"Build: {self.build or 'unknown'}\nDirectory: {self.bin_dir}"))
+        if self.host.device_probe.detail:
+            yield Static(Text(f"Device probe: {self.host.device_probe.detail}"))
+        if self.host.android:
+            yield Static(Text(f"Android CPUs available: {self.host.cpu_available or 'unknown'}\n"
+                              f"Performance tier: {self.host.cpu_performance or 'unknown'}\n"
+                              f"Android optimizations: {'enabled' if self.host.android_optimized else 'off'}"))
         yield Static("The build identifies the runtime used when matching tuning "
                      "evidence. Known different builds are excluded; an unknown build "
                      "leaves evidence unverified.", classes="hint")

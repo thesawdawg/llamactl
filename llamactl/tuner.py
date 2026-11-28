@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Protocol, Sequence
 
 import httpx
 
@@ -142,7 +142,8 @@ class Candidate:
     @property
     def summary(self) -> str:
         """One line for progress displays, e.g. ``ctx down: 8192 ctx, f16 KV, GPU``."""
-        threads = f", {self.profile.threads} threads" if self.how == HOW_THREADS else ""
+        threads = (f", {self.profile.threads} decode / {self.profile.threads_batch} batch threads"
+                   if self.how == HOW_THREADS else "")
         return (f"{self.how}: {self.ctx_per_slot} ctx, {self.profile.cache_type_k} KV, "
                 f"{self.verdict}{threads}")
 
@@ -528,18 +529,34 @@ class SearchSpace:
             The next variant to launch, or None when none is left.
         """
         seen = {profile_key(c.profile) for c, _ in history}
-        for cand in (self.all_gpu(best), self.moe_fill(best, history), self.threads(best)):
+        for cand in (self.all_gpu(best), self.moe_fill(best, history), self.threads(best, history)):
             if cand is not None and profile_key(cand.profile) not in seen:
                 return cand
         return None
 
-    def threads(self, c: Candidate) -> Candidate | None:
-        """`c` with ``threads`` and ``threads_batch`` set to every logical core, for a
-        GPU+CPU candidate (prompt speed with experts on the CPU depends on both).
+    def threads(self, c: Candidate, history: Sequence[tuple[Candidate, Measurement]] = ()
+                ) -> Candidate | None:
+        """Try different decode and batch thread counts on opted-in Android hosts.
+
+        Args:
+            c: Current winner to vary at the same context and placement.
+            history: Profiles already benchmarked.
 
         Returns:
-            The variant, or None when `c` is not GPU+CPU or already uses that many threads.
+            An unused variant, or None when thread variants are exhausted or pinned.
         """
+        if "threads" in self.fixed and "threads_batch" in self.fixed:
+            return None
+        if self.host.android_optimized and (n := self.host.cpu_available):
+            small = self.host.cpu_performance or max(1, n // 2)
+            seen = {profile_key(candidate.profile) for candidate, _ in history}
+            seen.add(profile_key(c.profile))
+            for key in ("threads", "threads_batch"):
+                for count in dict.fromkeys((small, max(1, n // 2), n)):
+                    candidate = self.candidate(c.profile.merged(**{key: count}), HOW_THREADS)
+                    if profile_key(candidate.profile) not in seen:
+                        return candidate
+            return None
         n = self.host.cpu_threads
         if c.verdict != VERDICT_SPILL or n <= 0 \
                 or (c.profile.threads == n and c.profile.threads_batch == n):

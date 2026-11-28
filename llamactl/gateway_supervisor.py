@@ -119,6 +119,8 @@ class AdmissionController:
         """Last finished lease (or load completion) per served name, on `self._clock`."""
         self.admit: Callable[[str], None] | None = None
         """Budget hook run just before an actual router load (wired in `run` only)."""
+        self.admit_sleeping = False
+        """Require admission for a sleeping model before forwarding a request to wake it."""
         self.residency: Callable[[], list[Residency]] | None = None
         """Residents snapshot behind the `residency` control action (wired in `run`)."""
 
@@ -151,6 +153,7 @@ class AdmissionController:
                 cfg = Config.from_dict(json.loads(self.config_file.read_text()))
             except (OSError, ValueError, TypeError) as exc:
                 raise GatewayError(f"cannot read saved presets: {exc}") from exc
+            cfg.android_optimizations = self.backend.cfg.android_optimizations
             self.backend.cfg = cfg
             self.backend.desired_text = gateway.render_presets(
                 cfg, models=cfg.stack_models())
@@ -263,6 +266,7 @@ class AdmissionController:
         Raises:
             GatewayError: If model load fails or exceeds its deadline.
         """
+        ready_states = (LOADED,) if self.admit_sleeping else (LOADED, SLEEPING)
         with self.condition:
             self.refresh()
             models = self.backend.synchronize()
@@ -273,7 +277,7 @@ class AdmissionController:
             item = next((item for item in models if item.name == model), None)
             if item is None:
                 raise GatewayError(f"unknown model '{model}'")
-            if item.state in (LOADED, SLEEPING):
+            if item.state in ready_states:
                 return self._ready(model, reserve)
             deadline = self._clock() + 1800
             # Reserving a loaded model before forwarding closes the admission/HTTP gap.
@@ -285,22 +289,23 @@ class AdmissionController:
                 self.condition.wait(timeout=min(remaining, 0.1))
                 models = self.backend.synchronize()
                 item = next((item for item in models if item.name == model), None)
-                if item is not None and item.state in (LOADED, SLEEPING):
+                if item is not None and item.state in ready_states:
                     return self._ready(model, reserve)
             self.refresh()
             models = self.backend.synchronize()
             item = next((item for item in models if item.name == model), None)
             if item is None:
                 raise GatewayError(f"unknown model '{model}'")
-            if item.state in (LOADED, SLEEPING):
+            if item.state in ready_states:
                 return self._ready(model, reserve)
-            do_load = item.state != LOADING
+            do_load = item.state not in (LOADING, SLEEPING)
+            check_memory = do_load or item.state == SLEEPING
             self.loading.add(model)
         try:
             # The budget may evict idle residents and wait for the driver to settle;
             # it must run outside the condition lock that other leases queue on, but
             # after `self.loading` reserved this load so no other _prepare slips in.
-            if do_load and self.admit is not None:
+            if check_memory and self.admit is not None:
                 self.admit(model)
             with self.condition:
                 if do_load:
@@ -793,6 +798,8 @@ def _residents(server: "SupervisorServer", store: budget_mod.ResidencyStore,
             continue
         fp = budget_mod.need(cfg_now, m.name, _hub_model(server, cfg_now, m.name),
                              store, plan_footprint)
+        if cfg_now.android_optimizations and hardware.is_android() and m.state == SLEEPING:
+            fp = budget_mod.Footprint(0, 0, "estimated")
         busy = controller.active.get(m.name, 0) > 0
         idle = 0.0 if busy else now - controller.last_used.get(m.name, 0.0)
         out.append(Residency("llamacpp", m.name, fp.vram, fp.ram, fp.source, idle, True))
@@ -888,13 +895,14 @@ def _wire_budget(server: "SupervisorServer") -> None:
         footprint = budget_mod.need(cfg_now, model,
                                     _hub_model(server, cfg_now, model),
                                     store, plan_footprint)
-        # llama.cpp's own fit/spill may still manage whatever foreign processes left
-        # free, so router loads warn rather than refuse.
+        # On Android, spilling weights still consumes the same physical RAM.
         shared.admit(cfg_now, model, footprint, replaced=_replaced(controller),
-                     strict=False)
+                     strict=cfg_now.android_optimizations and host.android)
 
-    shared = budget_mod.Budget(probe, residents, lambda r: _unload(server, r))
+    shared = budget_mod.Budget(probe, residents, lambda r: _unload(server, r),
+                               shared_ram=hardware.read_memory if host.android else None)
     controller.admit = admit_load
+    controller.admit_sleeping = host.android and controller.backend.cfg.android_optimizations
     controller.residency = residency_report
     ups.budget, ups.store, ups.plan_footprint = shared, store, plan_footprint
 

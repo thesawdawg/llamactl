@@ -150,6 +150,8 @@ KEYS: dict[str, Key] = {k.name: k for k in (
         lambda c, v: setattr(c, "default_intent", v)),
     Key("headroom_pct", _int(0, 50), lambda c: c.headroom_pct,
         lambda c, v: setattr(c, "headroom_pct", v)),
+    Key("android.optimize", _bool, lambda c: c.android_optimizations,
+        lambda c, v: setattr(c, "android_optimizations", v), restart=True),
     Key("guide.model", _any, lambda c: c.guide.model,
         lambda c, v: setattr(c.guide, "model", v)),
 )}
@@ -225,6 +227,7 @@ def show(cfg: Config) -> dict:
                     "metrics_exclude": g.metrics_exclude, "evict": g.evict},
         "default_intent": cfg.default_intent,
         "headroom_pct": cfg.headroom_pct,
+        "android": {"optimize": cfg.android_optimizations},
         "guide": {"model": cfg.guide.model},
         "urls": network.client_urls(g.host, g.port),
         "exposed": network.is_exposed(g.host),

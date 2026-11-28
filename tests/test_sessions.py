@@ -77,6 +77,34 @@ def test_launch_defaults_to_the_active_preset(two_presets) -> None:
     assert (s.id, s.name, s.url, s.pid) == ("Qwen3-8123", "Qwen3", "http://127.0.0.1:8123", 4242)
 
 
+def test_android_standalone_checks_shared_ram_only_after_opt_in(
+        two_presets: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse an oversized opted-in launch before spawning llama-server.
+
+    Args:
+        two_presets: Isolated configuration and a fake llama-server launcher.
+        monkeypatch: Supplies Android RAM and a fixed model estimate.
+    """
+    cfg, model = two_presets
+    gib = 1 << 30
+    available = gib
+    monkeypatch.setattr(sessions.hardware, "is_android", lambda: True)
+    monkeypatch.setattr(sessions.hardware, "read_memory", lambda: (8 * gib, available))
+    monkeypatch.setattr(sessions, "read_model_info", lambda _: object())
+    monkeypatch.setattr(sessions.planner, "estimate_budget",
+                        lambda *_: SimpleNamespace(total=lambda: 2 * gib))
+    store = SessionStore()
+    store.launch_server(cfg, model)
+    assert len(_FakePopen.calls) == 1
+    cfg.android_optimizations = True
+    with pytest.raises(RuntimeError, match="shared RAM"):
+        store.launch_server(cfg, model)
+    assert len(_FakePopen.calls) == 1
+    available = 4 * gib
+    store.launch_server(cfg, model)
+    assert len(_FakePopen.calls) == 2
+
+
 def test_launch_explicit_non_active_preset_is_named_in_the_session(two_presets) -> None:
     cfg, model = two_presets
     s = SessionStore().launch_server(cfg, model, "agent")

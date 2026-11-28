@@ -12,9 +12,10 @@ from pathlib import Path
 
 import httpx
 
-from . import network
-from .command import build_command, model_arguments
+from . import hardware, network, planner
+from .command import build_command, effective_profile, model_arguments
 from .config import CONFIG_DIR, LOG_DIR, PRESET_SEP, Config, Profile
+from .gguf import read_model_info
 
 STATE_FILE = CONFIG_DIR / "sessions.json"
 BASE_PORT = 8080
@@ -171,6 +172,15 @@ class SessionStore:
             OSError: When the process or its log cannot be started.
         """
         prof = self._profile(cfg, model, preset_name)
+        if cfg.android_optimizations and hardware.is_android():
+            total, available = hardware.read_memory()
+            if total:
+                usable = planner.usable_ram(total, available, cfg.headroom_pct)
+                info = read_model_info(Path(model))
+                need = planner.estimate_budget(info, effective_profile(prof), hardware.Host()).total()
+                if need > usable:
+                    raise RuntimeError(f"needs about {need / hardware.GB:.1f} GB of shared RAM, "
+                                       f"{usable / hardware.GB:.1f} GB usable after headroom")
         if host is not None:
             prof = prof.merged(host=host)
         if port is not None:

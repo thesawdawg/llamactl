@@ -336,7 +336,7 @@ class TuneScreen(ModalScreen[str | None]):
         a = self.app
         self._saved = a.cfg.preset(self.model, self.intent.key)
         self._draft_goals = self.goals is not None
-        self.goals = actions.tuning_goals(a.cfg, self.model, self.intent.key, self.goals)
+        self.goals = actions.tuning_goals(a.cfg, self.model, self.intent.key, self.goals, host=a.host)
         comparison = self.query_one("#t_comparison", DataTable)
         comparison.add_columns("Setting", "Saved / reviewed baseline", "Candidate")
         comparison.display = False

@@ -161,8 +161,12 @@ def render_hw(d: dict, style: Style) -> str:
             ["ID", "BACKEND", "NAME", "TOTAL", "FREE"],
             [[g["id"], g["backend"], g["name"], gb(g["total"]), gb(g["free"])]
              for g in d["devices"]], style, right=(3, 4), indent="  "))
+    elif d.get("device_probe", {}).get("status") not in (None, "empty", "ok"):
+        lines.append("  unavailable")
     else:
         lines.append("  none (CPU only)")
+    if (probe := d.get("device_probe")) and probe["detail"]:
+        lines.append(f"  llama-server device probe: {probe['detail']}")
     cpu, ram = d["cpu"], d["ram"]
     lines += ["", heading("System", style), kv([
         ("RAM", f"{gb(ram['total'])} total, {gb(ram['free'])} free"),
@@ -181,6 +185,15 @@ def render_hw(d: dict, style: Style) -> str:
     ll = d["llama_cpp"]
     state = (ll["build"] or "found (version unknown)") if ll["found"] else "llama-server not found"
     lines += ["", heading("llama.cpp", style), kv([("Folder", ll["bin_dir"]), ("Build", state)], "  ")]
+    if android := d.get("android"):
+        lines += ["", heading("Android", style), kv([
+            ("Available CPUs", str(android["available_cpus"] or "unknown")),
+            ("Performance tier", str(android["performance_cpus"] or "unknown")),
+            ("Optimizations", "enabled" if android["optimize"] else "off"),
+        ], "  ")]
+        if not android["optimize"]:
+            lines.append("  Enable 4K chat/speed defaults, mobile thread tuning and shared RAM "
+                         "checks with `llamactl config android.optimize=true`.")
     if (w := d.get("wsl")) is not None:
         lines += ["", heading("WSL", style)]
         if advice := w["advice"]:
@@ -590,6 +603,7 @@ def render_config(d: dict, style: Style) -> str:
             ("gateway.metrics_exclude", g["metrics_exclude"] or "(none)"),
             ("gateway.evict", g["evict"]),
             ("default_intent", d["default_intent"]), ("headroom_pct", str(d["headroom_pct"])),
+            ("android.optimize", "true" if d.get("android", {}).get("optimize") else "false"),
             ("guide.model", d.get("guide", {}).get("model") or "(off)")]
     lines = [kv(rows), "", heading("Clients connect to", style)]
     lines += [f"  {u}/v1" for u in d["urls"]]

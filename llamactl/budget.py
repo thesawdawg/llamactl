@@ -231,6 +231,15 @@ def _stack_names(cfg: Config) -> set[str]:
     return set(stack.served_names(cfg)) if stack is not None else set()
 
 
+def _pool_bytes(item: Footprint | Residency, shared: bool) -> int:
+    """Charge shared RAM once when both measurements capture the same allocation."""
+    if not shared:
+        return item.vram
+    if item.source == "measured":
+        return max(item.ram, item.vram)
+    return item.ram + item.vram
+
+
 class Budget:
     """VRAM admission: evict the idle until the planned load fits.
 
@@ -242,6 +251,7 @@ class Budget:
         probe: ``() -> (vram_total, vram_free) | None``; see `vram_probe`.
         ram_probe: ``() -> free system RAM in bytes``; ``/proc/meminfo``
             MemAvailable by default — used for managed-start RAM deltas.
+        shared_ram: Live (total, available) RAM on Android, when supported.
         residents: ``() -> list[Residency]``, each carrying ``idle_s`` (busy/in-flight
             residents report ~0) and ``owned`` (llamactl loaded it).
         unload: Evict one `Residency` (router unload, upstream stop or engine unload);
@@ -260,11 +270,13 @@ class Budget:
                  sleep: Callable[[float], None] = time.sleep,
                  settle_s: float = 10.0,
                  warn: Callable[[str], None] | None = None,
-                 ram_probe: Callable[[], int] = _mem_available) -> None:
+                 ram_probe: Callable[[], int] = _mem_available,
+                 shared_ram: Callable[[], tuple[int, int]] | None = None) -> None:
         self._probe, self._residents, self._unload = probe, residents, unload
         self._clock, self._sleep, self._settle = clock, sleep, settle_s
         self._warn = warn or (lambda msg: print(f"warning: {msg}", file=sys.stderr))
         self._ram_probe = ram_probe
+        self._shared_ram = shared_ram
         self._lock = threading.Lock()
 
     def free_vram(self) -> int | None:
@@ -278,7 +290,7 @@ class Budget:
 
     def admit(self, cfg: Config, target: str, need: Footprint, *,
               replaced: Sequence[str] = (), strict: bool) -> list[str]:
-        """Evict idle residents until `need.vram` fits usable VRAM.
+        """Evict idle residents until the load fits usable VRAM or Android shared RAM.
 
         Args:
             cfg: Live config (`gateway.evict`, `headroom_pct`, `active_stack`).
@@ -299,42 +311,46 @@ class Budget:
                 what holds the memory and the setting that would free it.
         """
         with self._lock:
-            probed = self._probe()
+            ram_probe = self._shared_ram if cfg.android_optimizations else None
+            probe = ram_probe or self._probe
+            shared = ram_probe is not None
+            probed = probe()
             if probed is None or not probed[0]:
-                return []                    # no GPU: the budget is off
+                return []                    # No known pool to check.
             total, free = probed
             headroom = planner.headroom_bytes(total, cfg.headroom_pct)
+            required = _pool_bytes(need, shared)
             residents = self._residents()
             rep = set(replaced)
-            credit = sum(r.vram for r in residents if r.served in rep)
+            credit = sum(_pool_bytes(r, shared) for r in residents if r.served in rep)
             evicted: list[str] = []
             skipped: set[str] = set()
-            if need.vram <= free - headroom + credit:
+            if required <= free - headroom + credit:
                 return evicted
             candidates = list(self._candidates(cfg, target, rep, residents))
             # Unloading everything evictable would still not make room: move nothing.
-            reachable = need.vram <= free - headroom + credit + sum(r.vram for r in candidates)
+            reachable = required <= free - headroom + credit + sum(_pool_bytes(r, shared) for r in candidates)
             for r in candidates if reachable else ():
                 if self._unload(r):
                     evicted.append(r.served)
-                    free = self._settle_free(free)
-                    if need.vram <= free - headroom + credit:
+                    free = self._settle_free(free, probe)
+                    if required <= free - headroom + credit:
                         return evicted
                 else:
                     skipped.add(r.served)   # went busy between the snapshot and now
-            message = self._explain(cfg, target, need, residents, rep,
-                                    evicted, skipped, free, headroom)
+            message = self._explain(cfg, target, required, residents, rep,
+                                    evicted, skipped, free, shared)
             if strict:
                 raise GatewayError(message)
             self._warn(message)
             return evicted
 
-    def _settle_free(self, before: int) -> int:
-        """Free VRAM after an eviction: poll the probe until it rises or settle passes."""
+    def _settle_free(self, before: int, probe: Callable[[], tuple[int, int] | None]) -> int:
+        """Free memory after an eviction: poll until it rises or settle passes."""
         deadline = self._clock() + self._settle
         free = before
         while True:
-            probed = self._probe()
+            probed = probe()
             if probed is not None and probed[1] > free:
                 return probed[1]
             if self._clock() >= deadline:
@@ -363,9 +379,9 @@ class Budget:
         out.sort(key=lambda r: -r.idle_s)
         return out
 
-    def _explain(self, cfg: Config, target: str, need: Footprint,
+    def _explain(self, cfg: Config, target: str, required: int,
                  residents: Sequence[Residency], rep: set[str], evicted: list[str],
-                 skipped: set[str], free: int, headroom: int) -> str:
+                 skipped: set[str], free: int, shared: bool) -> str:
         """The one-sentence explanation: the need, the free, and who holds the rest."""
         stack = _stack_names(cfg)
         holders = [(r, self._why_not(cfg, r, stack) or
@@ -374,8 +390,8 @@ class Budget:
                    if r.served != target and r.served not in rep
                    and r.served not in evicted]
         holders = [(r, why) for r, why in holders if why]
-        holders.sort(key=lambda item: -item[0].vram)
-        held = "; ".join(f"{r.served} holds {gb(r.vram)} ({why})"
+        holders.sort(key=lambda item: -_pool_bytes(item[0], shared))
+        held = "; ".join(f"{r.served} holds {gb(_pool_bytes(r, shared))} ({why})"
                          for r, why in holders[:3]) or "nothing evictable is loaded"
         if any(why == "not loaded by llamactl" for _, why in holders):
             hint = "set gateway.evict=any or unload it"
@@ -383,5 +399,6 @@ class Budget:
             hint = "set gateway.evict=owned or unload models first"
         else:
             hint = "unload one of the loaded models"
-        return (f"cannot load {target}: needs ~{gb(need.vram)} VRAM, "
+        pool = "shared RAM" if shared else "VRAM"
+        return (f"cannot load {target}: needs ~{gb(required)} {pool}, "
                 f"{gb(free)} free; {held} — {hint}")

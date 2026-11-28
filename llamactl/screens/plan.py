@@ -82,7 +82,7 @@ class PlanScreen(Screen[str | None]):
                         f"{'s' * (self.intent.slots != 1)}, {self.plan.profile.cache_type_k} KV")
             yield Static(context_guidance(
                 self.info, self.intent,
-                actions.tuning_goals(self.cfg, self.model, self.intent.key)), markup=False)
+                actions.tuning_goals(self.cfg, self.model, self.intent.key, host=self.host)), markup=False)
             yield Static("Capacity estimate; throughput is unmeasured. Tune to check your "
                          "speed floor. Saving applies on next load.", markup=False)
             for warning in self.plan.warnings:
@@ -142,12 +142,12 @@ class PlanScreen(Screen[str | None]):
     def action_save(self) -> None:
         """Store the plan as an estimated preset, asking before replacing a measured one."""
         try:
-            actions.store_plan(self.cfg, self.model, self.plan, save=False)
+            actions.store_plan(self.cfg, self.model, self.plan, save=False, host=self.host)
         except ActionError as e:
             def done(yes: bool | None) -> None:
                 if yes:
                     actions.store_plan(self.cfg, self.model, self.plan, overwrite=True,
-                                       save=False)
+                                       save=False, host=self.host)
                     self.dismiss(SAVED)
 
             self.app.push_screen(ConfirmScreen(f"{e}. Replace it with this estimate?"), done)

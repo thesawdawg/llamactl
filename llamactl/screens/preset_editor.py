@@ -403,7 +403,8 @@ class PresetEditor(Screen[Profile | None]):
         if self.info is not None:
             intent = self.intent or actions.choose_intent(
                 None, self.cfg.default_intent, self.info)
-            goals = actions.tuning_goals(self.cfg, str(self.info.path), intent.key, self.goals)
+            goals = actions.tuning_goals(self.cfg, str(self.info.path), intent.key, self.goals,
+                                         host=self.host)
             text += "\n" + context_guidance(self.info, intent, goals)
             old = estimate_budget(self.info, self._original, self.host, self.calibration)
             new = estimate_budget(self.info, self._draft, self.host, self.calibration)
@@ -570,8 +571,13 @@ class PresetEditor(Screen[Profile | None]):
         if self.info is None:
             return self._say("No model - optimal settings need parsed model metadata.")
         intent = self.intent or actions.choose_intent(None, self.cfg.default_intent, self.info)
+        host = self.cfg.planning_host(self.host)
+        if host.android_optimized:
+            goals = actions.tuning_goals(self.cfg, str(self.info.path), intent.key, self.goals,
+                                         host=host)
+            intent = goals.resolve_intent(intent)
         self.app.push_screen(
-            OptimalScreen(self.info, self.host, intent, self._draft, self.cfg.headroom_pct,
+            OptimalScreen(self.info, host, intent, self._draft, self.cfg.headroom_pct,
                           self.calibration), self._optimal_applied)
 
     def _optimal_applied(self, rec: "Recommendation | None") -> None:

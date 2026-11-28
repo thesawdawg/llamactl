@@ -11,7 +11,7 @@ import json
 import subprocess
 import time
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -88,13 +88,14 @@ def plan_for(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
     Returns:
         The plan.
     """
-    resolved = tuning_goals(cfg, str(info.path), intent.key, goals)
+    host = cfg.planning_host(host)
+    resolved = tuning_goals(cfg, str(info.path), intent.key, goals, host=host)
     return planner.plan(resolved.resolve_intent(intent), info, host, cfg.default_profile, cfg.headroom_pct, calibration,
                         support)
 
 
 def tuning_goals(cfg: Config, model: str, key: str,
-                 goals: TuningGoals | None = None) -> TuningGoals:
+                 goals: TuningGoals | None = None, *, host: Host | None = None) -> TuningGoals:
     """Resolve draft, saved, or inherited tuning constraints.
 
     Args:
@@ -102,12 +103,23 @@ def tuning_goals(cfg: Config, model: str, key: str,
         model: Model file path.
         key: Preset name.
         goals: Explicit draft goals, if provided.
+        host: Hardware snapshot for new Android defaults, if available.
 
     Returns:
         Validated goals without mutating configuration.
     """
     preset = cfg.preset(model, key)
-    return goals if goals is not None else preset.goals if preset else TuningGoals.for_intent(key)
+    if goals is not None or preset is not None:
+        return goals if goals is not None else preset.goals
+    return _new_goals(cfg, host, key)
+
+
+def _new_goals(cfg: Config, host: Host | None, key: str, placement: str = "GPU") -> TuningGoals:
+    """Return initial goals with a 4K context for opted-in Android chat and speed."""
+    goals = TuningGoals.for_intent(key, placement)
+    if host is not None and host.android and cfg.android_optimizations and key in ("chat", "speed"):
+        return replace(goals, max_context=4096)
+    return goals
 
 
 def profile_placement(profile: Profile, host: Host) -> str:
@@ -143,19 +155,19 @@ def default_goals(cfg: Config, info: ModelInfo, host: Host, key: str, *,
     preset = cfg.preset(str(info.path), key)
     if preset is not None:
         return preset.goals
+    host = cfg.planning_host(host)
     if profile is None:
         intent = intents.resolve(key, info)
-        plan = planner.plan(intent, info, host, cfg.default_profile, cfg.headroom_pct,
-                            calibration)
+        plan = plan_for(cfg, info, host, intent, calibration)
         profile, placement = plan.profile, plan.verdict
         placement = planner.VERDICT_CPU if profile.cpu_only else placement
     else:
         placement = profile_placement(profile, host)
-    return TuningGoals.for_intent(key, placement)
+    return _new_goals(cfg, host, key, placement)
 
 
 def store_plan(cfg: Config, model: str, plan: Plan, *, activate: bool = False,
-               overwrite: bool = False, save: bool = True) -> Preset:
+               overwrite: bool = False, save: bool = True, host: Host | None = None) -> Preset:
     """Store a plan as the model's ``estimated`` preset named after its intent.
 
     A preset of that name that is tuned or hand-edited is kept unless `overwrite` is set; an
@@ -169,6 +181,7 @@ def store_plan(cfg: Config, model: str, plan: Plan, *, activate: bool = False,
             has none).
         overwrite: Replace a tuned or edited preset too.
         save: Write the config to disk.
+        host: Hardware used to create the plan, for Android goals on a new preset.
 
     Returns:
         The stored preset.
@@ -181,9 +194,9 @@ def store_plan(cfg: Config, model: str, plan: Plan, *, activate: bool = False,
     if old is not None and old.source != ESTIMATED and not overwrite:
         raise ActionError(f"the '{plan.intent}' preset is {old.source}; it would be replaced "
                           "by an estimate (use --force to do that)")
+    placement = planner.VERDICT_CPU if plan.profile.cpu_only else plan.verdict
     preset = Preset(plan.intent, plan.profile, ESTIMATED,
-                    goals=old.goals if old else TuningGoals.for_intent(
-                        plan.intent, planner.VERDICT_CPU if plan.profile.cpu_only else plan.verdict))
+                    goals=old.goals if old else _new_goals(cfg, host, plan.intent, placement))
     if save:
         save_preset(cfg, model, preset, activate=activate)
     else:
@@ -411,7 +424,7 @@ def pick_preset(cfg: Config, info: ModelInfo, host: Host, calibration: Calibrati
                 cfg.save()
         return Chosen(intent.key, existing, False)
     preset = store_plan(cfg, model, plan_for(cfg, info, host, intent, calibration),
-                        activate=not keep_active, save=save)
+                        activate=not keep_active, save=save, host=host)
     return Chosen(intent.key, preset, True)
 
 
@@ -727,10 +740,9 @@ def tuning_profile(cfg: Config, info: ModelInfo, host: Host, intent: Intent,
         A copied profile with explicit slots/context, and its source description.
     """
     preset = cfg.preset(str(info.path), intent.key)
-    resolved = tuning_goals(cfg, str(info.path), intent.key, goals).resolve_intent(intent)
-    profile = (preset.profile if preset else
-               planner.plan(resolved, info, host, cfg.default_profile,
-                            cfg.headroom_pct, calibration).profile)
+    resolved = tuning_goals(cfg, str(info.path), intent.key, goals, host=host).resolve_intent(intent)
+    profile = (preset.profile if preset else plan_for(cfg, info, host, intent, calibration,
+                                                     goals=goals).profile)
     source = (f"Saved {intent.key} preset ({preset.source})" if preset else
               f"No {intent.key} preset; estimated plan from application defaults")
     slots = profile.parallel or intent.slots
@@ -922,13 +934,16 @@ def search_tune(cfg: Config, info: ModelInfo, host: Host, intent: Intent, runner
     Raises:
         ActionError: When the preflight refuses (and `force` is off).
     """
-    resolved = tuning_goals(cfg, str(info.path), intent.key, goals)
+    host = cfg.planning_host(host)
+    resolved = tuning_goals(cfg, str(info.path), intent.key, goals, host=host)
     if base is None:
         base, _ = tuning_profile(cfg, info, host, intent, calibration, goals=resolved)
     if refusal := tune_refusal(cfg, str(info.path), intent.key, base=base, policy=policy):
         raise ActionError(refusal)
     if base.cpu_only or not host.gpus:
         base, host = effective_profile(base.merged(cpu_only=True)), host.for_cpu()
+    elif base.device:
+        host = host.for_android_devices(base.device)
     plan = tuner.profile_plan(intent, info, host, base, calibration)
     if not force and (refusal := tuner.preflight(plan, host)):
         raise ActionError(refusal)

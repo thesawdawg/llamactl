@@ -29,8 +29,8 @@ from textual.widget import Widget
 from textual.widgets import Button, ContentSwitcher, Footer, Label
 from textual.worker import Worker, get_current_worker
 
-from . import (actions, hardware, library, metrics as metrics_mod, network, onboarding,
-               planner, stack, tuner, usage as usage_mod)
+from . import (actions, hardware, intents, library, metrics as metrics_mod, network, onboarding,
+               stack, tuner, usage as usage_mod)
 from .actions import ActionError
 from .calibration import Calibration
 from .config import Config
@@ -1560,9 +1560,9 @@ class LlamaCtl(App):
             info = self.infos.get(key) or self.read_header(path)
             if info is None:
                 raise ActionError(f"cannot read the GGUF header of {path.name}")
-            return info, planner.plan_all(info, host, cfg.default_profile, cfg.headroom_pct, cal,
-                                          support=self.support.check(info.architecture,
-                                                                     self.build))
+            support = self.support.check(info.architecture, self.build)
+            return info, {intent.key: actions.plan_for(cfg, info, host, intent, cal, support)
+                          for intent in intents.applicable(info)}
 
         self.run_bg(work, label=f"Planning {path.stem}", group="new-model",
                     done=lambda result: self._pick_for_new_model(path, *result))

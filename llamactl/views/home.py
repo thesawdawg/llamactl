@@ -592,7 +592,7 @@ class HomeView(BaseView):
         """
         a = self.app
         self.app.push_screen(HardwareDetails(
-            a.host, a.calibration, a.cfg.bin_dir, binary_found(a.cfg), a.build,
+            a.cfg.planning_host(a.host), a.calibration, a.cfg.bin_dir, binary_found(a.cfg), a.build,
             a.cfg.wsl_windows_ram))
 
     @on(OptionList.OptionSelected, "#steps")
