@@ -95,6 +95,10 @@ class GatewayError(RuntimeError):
     """The gateway could not be started, stopped or reached, or it refused a request."""
 
 
+class RouterUnavailable(GatewayError):
+    """The selected llama-server was built without router subprocess support."""
+
+
 # --------------------------------------------------------------------------- INI rendering
 
 def _name_problem(name: str) -> str:
@@ -295,6 +299,7 @@ class GatewayState:
         host: The listen address the router was started with ("" in a state file written
             before this was recorded).
         effective: Exact installed INI sections, retained across application restarts.
+        log_offset: Byte offset where this gateway launch started writing its log.
     """
 
     pid: int
@@ -306,6 +311,7 @@ class GatewayState:
     backend_url: str = ""
     runtime_api_key: str = ""
     control_token: str = ""
+    log_offset: int = 0
 
     @classmethod
     def load(cls) -> "GatewayState | None":
@@ -323,7 +329,7 @@ class GatewayState:
             return cls(int(raw["pid"]), str(raw["url"]), str(raw.get("log", "")),
                        float(raw.get("started", 0.0)), str(raw.get("host", "")), effective,
                        str(raw.get("backend_url", "")), str(raw.get("runtime_api_key", "")),
-                       str(raw.get("control_token", "")))
+                       str(raw.get("control_token", "")), max(0, int(raw.get("log_offset", 0))))
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
@@ -450,13 +456,46 @@ def log_reason(log: Path) -> str:
     Returns:
         A one-line message, with the log's timestamp prefix removed.
     """
+    return _log_reason(_log_lines(log))
+
+
+def _log_lines(log: Path, offset: int = 0) -> list[str]:
+    """Read nonempty log lines from the given byte offset."""
     try:
-        lines = [ln.strip() for ln in log.read_text(errors="replace").splitlines() if ln.strip()]
+        with log.open("rb") as stream:
+            stream.seek(offset)
+            return [line.strip() for line in stream.read().decode(errors="replace").splitlines()
+                    if line.strip()]
     except OSError:
-        return "no log output"
+        return []
+
+
+def _log_reason(lines: list[str]) -> str:
+    """Pick the latest error, or the latest nonempty line when none is marked as an error."""
     errors = [ln for ln in lines if " E " in ln[:30]]
     pick = (errors or lines or ["no log output"])[-1]
     return pick.split(" ", 2)[-1] if pick[:1].isdigit() else pick
+
+
+def startup_error(log: Path, offset: int, *, immediate: bool = False) -> GatewayError:
+    """Explain a failed gateway start using only the current launch's log output.
+
+    Args:
+        log: Log file for the configured gateway process.
+        offset: Byte offset at which this launch began.
+        immediate: Whether the process exited during the initial startup settle.
+
+    Returns:
+        An actionable unsupported-router error or the usual startup error.
+    """
+    lines = _log_lines(log, offset)
+    if any("subprocess is not enabled on this build" in line.casefold() for line in lines):
+        return RouterUnavailable(
+            "this llama-server build lacks subprocess support for the gateway. "
+            "Serve a model with Standalone (s) in Models or `llamactl serve MODEL --standalone`. "
+            f"For the gateway, select a build with LLAMA_SUBPROCESS=ON (log: {log})")
+    exited = "exited at once" if immediate else "exited"
+    return GatewayError(f"the gateway {exited}: {_log_reason(lines)} (log: {log})")
 
 
 class Gateway:
@@ -656,13 +695,14 @@ class Gateway:
         argv = self.command()
         launch = STATE_FILE.with_name("gateway-launch.json")
         control_token = secrets.token_urlsafe(32) if self.supervised else ""
-        if self.supervised:
-            write_private_json(launch, {"argv": argv, "config": self.cfg.to_dict(),
-                                      "host": self.host, "port": g.port,
-                                      "control_token": control_token})
-            argv = [sys.executable, "-m", "llamactl.gateway_supervisor", str(launch)]
         try:
             with log.open("ab") as fh:
+                log_offset = fh.tell()
+                if self.supervised:
+                    write_private_json(launch, {"argv": argv, "config": self.cfg.to_dict(),
+                                              "host": self.host, "port": g.port,
+                                              "control_token": control_token, "log_offset": log_offset})
+                    argv = [sys.executable, "-m", "llamactl.gateway_supervisor", str(launch)]
                 proc = self._popen(argv, stdout=fh, stderr=subprocess.STDOUT,
                                    stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError as e:
@@ -674,11 +714,11 @@ class Gateway:
         if self._settle > 0 and not pid_alive(proc.pid):
             if self._learn is not None:
                 self._learn(log)
-            raise GatewayError(f"the gateway exited at once: {log_reason(log)} (log: {log})")
+            raise startup_error(log, log_offset, immediate=True)
         st = GatewayState(proc.pid, self.listen_url, str(log), time.time(), self.host,
                           _preset_sections(PRESETS_FILE.read_text()),
                           "managed" if self.supervised else "", g.api_key,
-                          control_token)
+                          control_token, log_offset)
         existing = GatewayState.load()
         if existing is not None and existing.pid == proc.pid and existing.backend_url:
             st = existing

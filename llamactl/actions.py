@@ -20,7 +20,7 @@ from .calibration import Calibration
 from .command import effective_profile, extra_args_items, extra_setting_overrides
 from .config import ESTIMATED, PRESET_SEP, Config, Preset, Profile, StackSelection
 from .gateway import (LOADED, LOADING, SLEEPING, Gateway, GatewayError, GatewayModel,
-                      GatewayState, log_reason)
+                      GatewayState, log_reason, startup_error)
 from .gguf import ModelInfo
 from .goals import TuningGoals, TuningPolicy
 from .hardware import Host
@@ -541,7 +541,7 @@ def ensure_gateway(gw: Gateway, *, timeout: float = GATEWAY_START_TIMEOUT,
         if not gw.running:
             if learn is not None:
                 learn(Path(st.log))
-            raise GatewayError(f"the gateway exited: {log_reason(Path(st.log))} (log: {st.log})")
+            raise startup_error(Path(st.log), st.log_offset)
         return gw.status().healthy
 
     if not _wait_until(healthy, timeout, interval=0.5, clock=clock, sleep=sleep, tick=tick):

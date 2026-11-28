@@ -54,6 +54,15 @@ settings. Android serving optimizations still follow your saved opt-in preferenc
 
 ### Android serving and tuning
 
+If gateway startup reports `subprocess is not enabled on this build`, serve a model
+with **Standalone** (`s` in Models) or `llamactl serve MODEL --standalone`. This uses
+the selected GGUF and preset on its own port. The TUI offers this choice when serving
+a model through a build without router support.
+
+The multi-model gateway requires a build with `LLAMA_SUBPROCESS=ON`. The
+[Termux package recipe](https://github.com/termux/termux-packages/blob/master/packages/llama-cpp/build.sh)
+enables it. If you use that package, select its `llama-server` under **Settings → Detected builds**.
+
 Hardware discovery runs in read-only `llamactl hw --json`. Use the configured
 `llama-server --list-devices` to check which Vulkan, OpenCL or Hexagon devices that
 build exposes. Termux packages Vulkan and OpenCL as `llama-cpp-backend-vulkan` and

@@ -940,7 +940,8 @@ def run(launch_file: Path) -> int:
     state = gateway.GatewayState(os.getpid(), f"http://{gateway.network.probe_host(launch['host'])}:"
                                 f"{launch['port']}", str(gateway.LOG_DIR / gateway.LOG_NAME),
                                 time.time(), launch["host"], gateway._preset_sections(initial),
-                                backend_url, cfg.gateway.api_key, launch["control_token"])
+                                backend_url, cfg.gateway.api_key, launch["control_token"],
+                                launch.get("log_offset", 0))
     try:
         with gateway._runtime_lock():
             state.save()

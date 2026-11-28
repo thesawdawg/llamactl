@@ -13,9 +13,9 @@ from typing import Any
 import httpx
 import pytest
 
-from llamactl import gateway
+from llamactl import actions, gateway
 from llamactl.config import Config, GatewaySettings, Preset, Profile
-from llamactl.gateway import (FAILED, Gateway, GatewayError, GatewayModel, GatewayState,
+from llamactl.gateway import (FAILED, Gateway, GatewayError, GatewayModel, GatewayState, RouterUnavailable,
                               parse_models, render_presets)
 
 
@@ -328,6 +328,40 @@ def test_start_reports_an_immediate_exit_with_thelog_reason(env) -> None:
                                            r"recognized.*gateway\.log"):
         gw.start()
     assert GatewayState.load() is None
+
+
+@pytest.mark.parametrize("settle", [0.3, 0.0])
+def test_missing_router_subprocess_support_has_standalone_hint(env: SimpleNamespace,
+                                                              settle: float) -> None:
+    """Classify the build failure before or after the initial startup settle.
+
+    Args:
+        env: Isolated gateway state and fake process environment.
+        settle: Early startup polling duration, or zero for the later health check.
+    """
+    def dies(argv: list[str], stdout: Any = None, **kwargs: Any) -> SimpleNamespace:
+        """Emit the Android build error, followed by a generic supervisor message."""
+        stdout.write(b"srv server_run_r: failed to initiate router models: "
+                     b"subprocess is not enabled on this build\nsupervisor stopped\n")
+        stdout.flush()
+        return SimpleNamespace(pid=999)
+
+    gw = Gateway(env.cfg, popen=dies, http=env.http, settle=settle, sleep=lambda _: None)
+    with pytest.raises(RouterUnavailable, match=r"serve MODEL --standalone.*LLAMA_SUBPROCESS=ON"):
+        actions.ensure_gateway(gw)
+
+
+def test_old_router_error_does_not_hide_the_current_launch_failure(tmp_path: Path) -> None:
+    """A previous build's startup error does not classify a later failure.
+
+    Args:
+        tmp_path: Isolated gateway log directory.
+    """
+    log = tmp_path / "gateway.log"
+    old = b"0.00.082.119 E subprocess is not enabled on this build\n"
+    log.write_bytes(old + b"address already in use\n")
+    error = gateway.startup_error(log, len(old))
+    assert type(error) is GatewayError and "address already in use" in str(error)
 
 
 def test_start_settles_when_the_process_stays_up(env) -> None:

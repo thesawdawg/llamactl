@@ -4,11 +4,12 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from textual.widgets import Button, Select, Static
 
 from fakes import FakeGateway, FakeStore, plain, wait_for
 from llamactl.config import Config, Preset, Profile
-from llamactl.gateway import LOADED
+from llamactl.gateway import LOADED, RouterUnavailable
 from llamactl.measure import Measurement
 from llamactl.screens.confirm import ConfirmScreen
 from llamactl.screens.intent_picker import IntentPicker
@@ -180,7 +181,39 @@ async def test_serve_failure_shows_a_message(ui_env: SimpleNamespace) -> None:
         app.views["models"].model_table.focus()
         await pilot.press("v")
         assert await wait_for(pilot, lambda: "bad option" in plain(app._status))
+        assert not isinstance(app.screen, ConfirmScreen)
         assert app.is_running
+
+
+@pytest.mark.parametrize("approve", [True, False])
+async def test_serve_offers_standalone_when_router_support_is_missing(
+        ui_env: SimpleNamespace, approve: bool) -> None:
+    """Only start standalone if the user approves the fallback for the selected preset.
+
+    Args:
+        ui_env: Isolated model configuration and application state.
+        approve: Whether to accept the standalone launch.
+    """
+    model = ui_env.add_model()
+    add_preset(ui_env, model, "edited", "chat")
+    store = FakeStore()
+    gw = FakeGateway(ui_env.cfg)
+    gw.fail("start", RouterUnavailable("subprocess support is required"))
+    app = make_app(ui_env, gateway=gw, store=store, health=lambda _: "ready")
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot, app)
+        app.views["models"].model_table.focus()
+        await pilot.press("v")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert "own port" in app.screen.prompt
+        assert not store.calls
+        await pilot.press("y" if approve else "n")
+        assert await wait_for(pilot, lambda: not isinstance(app.screen, ConfirmScreen))
+        if approve:
+            assert await wait_for(pilot, lambda: "is ready at" in plain(app._status))
+            assert store.calls[0][:3] == ("launch", str(model), "chat")
+        else:
+            assert not store.calls
 
 
 async def test_missing_binary_blocks_serving_with_a_message(ui_env: SimpleNamespace) -> None:

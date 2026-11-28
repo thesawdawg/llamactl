@@ -34,7 +34,7 @@ from . import (actions, hardware, intents, library, metrics as metrics_mod, netw
 from .actions import ActionError
 from .calibration import Calibration
 from .config import Config
-from .gateway import Gateway, GatewayError
+from .gateway import Gateway, GatewayError, RouterUnavailable
 from .gguf import GGUFError, ModelInfo, ModelInfoCache, read_model_info
 from .goals import TuningGoals
 from .onboarding import Dismissal, FinishResult
@@ -1337,8 +1337,24 @@ class LlamaCtl(App):
                                     self.say, f"Loading {name}... {time.monotonic() - t0:.0f} s"))
             return name
 
+        def failed(error: Exception) -> None:
+            """Offer standalone serving after a missing router capability, with confirmation."""
+            if not isinstance(error, RouterUnavailable) or len(self.screen_stack) > 1:
+                return
+            from .screens.confirm import ConfirmScreen
+
+            def confirmed(yes: bool | None) -> None:
+                """Launch the already selected preset on its own port after approval."""
+                if yes:
+                    self.say(f"Starting {Path(path).stem} on its own port...")
+                    self._serve_standalone(path, preset, timeout)
+
+            self.push_screen(ConfirmScreen(
+                "This llama-server build lacks subprocess support for the gateway. "
+                "Serve the selected model on its own port with the saved preset?"), confirmed)
+
         self.run_bg(work, label=f"Serving {self.alias_of(path)}", group="serve",
-                    done=loaded, always=self.refresh_serving)
+                    done=loaded, failed=failed, always=self.refresh_serving)
 
     def _serve_standalone(self, path: str, preset: str, timeout: float) -> None:
         """Start a standalone server in a worker and wait until it answers."""

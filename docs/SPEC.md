@@ -412,6 +412,9 @@ llama-server --models-preset ~/.config/llamactl/gateway.ini --models-max N \
              --host H --port P [--api-key K]
 ```
 
+- Report router builds without subprocess support from the current launch's log.
+  When this happens during a TUI model serve, offer to start the same preset as a
+  standalone server after confirmation.
 - `render_presets(cfg, models=None) -> str` builds the INI from the same registry as the argv
   builder (`command.preset_items`). Output starts with `version = 1`, then `[*]`, then models
   sorted by alias and presets by name, so it is stable and diffable. One section per preset: the
