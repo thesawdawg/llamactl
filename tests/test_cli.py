@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -316,6 +317,44 @@ def test_no_command_launches_the_tui(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cli.main([]) == 0 and calls == ["tui"]
 
 
+@pytest.mark.parametrize("previous", [None, "0"])
+def test_termux_launch_uses_android_for_the_tui_and_restores_environment(
+        monkeypatch: pytest.MonkeyPatch, isolated: SimpleNamespace, tmp_path: Path,
+        previous: str | None) -> None:
+    """Force Android handling and use the Termux binary default for one TUI run.
+
+    Args:
+        monkeypatch: Isolates the process environment and substitutes the TUI entry point.
+        isolated: Scratch configuration directory.
+        tmp_path: Holds a fake llama-server on PATH.
+        previous: Existing value of the Termux override, if one was set.
+    """
+    from llamactl import app, hardware
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    if previous is None:
+        monkeypatch.delenv(hardware.TERMUX_ENV, raising=False)
+    else:
+        monkeypatch.setenv(hardware.TERMUX_ENV, previous)
+    server = tmp_path / "llama-server"
+    server.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    seen: list[Config] = []
+
+    def run() -> None:
+        """Capture config inside the launch and check that Android handling is active."""
+        assert os.environ[hardware.TERMUX_ENV] == "1"
+        assert hardware.is_android()
+        seen.append(Config.load())
+
+    monkeypatch.setattr(app, "main", run)
+    assert cli.main(["--termux"]) == cli.EXIT_OK
+    assert len(seen) == 1 and seen[0].bin_dir == str(tmp_path)
+    assert not seen[0].android_optimizations
+    assert os.environ.get(hardware.TERMUX_ENV) == previous
+    assert not (isolated.cfg_dir / "config.json").exists()
+
+
 def test_version_and_usage_errors(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["--version"]) == 0
     assert capsys.readouterr().out.startswith("llamactl ")
@@ -323,6 +362,8 @@ def test_version_and_usage_errors(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["plan"]) == 2                       # MODEL is required
     assert cli.main(["tune", "m", "--for", "bogus"]) == 2
     assert cli.main(["tune", "m", "--trials", "0"]) == 2
+    assert cli.main(["--termux", "hw"]) == 2
+    assert "--termux opens the TUI" in capsys.readouterr().err
     capsys.readouterr()
 
 

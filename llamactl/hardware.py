@@ -23,6 +23,7 @@ MiB = 1 << 20
 LIST_INTERVAL = 15.0     # seconds between --list-devices runs when refreshing
 SMI_TIMEOUT = 5.0
 LIST_TIMEOUT = 20.0
+TERMUX_ENV = "LLAMACTL_TERMUX"
 
 Runner = Callable[..., Any]
 Clock = Callable[[], float]
@@ -453,7 +454,7 @@ def is_android(platform: str | None = None) -> bool:
         platform: Explicit sys.platform value for tests.
 
     Returns:
-        True when Python is running on Android.
+        True for the Android runtime or an explicit Termux launch on Linux.
     """
     if platform is not None:
         return platform == "android"
@@ -461,6 +462,8 @@ def is_android(platform: str | None = None) -> bool:
         return True
     if not sys.platform.startswith("linux"):
         return False
+    if os.environ.get(TERMUX_ENV) == "1":
+        return True
     # Termux and its Linux guests can report Linux as the Python platform.
     if os.environ.get("TERMUX_VERSION") or os.environ.get("TERMUX_APP__APP_VERSION_NAME"):
         return True

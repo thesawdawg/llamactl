@@ -48,6 +48,10 @@ check CPU, RAM, and the devices your `llama-server --list-devices` reports. A fr
 configuration uses the `llama-server` on `PATH`. For an existing configuration, pick
 its folder under **Detected** in the TUI's **Settings → Bin dir**.
 
+If automatic detection misses Android, launch the TUI with `llamactl --termux`.
+The flag applies Android hardware handling for that run and uses your regular llamactl
+settings. Android serving optimizations still follow your saved opt-in preference.
+
 ### Android serving and tuning
 
 Hardware discovery runs in read-only `llamactl hw --json`. Use the configured

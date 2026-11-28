@@ -597,7 +597,7 @@ class StackSelection:
 class Config:
     """Global settings, the default profile and per-model entries keyed by model path."""
 
-    bin_dir: str = str(DEFAULT_BIN_DIR)
+    bin_dir: str = field(default_factory=lambda: str(_default_bin_dir()))
     model_dirs: list[str] = field(default_factory=lambda: list(DEFAULT_MODEL_DIRS))
     default_profile: Profile = field(default_factory=Profile)
     models: dict[str, ModelEntry] = field(default_factory=dict)
@@ -637,8 +637,9 @@ class Config:
         saved_stacks = raw.get("stacks") if isinstance(raw.get("stacks"), dict) else {}
         raw_engines = raw.get("engines") if isinstance(raw.get("engines"), dict) else {}
         generic = raw_engines.get("generic")
+        default_bin_dir = str(_default_bin_dir())
         cfg = cls(
-            bin_dir=raw.get("bin_dir", str(DEFAULT_BIN_DIR)),
+            bin_dir=raw.get("bin_dir", default_bin_dir),
             model_dirs=list(raw.get("model_dirs", DEFAULT_MODEL_DIRS)),
             default_profile=Profile.from_dict(raw.get("default_profile", {})),
             gateway=GatewaySettings.from_dict(raw.get("gateway") or {}),
@@ -683,7 +684,7 @@ class Config:
         if not (isinstance(version, int) and version >= 3) and not cfg.onboarded:
             # A v2 user already set llamactl up: do not walk them through first-run setup.
             # Only in memory; the file is rewritten (as v3) when something else saves it.
-            cfg.onboarded = bool(cfg.models) or cfg.bin_dir != str(DEFAULT_BIN_DIR) or \
+            cfg.onboarded = bool(cfg.models) or cfg.bin_dir != default_bin_dir or \
                 cfg.model_dirs != list(DEFAULT_MODEL_DIRS)
         return cfg
 

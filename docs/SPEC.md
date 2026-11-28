@@ -549,6 +549,7 @@ data; models are named by alias, file stem or unique substring):
 
 | Command | Does |
 |---|---|
+| `llamactl --termux` | open the TUI with Android hardware handling for the current launch |
 | `llamactl hw` | devices, RAM, CPU, calibration factor |
 | `llamactl ls` | models with size, quant, verdict per intent, presets |
 | `llamactl plan MODEL [--for INTENT]` | print the plan, reasons and exact command; changes nothing |

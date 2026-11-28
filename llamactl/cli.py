@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import subprocess
 import sys
 import time
@@ -2210,6 +2211,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="llamactl",
         description="Plan, tune and serve llama.cpp models. Without a command, opens the TUI.")
     p.add_argument("--version", action="version", version=f"llamactl {_version()}")
+    p.add_argument("--termux", action="store_true",
+                   help="open the TUI with Android hardware handling in Termux")
     sub = p.add_subparsers(dest="command", metavar="COMMAND")
 
     def add(name: str, func: Callable[..., int], help: str, *, json_out: bool = False,
@@ -2392,10 +2395,27 @@ def is_read_only(args: argparse.Namespace) -> bool:
         args.command == "engines" and (not args.action or args.action == "versions"))
 
 
-def launch_tui() -> int:
-    """Open the Textual TUI (imported here so headless commands never load Textual)."""
-    from . import app
-    app.main()
+def launch_tui(*, termux: bool = False) -> int:
+    """Open Textual with the selected platform behavior for this TUI run.
+
+    Args:
+        termux: Force Android handling for the TUI and processes it launches.
+
+    Returns:
+        The success exit code after the TUI exits.
+    """
+    previous = os.environ.get(hardware.TERMUX_ENV)
+    if termux:
+        os.environ[hardware.TERMUX_ENV] = "1"
+    try:
+        from . import app
+        app.main()
+    finally:
+        if termux:
+            if previous is None:
+                os.environ.pop(hardware.TERMUX_ENV, None)
+            else:
+                os.environ[hardware.TERMUX_ENV] = previous
     return EXIT_OK
 
 
@@ -2412,10 +2432,15 @@ def main(argv: list[str] | None = None, services: Services | None = None) -> int
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
+        if args.termux:
+            if args.command is not None:
+                parser.error("--termux opens the TUI and cannot be combined with a subcommand")
+            if not (sys.platform == "android" or sys.platform.startswith("linux")):
+                parser.error("--termux requires Android or Linux")
     except SystemExit as e:                 # argparse exits 2 on bad usage and 0 on --version/--help
         return e.code if isinstance(e.code, int) else EXIT_USAGE if e.code else EXIT_OK
     if args.command is None:
-        return launch_tui()
+        return launch_tui(termux=True) if args.termux else launch_tui()
     err = services.err if services else sys.stderr
     try:
         sv = services or Services(Config.load(), read_only=is_read_only(args))

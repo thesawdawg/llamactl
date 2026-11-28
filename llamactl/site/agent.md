@@ -95,7 +95,9 @@ TUI or CLI exits.
 
 ## CLI reference
 
-Global: `llamactl [--version] COMMAND`. No command → TUI.
+Global options and entry points include `llamactl --version` and `llamactl COMMAND`.
+`llamactl` opens the TUI. `llamactl --termux` opens it with Android hardware handling
+for the current launch. Android serving optimizations follow the saved opt-in setting.
 
 ### `hw` — hardware and build
 
