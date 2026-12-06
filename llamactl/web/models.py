@@ -15,10 +15,11 @@ from ..calibration import Calibration
 from ..config import Config, ModelEntry, Preset, Profile
 from ..gguf import GGUFError, ModelInfo, read_model_info
 from ..support import SupportChecker
+from .reports import EDITABLE, FieldSpec, field_specs, field_text
 from .stacks import StackWorkspace
 from .tuning import Benchmark, TuneJobError
 
-_EDITABLE = ("ctx_size", "parallel", "threads", "gpu_layers")
+_EDITABLE = EDITABLE
 
 
 class CatalogRow(TypedDict):
@@ -58,6 +59,7 @@ class ModelDetail(CatalogRow):
     intents: list[IntentChoice]
     presets: list[PresetSummary]
     plan: PlanSummary
+    fields: list[FieldSpec]
 
 
 class WorkspaceError(Exception):
@@ -136,7 +138,7 @@ class ModelWorkspace:
                 "training_context": info.ctx_train, "active": entry.active if entry else "",
                 "intents": [{"key": option.key, "label": option.label}
                             for option in intents.applicable(info)],
-                "presets": self.preset_rows(entry), "plan": result}
+                "presets": self.preset_rows(entry), "plan": result, "fields": field_specs()}
 
     def _model_path(self, cfg: Config, alias: str) -> Path:
         """Resolve only exact, unique catalog aliases to file paths."""
@@ -157,7 +159,7 @@ class ModelWorkspace:
         if entry is None:
             return []
         return [{"name": name, "source": preset.source, "context": preset.profile.ctx_size,
-                 "settings": {key: str(getattr(preset.profile, key)) for key in _EDITABLE},
+                 "settings": {key: field_text(getattr(preset.profile, key)) for key in _EDITABLE},
                  "revision": self._revision(entry, name, preset)}
                 for name, preset in entry.presets.items()]
 

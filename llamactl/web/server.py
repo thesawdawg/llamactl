@@ -1,6 +1,8 @@
 """Loopback-only HTTP listener for the local management web view."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -8,7 +10,9 @@ import json
 from urllib.parse import parse_qs
 
 from .dashboard import Dashboard, local_dashboard
+from .discover import Discover, DiscoverError
 from .models import ModelWorkspace, WorkspaceError
+from .reports import ReportError, Reports
 from .request_session import BrowserSessions
 from .serving_controls import ServingControls, ServingError
 from .settings import Settings, SettingsError
@@ -17,23 +21,62 @@ from .tuning import TuneJobError, TuneJobs
 
 HOST = "127.0.0.1"
 PORT = 8765
-_ASSETS = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/models": ("models.html", "text/html; charset=utf-8"),
-    "/stacks": ("stacks.html", "text/html; charset=utf-8"),
-    "/assets/stacks.js": ("stacks.js", "text/javascript; charset=utf-8"),
-    "/serving": ("serving.html", "text/html; charset=utf-8"),
-    "/settings": ("settings.html", "text/html; charset=utf-8"),
-    "/assets/settings.js": ("settings.js", "text/javascript; charset=utf-8"),
-    "/assets/serving.js": ("serving.js", "text/javascript; charset=utf-8"),
-    "/assets/models.js": ("models.js", "text/javascript; charset=utf-8"),
-    "/assets/experts.js": ("experts.js", "text/javascript; charset=utf-8"),
-    "/assets/tune.js": ("tune.js", "text/javascript; charset=utf-8"),
-    "/assets/shell.css": ("shell.css", "text/css; charset=utf-8"),
-    "/assets/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
-}
+_PAGES = {"/": "index.html", "/models": "models.html", "/discover": "discover.html",
+          "/stacks": "stacks.html", "/serving": "serving.html", "/usage": "usage.html",
+          "/hardware": "hardware.html", "/engines": "engines.html", "/settings": "settings.html"}
+_STATIC = ("shell.css", "common.js", "dashboard.js", "models.js", "experts.js", "tune.js",
+           "discover.js", "stacks.js", "serving.js", "usage.js", "hardware.js", "engines.js",
+           "settings.js")
+_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
 _CSP = ("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
-        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+_SHELL = "<!-- shell -->"
+# (route, label, icon path) grouped for the sidebar; icons are 24x24 stroke paths.
+_NAV: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
+    ("Operate", (
+        ("/", "Overview", "M3 13h8V3H3zm10 8h8V11h-8zM3 21h8v-6H3zm10-18v6h8V3z"),
+        ("/serving", "Serving", "M4 5h16v5H4zm0 9h16v5H4zM8 7.5h.01M8 16.5h.01"),
+        ("/usage", "Usage", "M4 20V10m6 10V4m6 16v-7m4 7H2"),
+    )),
+    ("Models", (
+        ("/models", "Library", "M4 4h5v16H4zm7 0h4v16h-4zm6 1 3 .8-3.6 15-3-.8z"),
+        ("/discover", "Discover", "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-4-4"),
+        ("/stacks", "Stacks", "m12 3 9 5-9 5-9-5zm-9 9 9 5 9-5M3 16l9 5 9-5"),
+    )),
+    ("System", (
+        ("/hardware", "Hardware", "M7 7h10v10H7zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"),
+        ("/engines", "Engines", "M12 2v4m0 12v4M4.9 4.9l2.8 2.8m8.6 8.6 2.8 2.8M2 12h4m12 0h4M4.9 19.1"
+                                "l2.8-2.8m8.6-8.6 2.8-2.8M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"),
+        ("/settings", "Settings", "M4 6h10m4 0h2M4 12h4m4 0h8M4 18h12m4 0h0M14 4v4M8 10v4m8 2v4"),
+    )),
+)
+
+
+def render_shell(route: str) -> str:
+    """Build the sidebar for a page, marking its own link as current.
+
+    Args:
+        route: The page's route.
+
+    Returns:
+        Sidebar HTML with the live status placeholders `common.js` fills in.
+    """
+    groups = []
+    for title, links in _NAV:
+        items = "".join(
+            f'<li><a href="{href}"{" aria-current=\"page\"" if href == route else ""}>'
+            f'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{icon}"/></svg>'
+            f"<span>{escape(label)}</span></a></li>" for href, label, icon in links)
+        groups.append(f'<p class="nav-group">{escape(title)}</p><ul>{items}</ul>')
+    return ('<aside class="sidebar">'
+            '<a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>'
+            '<span>llamactl</span></a>'
+            f'<nav class="navigation" aria-label="Main navigation">{"".join(groups)}</nav>'
+            '<div class="shell-status" aria-label="Live status">'
+            '<p class="pill" id="shell-gateway" data-tone="muted"><span class="dot"></span>'
+            '<span>Gateway</span></p>'
+            '<div id="shell-memory" class="shell-memory"></div>'
+            '<p class="shell-foot">Local admin · loopback only</p></div></aside>')
 
 
 class ShellHandler(BaseHTTPRequestHandler):
@@ -71,65 +114,127 @@ class ShellHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD" and body:
             self.wfile.write(body)
 
+    def _json(self, status: HTTPStatus, data: object, *, cookie: str | None = None) -> None:
+        """Return the public API projection or a simple error."""
+        payload = json.dumps(data, allow_nan=False).encode("utf-8")
+        self._respond(status, "application/json", payload, cookie=cookie)
+
+    @staticmethod
+    def _params(query: str, allowed: set[str], required: set[str]) -> dict[str, str]:
+        """Parse a bounded query with single, non-empty values for known keys only.
+
+        Args:
+            query: Raw query string.
+            allowed: Keys that may appear.
+            required: Keys that must appear.
+
+        Returns:
+            Key to value.
+
+        Raises:
+            ReportError: Unknown, repeated, missing or empty parameters.
+        """
+        if len(query) > 4096:
+            raise ReportError("Invalid request parameters.")
+        try:
+            params = parse_qs(query, keep_blank_values=True, max_num_fields=len(allowed) or 1)
+        except ValueError:
+            raise ReportError("Invalid request parameters.") from None
+        if (not params.keys() <= allowed or not required <= params.keys()
+                or not all(len(values) == 1 and values[0] for values in params.values())):
+            raise ReportError("Invalid request parameters.")
+        return {key: values[0] for key, values in params.items()}
+
     def do_GET(self) -> None:
-        """Return the shell or a known asset; never resolve a request as a path."""
+        """Return a page, a known asset or a read-only API view; never resolve a path."""
         if not self._trusted_request():
             self._respond(HTTPStatus.FORBIDDEN)
             return
-        if self.path == "/api/session":
+        route, _, query = self.path.partition("?")
+        if route == "/api/session":
             if self.command == "HEAD":
                 self._respond(HTTPStatus.OK, "application/json")
                 return
             cookie, token = self.server.sessions.issue(self.headers.get("Cookie", ""))
             self._json(HTTPStatus.OK, {"token": token}, cookie=cookie)
             return
-        if self.path == "/api/overview":
-            payload = json.dumps(self.server.dashboard.snapshot(), allow_nan=False).encode("utf-8")
-            self._respond(HTTPStatus.OK, "application/json", payload)
-            return
-        if self.path == "/api/models/tune":
-            self._json(HTTPStatus.OK, {"job": self.server.tuning.get()})
-            return
-        if self.path == "/api/settings":
-            try:
-                self._json(HTTPStatus.OK, self.server.settings.snapshot())
-            except (OSError, ValueError, TypeError, KeyError):
-                self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Saved settings unavailable."})
-            return
-        if self.path == "/api/serving/diagnostics":
-            sample = self.server.dashboard.request_activity()
-            self._json(HTTPStatus.OK, {"state": sample["state"], "at": sample["at"],
-                                      "recent": sample["data"]["recent"] if sample["data"] else None})
-            return
-        if self.path == "/api/serving":
-            try:
-                self._json(HTTPStatus.OK, self.server.serving.snapshot())
-            except (ServingError, OSError, ValueError, TypeError, KeyError):
-                self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Serving status unavailable."})
-            return
-        route, _, query = self.path.partition("?")
         if route in ("/api/models", "/api/models/plan"):
             self._models(route, query)
             return
         if route in ("/api/stacks", "/api/stacks/plan", "/api/stacks/saved"):
             self._stacks(route, query)
             return
-        asset = _ASSETS.get(self.path)
-        if asset is None:
+        api = self._api_routes().get(route)
+        if api is not None:
+            self._api(api, query)
+            return
+        if not query and route in _PAGES:
+            self._page(route)
+            return
+        name = route.removeprefix("/assets/")
+        if query or not route.startswith("/assets/") or name not in _STATIC:
             self._respond(HTTPStatus.NOT_FOUND)
             return
-        name, content_type = asset
         try:
             body = files(__package__).joinpath("assets", name).read_bytes()
         except OSError:
             self._respond(HTTPStatus.INTERNAL_SERVER_ERROR)
             return
-        self._respond(HTTPStatus.OK, content_type, body)
+        self._respond(HTTPStatus.OK, _TYPES[name[name.rindex("."):]], body)
 
-    def _json(self, status: HTTPStatus, data: object, *, cookie: str | None = None) -> None:
-        """Return the public API projection or a simple error."""
-        payload = json.dumps(data, allow_nan=False).encode("utf-8")
-        self._respond(status, "application/json", payload, cookie=cookie)
+    do_HEAD = do_GET
+
+    def _page(self, route: str) -> None:
+        """Serve a page with the shared sidebar rendered into its shell marker."""
+        try:
+            page = files(__package__).joinpath("assets", _PAGES[route]).read_text("utf-8")
+        except OSError:
+            self._respond(HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        body = page.replace(_SHELL, render_shell(route), 1).encode("utf-8")
+        self._respond(HTTPStatus.OK, "text/html; charset=utf-8", body)
+
+    def _api_routes(self) -> dict[str, tuple[set[str], set[str], Callable[[dict[str, str]], object]]]:
+        """Exact read-only API routes: (allowed params, required params, handler)."""
+        srv = self.server
+        return {
+            "/api/overview": (set(), set(), lambda _: srv.dashboard.snapshot()),
+            "/api/models/tune": (set(), set(), lambda _: {"job": srv.tuning.get()}),
+            "/api/settings": (set(), set(), lambda _: srv.settings.snapshot()),
+            "/api/serving": (set(), set(), lambda _: srv.serving.snapshot()),
+            "/api/serving/diagnostics": (set(), set(), lambda _: self._diagnostics()),
+            "/api/library": (set(), set(), lambda _: {"models": srv.reports.library()}),
+            "/api/hardware": ({"refresh"}, set(),
+                              lambda p: srv.reports.hardware(force="refresh" in p)),
+            "/api/engines": ({"refresh"}, set(),
+                             lambda p: srv.reports.engines(force="refresh" in p)),
+            "/api/usage": ({"by", "days"}, {"by", "days"},
+                           lambda p: srv.reports.usage(p["by"], _int(p["days"]))),
+            "/api/discover": (set(), set(), lambda _: srv.discover.status()),
+            "/api/discover/search": ({"q"}, {"q"}, lambda p: {"repos": srv.discover.search(p["q"])}),
+            "/api/discover/feed": ({"name"}, {"name"}, lambda p: {"repos": srv.discover.feed(p["name"])}),
+            "/api/discover/files": ({"repo"}, {"repo"}, lambda p: srv.discover.files(p["repo"])),
+        }
+
+    def _api(self, api: tuple[set[str], set[str], Callable[[dict[str, str]], object]],
+             query: str) -> None:
+        """Run one read-only API handler, mapping failures to safe messages."""
+        allowed, required, handler = api
+        if self.command == "HEAD":
+            self._respond(HTTPStatus.OK, "application/json")  # never probe or search for HEAD
+            return
+        try:
+            self._json(HTTPStatus.OK, handler(self._params(query, allowed, required)))
+        except (ReportError, DiscoverError) as error:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+        except (ServingError, OSError, ValueError, TypeError, KeyError, RuntimeError):
+            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "This view is unavailable right now."})
+
+    def _diagnostics(self) -> dict[str, object]:
+        """Recent gateway request statuses from the shared traffic cache."""
+        sample = self.server.dashboard.request_activity()
+        return {"state": sample["state"], "at": sample["at"],
+                "recent": sample["data"]["recent"] if sample["data"] else None}
 
     def _models(self, route: str, query: str) -> None:
         """Handle exact catalog and plan routes with bounded selection parameters."""
@@ -186,15 +291,13 @@ class ShellHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError, TypeError, KeyError):
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Stack planning unavailable."})
 
-    do_HEAD = do_GET
-
     def do_POST(self) -> None:
         """Handle only exact write routes after same-origin and session-token checks."""
         if not self._trusted_request():
             self._respond(HTTPStatus.FORBIDDEN)
             return
         if self.path not in ("/api/models/preset", "/api/models/tune", "/api/serving", "/api/settings",
-                             "/api/stacks/save"):
+                             "/api/stacks/save", "/api/discover/download"):
             self._respond(HTTPStatus.METHOD_NOT_ALLOWED)
             return
         tokens = self.headers.get_all("X-Llamactl-Token", [])
@@ -213,6 +316,8 @@ class ShellHandler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.OK, self.server.settings.update(body))
             elif self.path == "/api/stacks/save":
                 self._save_stack(body)
+            elif self.path == "/api/discover/download":
+                self._download(body)
             else:
                 self._preset(body)
         except WorkspaceError as error:
@@ -220,10 +325,23 @@ class ShellHandler(BaseHTTPRequestHandler):
                        {"error": str(error)})
         except (SettingsError, StackError) as error:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
-        except (TuneJobError, ServingError) as error:
+        except (TuneJobError, ServingError, DiscoverError) as error:
             self._json(HTTPStatus.CONFLICT, {"error": str(error)})
         except (OSError, ValueError, TypeError, KeyError):
             self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Could not apply the request."})
+
+    def _download(self, body: dict[str, object]) -> None:
+        """Start a reviewed download or cancel the running one."""
+        action = body.get("action")
+        if action == "start" and body.keys() == {"action", "repo", "path"}:
+            repo, path = body["repo"], body["path"]
+            if not isinstance(repo, str) or not isinstance(path, str):
+                raise DiscoverError("Choose a file from the listed results.")
+            self._json(HTTPStatus.ACCEPTED, {"job": self.server.discover.download(repo, path)})
+        elif action == "cancel" and body.keys() == {"action", "id"} and isinstance(body["id"], str):
+            self._json(HTTPStatus.OK, {"job": self.server.discover.cancel(body["id"])})
+        else:
+            raise DiscoverError("Invalid download request.")
 
     def _save_stack(self, body: dict[str, object]) -> None:
         """Save only an explicitly reviewed estimate behind browser write checks."""
@@ -289,12 +407,26 @@ class ShellHandler(BaseHTTPRequestHandler):
         return body
 
 
-class DashboardServer(ThreadingHTTPServer):
-    """Own the overview cache for the lifetime of the listener."""
+def _int(value: str) -> int:
+    """Parse a small decimal query value.
 
-    def __init__(self, port: int, dashboard: Dashboard, workspace: ModelWorkspace) -> None:
+    Raises:
+        ReportError: When the value is not a short non-negative integer.
+    """
+    if not value.isascii() or not value.isdecimal() or len(value) > 4:
+        raise ReportError("Invalid request parameters.")
+    return int(value)
+
+
+class DashboardServer(ThreadingHTTPServer):
+    """Own the overview cache, report sources and background jobs for the listener."""
+
+    def __init__(self, port: int, dashboard: Dashboard, workspace: ModelWorkspace,
+                 reports: Reports, discover: Discover | None = None) -> None:
         self.dashboard = dashboard
         self.workspace = workspace
+        self.reports = reports
+        self.discover = discover if discover is not None else Discover(reports.host)
         self.sessions = BrowserSessions()
         self.tuning = TuneJobs()
         self.serving = ServingControls(stacks=workspace.stacks, write_lock=workspace.config_write_lock)
@@ -302,16 +434,30 @@ class DashboardServer(ThreadingHTTPServer):
         super().__init__((HOST, port), ShellHandler)
 
     def server_close(self) -> None:
-        """Stop accepting requests and cancel any local benchmark on shutdown."""
+        """Stop accepting requests and cancel any local benchmark or download on shutdown."""
         super().server_close()
+        self.discover.close()
         self.tuning.close()
 
 
 def create_server(port: int = PORT, *, dashboard: Dashboard | None = None,
-                  workspace: ModelWorkspace | None = None) -> DashboardServer:
-    """Bind IPv4 loopback; port zero and fake probes are available for tests."""
+                  workspace: ModelWorkspace | None = None, reports: Reports | None = None,
+                  discover: Discover | None = None) -> DashboardServer:
+    """Bind IPv4 loopback; port zero and fake probes are available for tests.
+
+    Args:
+        port: TCP port (0 picks a free one).
+        dashboard: Overview sources (default: local probes).
+        workspace: Model workspace (default: saved config).
+        reports: Hardware, usage, engine and library reports (default: saved config).
+        discover: Hugging Face search and downloads (default: real Hub client).
+
+    Returns:
+        The bound, not yet serving, listener.
+    """
     return DashboardServer(port, dashboard if dashboard is not None else local_dashboard(),
-                           workspace if workspace is not None else ModelWorkspace())
+                           workspace if workspace is not None else ModelWorkspace(),
+                           reports if reports is not None else Reports(), discover)
 
 
 def run() -> None:
