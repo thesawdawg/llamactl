@@ -260,7 +260,7 @@ def apply_stack(cfg: Config, choice: "stack.StackChoice") -> StackSelection:
     return cfg.stack
 
 
-def ensure_stack_presets(cfg: Config, choice: "stack.StackChoice") -> list[str]:
+def ensure_stack_presets(cfg: Config, choice: "stack.StackChoice", *, save: bool = True) -> list[str]:
     """Give every stack member a preset of its intent, estimating when missing.
 
     A member whose intent preset is tuned or hand-edited is left alone; only a
@@ -269,6 +269,7 @@ def ensure_stack_presets(cfg: Config, choice: "stack.StackChoice") -> list[str]:
     Args:
         cfg: Config to update and save.
         choice: The pair to preset.
+        save: Persist each preset immediately; disable when staging a stack save.
 
     Returns:
         The intent keys whose existing presets were kept.
@@ -279,7 +280,7 @@ def ensure_stack_presets(cfg: Config, choice: "stack.StackChoice") -> list[str]:
     kept: list[str] = []
     for m in choice.members():
         try:
-            store_plan(cfg, m.model, m.plan)
+            store_plan(cfg, m.model, m.plan, save=save)
         except ActionError:
             kept.append(m.intent.key)
     return kept
@@ -306,12 +307,15 @@ def save_stack(cfg: Config, choice: "stack.StackChoice", name: str) -> StackSele
     name = name.strip()
     if not name:
         raise ActionError("the stack preset needs a name")
-    ensure_stack_presets(cfg, choice)
+    # Stage member presets and the named stack together so a failed save leaves neither behind.
+    staged = replace(cfg, models=deepcopy(cfg.models), stacks=dict(cfg.stacks))
+    ensure_stack_presets(staged, choice, save=False)
     decision = choice.decision
-    cfg.stacks[name] = StackSelection(choice.llm.model, choice.llm.intent.key,
-                                      decision.model if decision else "",
-                                      decision.intent.key if decision else "")
-    cfg.save()
+    staged.stacks[name] = StackSelection(choice.llm.model, choice.llm.intent.key,
+                                         decision.model if decision else "",
+                                         decision.intent.key if decision else "")
+    staged.save()
+    cfg.models, cfg.stacks = staged.models, staged.stacks
     return cfg.stacks[name]
 
 
