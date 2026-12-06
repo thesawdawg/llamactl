@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from math import isfinite
 from secrets import token_hex
 from threading import Event, Lock, Thread
@@ -34,7 +34,16 @@ class Comparison(TypedDict):
     slots: int
     gpu_layers: str
     threads: int
+    effective_tps: float | None
+    output_tps: float | None
     workloads: list[Workload]
+
+
+class Tier(TypedDict):
+    min_context: int
+    min_gen_tps: float | None
+    min_effective_tps: float | None
+    min_prompt_tps: float | None
 
 
 class JobView(TypedDict):
@@ -45,6 +54,8 @@ class JobView(TypedDict):
     progress: Progress | None
     baseline: Comparison | None
     candidate: Comparison | None
+    stretch: Tier | None
+    fallback: Comparison | None
     message: str
 
 
@@ -79,7 +90,10 @@ class _Job:
                 "progress": self.progress, "message": self.message,
                 "baseline": _comparison(result.baseline_profile, result.baseline) if result else None,
                 "candidate": _comparison(result.best.profile if result.best else None,
-                                         result.measurement) if result else None}
+                                         result.measurement) if result else None,
+                "stretch": asdict(result.stretch) if result and result.stretch else None,
+                "fallback": _comparison(result.fallback.profile if result.fallback else None,
+                                        result.fallback_measurement) if result else None}
 
 
 def _positive(value: float) -> float | None:
@@ -96,8 +110,12 @@ def _comparison(profile: Profile | None, measurement: Measurement | None) -> Com
                                  "input_tps": _positive(row.prompt_tps),
                                  "output_tps": _positive(row.gen_tps)}
                                 for row in measurement.workloads] if measurement and measurement.ok else []
+    ok = measurement is not None and measurement.ok
     return {"context": profile.ctx_size, "slots": profile.parallel, "gpu_layers": profile.gpu_layers,
-            "threads": profile.threads, "workloads": workloads}
+            "threads": profile.threads,
+            "effective_tps": _positive(measurement.effective_tps) if ok else None,
+            "output_tps": _positive(measurement.gen_tps) if ok else None,
+            "workloads": workloads}
 
 
 class TuneJobs:

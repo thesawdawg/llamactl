@@ -117,8 +117,9 @@ and memory use on every page:
 - **Library**: every local GGUF with size, quant, fit per purpose and presets (as in
   `llamactl ls`); an explained plan per purpose; preset editing for memory, sampling and
   server fields (no raw flags, paths or binds) and activation for the next load; MoE trace
-  viewing; and **guided tuning** with progress, cancel and a baseline/candidate comparison.
-  Nothing is saved unless you accept a candidate.
+  viewing; and **guided tuning** with editable goals (speed floors, context ceiling, workload
+  suite and stretch tiers), progress, cancel and a baseline/candidate comparison. Nothing is
+  saved unless you accept a candidate; accepting also saves the goals.
 - **Discover**: search Hugging Face or browse trending, updated and new GGUF repos, see a
   weights-only fit for each file, and download one (all shards) into the first model folder,
   with progress and cancel. The token comes from `HF_TOKEN` or the TUI's saved token and is
@@ -710,7 +711,11 @@ and Serving distinguishes captured running definitions from saved changes for th
 
 Selecting a model opens its workspace and does not load it into the gateway. Choose a purpose
 there to review or edit its preset, set tuning goals, tune, or serve. Tune first opens a setup
-review showing its source preset, all launch settings and editable goals. Edit model settings
+review showing its source preset, all launch settings and editable goals. **Stretch tiers**
+trade speed for context: `256k: gen=8, eff=0` lets an agent preset that normally needs 12.5
+generation TPS accept 8 if that buys a 262,144-token window. The tuner tries each tier after
+the normal search, keeps the largest that passes and shows the faster normal result beside it.
+Edit model settings
 opens the full parameter editor without saving anything. Choose whether the optimizer may
 change cache/flash attention, GPU/expert placement and generation threads, then select
 **Confirm settings and start tune**. The preflight checks the reviewed starting allocation.

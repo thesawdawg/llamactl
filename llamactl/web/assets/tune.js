@@ -1,5 +1,6 @@
 // Guided tuning panel shared by Library and Stacks: one local benchmark job at a time.
 import { $, badge, fmt, h, replace, setText, toast } from "/assets/common.js";
+import { tierText } from "/assets/goals.js";
 
 const ACTIVE = ["running", "cancelling"];
 
@@ -10,8 +11,9 @@ function delta(candidate, baseline) {
     text: ` ${change >= 0 ? "+" : ""}${Math.round(change * 100)}%` });
 }
 
-function comparison(title, data, other, tone) {
-  const card = h("section", { class: "card inset" }, h("div", { class: "row-between mb" }, h("h3", { text: title }), badge(title.split(" ")[0], tone)));
+function comparison(title, data, other, tone, note) {
+  const card = h("section", { class: "card inset" }, h("div", { class: "row-between mb" }, h("h3", { text: title }), badge(title.split(" ")[0], tone)),
+    note ? h("p", { class: "small muted mb", text: note }) : null);
   if (!data) {
     card.append(h("p", { class: "small muted", text: "No completed comparison." }));
     return card;
@@ -20,7 +22,9 @@ function comparison(title, data, other, tone) {
     h("dt", { text: "Total context" }), h("dd", { class: "num", text: fmt.int(data.context) }),
     h("dt", { text: "Slots" }), h("dd", { class: "num", text: String(data.slots) }),
     h("dt", { text: "GPU layers" }), h("dd", { class: "num", text: data.gpu_layers }),
-    h("dt", { text: "CPU threads" }), h("dd", { class: "num", text: data.threads ? String(data.threads) : "auto" })));
+    h("dt", { text: "CPU threads" }), h("dd", { class: "num", text: data.threads ? String(data.threads) : "auto" }),
+    h("dt", { text: "Output tok/s" }), h("dd", { class: "num", text: fmt.num(data.output_tps) }),
+    h("dt", { text: "Effective tok/s" }), h("dd", { class: "num", text: fmt.num(data.effective_tps) })));
   if (!data.workloads.length) {
     card.append(h("p", { class: "small muted mt", text: "No workload measurements." }));
     return card;
@@ -55,6 +59,7 @@ export function initTuning(readJson, accepted) {
   const review = $("tune-review");
   const progress = $("tune-progress");
   let reviewed = null;
+  let reviewedRequest = null;   // the start request as reviewed, edited goals included
   let selection = null;
   let job = null;
   let busy = false;
@@ -87,7 +92,12 @@ export function initTuning(readJson, accepted) {
       lastComparison = key;
       replace("tune-comparison", key ? [
         comparison("Baseline · starting profile", job.baseline, null, "muted"),
-        comparison("Candidate · tuned", job.candidate, job.baseline, "ok"),
+        job.stretch
+          ? comparison("Candidate · stretch tier", job.candidate, job.baseline, "ok", `Met the stretch tier ${tierText(job.stretch)}.`)
+          : comparison("Candidate · tuned", job.candidate, job.baseline, "ok"),
+        job.stretch ? comparison("Fallback · normal floors", job.fallback, job.baseline, "info",
+          job.fallback ? "Largest context that met the normal floors. Accepting saves the stretch candidate."
+            : "Nothing met the normal floors.") : null,
       ] : []);
     }
   }
@@ -132,6 +142,21 @@ export function initTuning(readJson, accepted) {
   start.addEventListener("click", () => {
     if (!selection || start.disabled || review.open) return;
     reviewed = selection;
+    reviewedRequest = selection.request;
+    const goalsLine = $("tune-review-goals");
+    if (selection.goals) {
+      try {
+        reviewedRequest = { ...selection.request, goals: selection.goals.read() };
+        goalsLine.textContent = `Goals: ${selection.goals.summary()}`;
+      } catch (error) {
+        requestError.textContent = error.message;
+        requestError.hidden = false;
+        $("tune-goals").open = true;
+        return;
+      }
+    }
+    if (goalsLine) goalsLine.hidden = !selection.goals;
+    requestError.hidden = true;
     $("tune-review-target").textContent = reviewed.label;
     review.returnValue = "";
     review.showModal();
@@ -139,23 +164,24 @@ export function initTuning(readJson, accepted) {
   review.addEventListener("close", () => {
     const target = reviewed;
     reviewed = null;
-    if (review.returnValue === "start" && target && !start.disabled && target === selection) post(target.request);
+    if (review.returnValue === "start" && target && !start.disabled && target === selection) post(reviewedRequest);
     else start.focus();
   });
   for (const [node, action] of [[cancel, "cancel"], [accept, "accept"], [keep, "keep"]]) {
     node.addEventListener("click", () => { if (job) post({ action, id: job.id }); });
   }
-  function select(request, label) {
-    selection = request ? { request, label } : null;
+  function select(request, label, goals = null) {
+    selection = request ? { request, label, goals } : null;
     $("tune-target").textContent = label;
     controls();
   }
 
   poll();
   return {
-    target(model, intent) {
+    /** Tune one model's preset; `goals` is the goals editor (`initGoals`), if the page has one. */
+    target(model, intent, goals = null) {
       select(model && intent ? { action: "start", model, intent } : null,
-        model && intent ? `Model: ${model} · Purpose: ${intent}` : "Choose a model and purpose to tune.");
+        model && intent ? `Model: ${model} · Purpose: ${intent}` : "Choose a model and purpose to tune.", goals);
     },
     stackTarget(item, member) {
       if (!item) {

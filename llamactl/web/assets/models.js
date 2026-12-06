@@ -3,6 +3,7 @@ import { $, ApiError, badge, empty, fmt, getJSON, h, initShell, notice, postJSON
   from "/assets/common.js";
 import { initTuning } from "/assets/tune.js";
 import { initExpertUsage } from "/assets/experts.js";
+import { initGoals } from "/assets/goals.js";
 
 let catalog = [];          // fast alias/file list
 const rich = new Map();    // alias -> library row (size, fits, presets) once loaded
@@ -12,6 +13,7 @@ let saving = false;
 let fieldSpecs = [];
 
 const expertTarget = initExpertUsage();
+const goalsEditor = initGoals();
 const tuning = initTuning((path, signal, options) => request(path, signal, options), (model) => {
   if (selected === model) selectModel(model, $("intent").value || undefined, true);
   loadLibrary();
@@ -98,7 +100,8 @@ function renderPlan(detail, changePurpose, refreshPresets) {
     h("p", { class: "small faint", text: "Estimated plan; engine compatibility is confirmed at load or by tuning." }));
   renderFitTable(detail.alias);
   if (!changePurpose || refreshPresets) renderPresets(detail.alias, detail.active, detail.presets);
-  tuning.target(detail.alias, plan.intent);
+  goalsEditor.load(detail.goals, detail.context_ceiling, detail.training_context);
+  tuning.target(detail.alias, plan.intent, goalsEditor);
   expertTarget(detail.alias, detail.moe_layers);
   $("model-detail").hidden = false;
   $("presets-card").hidden = false;
@@ -207,6 +210,7 @@ async function selectModel(alias, intent, refreshPresets = false) {
   selected = alias;
   history.replaceState(null, "", `#${new URLSearchParams({ model: alias })}`);
   tuning.target(null, null);
+  goalsEditor.load(null, 0, 0);
   if (!intent) {
     $("model-detail").hidden = true;
     $("presets-card").hidden = true;

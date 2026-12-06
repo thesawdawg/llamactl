@@ -9,6 +9,7 @@ from importlib.resources import files
 import json
 from urllib.parse import parse_qs
 
+from ..goals import TuningGoals
 from .dashboard import Dashboard, local_dashboard
 from .discover import Discover, DiscoverError
 from .models import ModelWorkspace, WorkspaceError
@@ -24,7 +25,7 @@ PORT = 8765
 _PAGES = {"/": "index.html", "/models": "models.html", "/discover": "discover.html",
           "/stacks": "stacks.html", "/serving": "serving.html", "/usage": "usage.html",
           "/hardware": "hardware.html", "/engines": "engines.html", "/settings": "settings.html"}
-_STATIC = ("shell.css", "common.js", "dashboard.js", "models.js", "experts.js", "tune.js",
+_STATIC = ("shell.css", "common.js", "dashboard.js", "models.js", "experts.js", "tune.js", "goals.js",
            "discover.js", "stacks.js", "serving.js", "usage.js", "hardware.js", "engines.js",
            "settings.js")
 _TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
@@ -372,9 +373,14 @@ class ShellHandler(BaseHTTPRequestHandler):
         """Accept only an exact start or job decision payload."""
         action = body.get("action")
         model, intent, identifier = body.get("model"), body.get("intent"), body.get("id")
-        if (action == "start" and body.keys() == {"action", "model", "intent"}
+        if (action == "start" and {"action", "model", "intent"} <= body.keys() <= {"action", "model", "intent", "goals"}
                 and isinstance(model, str) and model and isinstance(intent, str) and intent):
-            job = self.server.tuning.start(model, intent, lambda: self.server.workspace.prepare_tune(model, intent))
+            try:
+                goals = TuningGoals.parse(body["goals"]) if "goals" in body else None
+            except (TypeError, ValueError, OverflowError) as error:
+                raise WorkspaceError(f"Invalid tuning goals: {error}") from None
+            job = self.server.tuning.start(model, intent,
+                                           lambda: self.server.workspace.prepare_tune(model, intent, goals))
             self._json(HTTPStatus.ACCEPTED, {"job": job})
         elif action == "start-stack" and body.keys() == {"action", "stack", "member", "revision"}:
             name, member, revision = (body.get(k) for k in ("stack", "member", "revision"))

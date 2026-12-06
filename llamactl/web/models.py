@@ -11,6 +11,7 @@ from threading import Lock
 from typing import TypedDict
 
 from .. import actions, hardware, intents, library, planner, schema, stack, tuner
+from ..goals import TuningGoals
 from ..calibration import Calibration
 from ..config import Config, ModelEntry, Preset, Profile
 from ..gguf import GGUFError, ModelInfo, read_model_info
@@ -60,6 +61,8 @@ class ModelDetail(CatalogRow):
     presets: list[PresetSummary]
     plan: PlanSummary
     fields: list[FieldSpec]
+    goals: dict[str, object]
+    context_ceiling: int
 
 
 class WorkspaceError(Exception):
@@ -123,7 +126,9 @@ class ModelWorkspace:
             intent = actions.choose_intent(key, cfg.default_intent, info)
         except LookupError:
             raise WorkspaceError("Intent unavailable for this model.") from None
-        calculated = actions.plan_for(cfg, info, self._detect(cfg.bin_dir), intent, Calibration.load())
+        host = self._detect(cfg.bin_dir)
+        calculated = actions.plan_for(cfg, info, host, intent, Calibration.load())
+        goals = actions.default_goals(cfg, info, host, intent.key)
         result: PlanSummary = {
             "intent": intent.key,
             "fit": planner.verdict_label(calculated.verdict, calculated.profile, info, calculated.support),
@@ -138,7 +143,9 @@ class ModelWorkspace:
                 "training_context": info.ctx_train, "active": entry.active if entry else "",
                 "intents": [{"key": option.key, "label": option.label}
                             for option in intents.applicable(info)],
-                "presets": self.preset_rows(entry), "plan": result, "fields": field_specs()}
+                "presets": self.preset_rows(entry), "plan": result, "fields": field_specs(),
+                "goals": goals.to_dict(),
+                "context_ceiling": planner.ctx_ceiling(goals.resolve_intent(intent), info)}
 
     def _model_path(self, cfg: Config, alias: str) -> Path:
         """Resolve only exact, unique catalog aliases to file paths."""
@@ -192,9 +199,19 @@ class ModelWorkspace:
                 raise WorkspaceError("Invalid preset action or settings.")
             return self.preset_rows(cfg.models[path])
 
-    def prepare_tune(self, alias: str, key: str) -> Benchmark:
-        """Build the local benchmark and a guarded, next-load-only acceptance callback."""
-        return self._prepare_tune(self._load(), alias, key)
+    def prepare_tune(self, alias: str, key: str, goals: TuningGoals | None = None) -> Benchmark:
+        """Build the local benchmark and a guarded, next-load-only acceptance callback.
+
+        Args:
+            alias: Catalog alias of the model.
+            key: Purpose (preset) to tune.
+            goals: Goals edited in the browser; None uses the saved or default goals.
+                Accepting the candidate saves them with the preset.
+
+        Returns:
+            The benchmark.
+        """
+        return self._prepare_tune(self._load(), alias, key, goals=goals)
 
     def prepare_stack_tune(self, name: str, role: str, revision: str) -> Benchmark:
         """Benchmark one saved stack member against the other member's memory budget.
@@ -250,7 +267,8 @@ class ModelWorkspace:
 
     def _prepare_tune(self, cfg: Config, alias: str, key: str, *,
                       partner: tuple[ModelInfo, intents.Intent, Profile] | None = None,
-                      still_current: Callable[[Config], bool] | None = None) -> Benchmark:
+                      still_current: Callable[[Config], bool] | None = None,
+                      goals: TuningGoals | None = None) -> Benchmark:
         """Build the benchmark with an optional partner reservation and acceptance guard."""
         try:
             path = self._model_path(cfg, alias)
@@ -278,7 +296,7 @@ class ModelWorkspace:
         profile, _ = actions.tuning_profile(cfg, info, host, intent, calibration)
         if profile.extra_args.strip():
             raise TuneJobError("Use the CLI or TUI to tune presets with extra launch arguments.")
-        goals = actions.default_goals(cfg, info, host, key, profile=profile)
+        goals = goals or actions.default_goals(cfg, info, host, key, profile=profile)
         policy = tuner.TuningPolicy(not tuner.TuningPolicy.pins_cache(profile), True, True, info.is_decision)
 
         def search(progress: Callable[[tuner.TrialEvent], None], cancel: Callable[[], bool]) -> tuner.TuneResult:
