@@ -713,8 +713,10 @@ Selecting a model opens its workspace and does not load it into the gateway. Cho
 there to review or edit its preset, set tuning goals, tune, or serve. Tune first opens a setup
 review showing its source preset, all launch settings and editable goals. **Stretch tiers**
 trade speed for context: `256k: gen=8, eff=0` lets an agent preset that normally needs 12.5
-generation TPS accept 8 if that buys a 262,144-token window. The tuner tries each tier after
-the normal search, keeps the largest that passes and shows the faster normal result beside it.
+generation TPS accept 8 if that buys a 262,144-token window. The tuner tries each tier (up to
+three) after the normal search; if a tier's context fails, it searches down toward the next tier
+with the same floors. It keeps the largest context that passes and shows the faster normal
+result beside it. On the CLI: `llamactl tune MODEL agent --stretch "256k: gen=8, eff=0"`.
 Edit model settings
 opens the full parameter editor without saving anything. Choose whether the optimizer may
 change cache/flash attention, GPU/expert placement and generation threads, then select

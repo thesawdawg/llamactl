@@ -306,6 +306,11 @@ def tune_data(alias: str, result: TuneResult, reloaded: bool, factor: float) -> 
             "verdict": result.closest.verdict, "profile": result.closest.profile.to_dict(),
             "measurement": measurement_data(result.closest_measurement)},
         "relaxed_goals": None if result.relaxed is None else result.relaxed.to_dict(),
+        "stretch": None if result.stretch is None else asdict(result.stretch),
+        "fallback": None if result.fallback is None else {
+            "how": result.fallback.how, "ctx_per_slot": result.fallback.ctx_per_slot,
+            "verdict": result.fallback.verdict, "profile": result.fallback.profile.to_dict(),
+            "measurement": measurement_data(result.fallback_measurement)},
         "trials": [{"verdict": t.verdict, "ctx_size": t.profile.get("ctx_size"),
                     "cache_type": t.profile.get("cache_type_k"),
                     "measurement": t.measurement.to_dict()} for t in result.trials],

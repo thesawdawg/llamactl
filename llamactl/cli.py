@@ -41,7 +41,7 @@ from .config import CONFIG_FILE, PRESET_SEP, Config, EngineSettings, ModelEntry,
 from .gateway import Gateway, GatewayError
 from .adapters import resolve_loras
 from .gguf import GGUFError, ModelInfo, ModelInfoCache, read_model_info
-from .goals import TuningGoals, TuningPolicy
+from .goals import TuningGoals, TuningPolicy, parse_tiers
 from .hardware import Host
 from .render import Style
 from .serving import http_health
@@ -830,6 +830,8 @@ def cmd_tune(args: argparse.Namespace, sv: Services) -> int:
         "min_effective_tps", "min_prompt_tps", "min_gen_tps", "max_context", "benchmark", "max_latency_ms")
                  if getattr(args, key) is not None}
     try:
+        if args.stretch is not None:
+            overrides["stretch"] = parse_tiers(args.stretch)
         goals = replace(actions.tuning_goals(sv.cfg, str(path), intent.key, host=host), **overrides)
     except ValueError as e:
         raise UsageError(str(e)) from None
@@ -2274,6 +2276,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--min-gen-tps", type=float, help="optional output-generation floor")
     sp.add_argument("--max-context", type=_positive, help="maximum context tokens per request")
     sp.add_argument("--benchmark", choices=("quick", "normal", "full"), help="benchmark workload level")
+    sp.add_argument("--stretch", metavar="TIERS",
+                    help='larger contexts accepted at slower floors, at most three, e.g. '
+                    '"256k: gen=8, eff=0; 192k: gen=10" (floors gen, eff, prompt; omitted ones '
+                    'keep the normal floor; "" clears saved tiers)')
     sp = add("serve", cmd_serve, "make sure a preset exists, then serve it",
              model=True, intent=True)
     sp.add_argument("--engine", metavar="E",

@@ -549,6 +549,7 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 - [x] Default budget 10 (MoE +3), remaining-time estimate in progress, no extra launch when the baseline reaches the ceiling
 - [x] Result names the occupancy speed was verified at when the winning context is larger
 - [x] Stretch tiers: larger contexts accepted at relaxed floors, probed after the normal search, fallback kept; editable in the TUI and web view
+- [x] Stretch tiers search between tiers when a tier's context fails; at most three; `tune --stretch`
 - [ ] Later: per-device multi-GPU headroom (needs per-device measured VRAM)
 - [ ] Owner: tune a MoE model for agent (CPU MoE drops, default goals pass), an 8B for speed
   (fastest at the target wins), `--min-effective-tps 200` (stops at the minimum, offers the

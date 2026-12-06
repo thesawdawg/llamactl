@@ -365,6 +365,11 @@ def render_tune(d: dict, style: Style) -> str:
         ], "  "))
         if d["why"]:
             lines.append(f"  {d['why']}")
+        if fallback := d.get("fallback"):
+            fm = fallback["measurement"]
+            lines.append(f"  fallback (normal floors, not saved): {fallback['ctx_per_slot']} per slot, "
+                         f"{fm['gen_tps']:.1f} tok/s generation, "
+                         f"{fm.get('effective_tps', 0):.1f} effective")
         for change in d.get("changes", ()):
             before = "not saved" if change["saved"] is None else str(change["saved"])
             lines.append(f"  {change['setting']}: {before} -> {change['candidate']}")
