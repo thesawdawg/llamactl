@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 740" role="img" aria-labelledby="title desc">
+  <title id="title">llamactl dark web-view wireframes</title>
+  <desc id="desc">Desktop overview leads with gateway and loaded models, followed by charts and logs. Models shows saved settings and a focused Accept candidate button. Serving shows endpoint and lifecycle controls. Narrow overview stacks cards with stale and offline labels.</desc>
+  <style>
+    text { font: 14px system-ui, sans-serif; fill: #e5ecf4; }
+    .heading { font-size: 19px; font-weight: 700; }
+    .muted { fill: #aebed0; font-size: 13px; }
+    .ok { fill: #80e7bf; }
+    .warn { fill: #ffcd85; }
+    .frame { fill: #101721; stroke: #4b5c71; }
+    .card { fill: #192431; stroke: #41556c; }
+    .action { fill: #203347; stroke: #7fb6e6; }
+    .focus { fill: #203347; stroke: #9bd3ff; stroke-width: 3; }
+  </style>
+  <rect width="1000" height="740" fill="#090e16"/>
+  <text x="24" y="30" class="heading">llamactl web • layout study</text>
+  <text x="976" y="30" text-anchor="end" class="muted">Illustrative data, not a live system</text>
+
+  <g transform="translate(24 50)">
+    <rect width="540" height="325" rx="10" class="frame"/>
+    <text x="18" y="28" class="heading">Overview</text>
+    <text x="18" y="54" class="muted">Overview  /  Models  /  Serving  /  Settings</text>
+    <text x="522" y="54" text-anchor="end" class="ok">Local admin • Updated now</text>
+    <rect x="18" y="70" width="246" height="46" rx="6" class="card"/>
+    <text x="30" y="98">Gateway: Ready</text>
+    <rect x="276" y="70" width="246" height="46" rx="6" class="card"/>
+    <text x="288" y="98">Loaded models: 2</text>
+    <rect x="18" y="130" width="246" height="116" rx="6" class="card"/>
+    <text x="30" y="153">VRAM used • GiB</text>
+    <path d="M30 208 L57 208 82 201 108 201 133 180 161 186 193 186 251 175" fill="none" stroke="#80e7bf" stroke-width="3"/>
+    <text x="30" y="233" class="muted">Latest: 12 of 16 GiB used</text>
+    <rect x="276" y="130" width="246" height="116" rx="6" class="card"/>
+    <text x="288" y="153">Generation speed • tok/s</text>
+    <path d="M288 206 L322 196 357 203 386 190 417 179 452 184 510 172" fill="none" stroke="#9bd3ff" stroke-width="3"/>
+    <text x="288" y="233" class="muted">Latest: 31 tok/s • measured requests</text>
+    <rect x="18" y="260" width="504" height="46" rx="6" class="card"/>
+    <text x="30" y="288">Recent logs</text>
+    <text x="510" y="288" text-anchor="end" class="muted">No log lines yet</text>
+  </g>
+
+  <g transform="translate(580 50)">
+    <rect width="396" height="325" rx="10" class="frame"/>
+    <text x="18" y="28" class="heading">Models / Tune</text>
+    <text x="18" y="54" class="muted">Overview  /  Models  /  Serving  /  Settings</text>
+    <rect x="18" y="70" width="360" height="40" rx="6" class="card"/>
+    <text x="30" y="95">Search library  /  Example model  /  Speed</text>
+    <rect x="18" y="124" width="174" height="74" rx="6" class="card"/>
+    <text x="30" y="150">Saved preset</text>
+    <text x="30" y="177" class="muted">8k context • active</text>
+    <rect x="204" y="124" width="174" height="74" rx="6" class="card"/>
+    <text x="216" y="150">Tuned candidate</text>
+    <text x="216" y="177" class="muted">12k context • passes goals</text>
+    <text x="18" y="226">Workload comparison  /  View plan reasons</text>
+    <text x="18" y="247" class="muted">Acceptance applies on next load.</text>
+    <rect x="18" y="263" width="162" height="42" rx="6" class="focus"/>
+    <text x="30" y="289">Accept candidate</text>
+    <rect x="196" y="263" width="182" height="42" rx="6" class="action"/>
+    <text x="208" y="289">Keep saved preset</text>
+  </g>
+
+  <g transform="translate(24 392)">
+    <rect width="540" height="320" rx="10" class="frame"/>
+    <text x="18" y="28" class="heading">Serving</text>
+    <text x="18" y="54" class="muted">Overview  /  Models  /  Serving  /  Settings</text>
+    <rect x="18" y="70" width="504" height="74" rx="6" class="card"/>
+    <text x="30" y="96">Gateway: Ready  /  Copy inference URL</text>
+    <text x="30" y="123" class="muted">Stop gateway…  /  Confirm affected models before stopping</text>
+    <rect x="18" y="158" width="504" height="74" rx="6" class="card"/>
+    <text x="30" y="184">Loaded models  /  Load model  /  Unload…</text>
+    <text x="30" y="211" class="muted">Example model  /  Ready  /  Preset update pending next load</text>
+    <rect x="18" y="246" width="504" height="56" rx="6" class="card"/>
+    <text x="30" y="269">Standalone sessions  /  Start standalone</text>
+    <text x="30" y="290" class="muted">No standalone sessions</text>
+  </g>
+
+  <g transform="translate(580 392)">
+    <rect width="396" height="320" rx="10" class="frame"/>
+    <text x="18" y="28" class="heading">Overview • narrow</text>
+    <rect x="18" y="44" width="252" height="258" rx="10" class="card"/>
+    <text x="30" y="70">Menu  /  Overview</text>
+    <text x="30" y="97" class="warn">Refresh failed • showing last data</text>
+    <rect x="30" y="108" width="228" height="37" rx="5" class="frame"/>
+    <text x="42" y="132">Gateway: Offline</text>
+    <rect x="30" y="151" width="228" height="37" rx="5" class="frame"/>
+    <text x="42" y="175">Loaded models: Unavailable</text>
+    <rect x="30" y="194" width="228" height="37" rx="5" class="frame"/>
+    <text x="42" y="218">VRAM: Stale • sampled 40s ago</text>
+    <rect x="30" y="237" width="228" height="51" rx="5" class="frame"/>
+    <text x="42" y="261">Generation speed</text>
+    <text x="42" y="279" class="muted">No measured requests</text>
+    <text x="282" y="98" class="muted">Card order stays</text>
+    <text x="282" y="117" class="muted">the same.</text>
+    <text x="282" y="155" class="muted">Text carries</text>
+    <text x="282" y="174" class="muted">state, not color.</text>
+  </g>
+</svg>

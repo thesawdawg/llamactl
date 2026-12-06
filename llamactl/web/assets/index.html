@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Overview · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/dashboard.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to overview</a>
+  <header class="strip">
+    <nav class="navigation" aria-label="Main navigation">
+      <a href="/" aria-current="page">Overview</a>
+      <a href="/models">Models</a>
+      <a href="/stacks">Stacks</a>
+      <a href="/serving">Serving</a>
+      <a href="/settings">Settings</a>
+    </nav>
+    <span>Local management · Read-only overview</span>
+  </header>
+  <main id="main" tabindex="-1">
+    <h1>Overview</h1>
+    <p id="connection" role="status">Loading dashboard…</p>
+    <noscript><p>Enable JavaScript to view live dashboard data.</p></noscript>
+    <p id="serving-freshness" class="freshness"></p>
+    <div class="cards serving-cards">
+      <section aria-labelledby="gateway">
+        <h2 id="gateway">Gateway</h2>
+        <p id="gateway-state">Loading…</p>
+        <code id="endpoint">No endpoint yet</code>
+        <button id="copy-endpoint" type="button" aria-disabled="true">Copy endpoint</button>
+        <p id="copy-result" role="status"></p>
+      </section>
+      <section aria-labelledby="models">
+        <h2 id="models">Gateway models</h2>
+        <div id="model-list"><p>Loading…</p></div>
+      </section>
+      <section aria-labelledby="sessions">
+        <h2 id="sessions">Standalone and attached sessions</h2>
+        <div id="session-list"><p>Loading…</p></div>
+      </section>
+    </div>
+    <section class="detail workflow" aria-labelledby="workflow-heading">
+      <h2 id="workflow-heading">From model file to endpoint</h2>
+      <ol>
+        <li><a href="/settings">Set up your library</a><p>Choose where llamactl finds models and the local engine.</p></li>
+        <li><a href="/models">Plan and tune a model</a><p>Pick a purpose, review the fit, and save a preset before serving.</p></li>
+        <li><a href="/serving">Start serving</a><p>Start the gateway, load your model, and copy the inference endpoint.</p></li>
+      </ol>
+    </section>
+    <section class="detail" aria-labelledby="hardware">
+      <h2 id="hardware">Memory headroom</h2>
+      <p id="hardware-freshness" class="freshness"></p>
+      <div id="memory-charts" class="cards"><p>Loading…</p></div>
+    </section>
+    <section class="detail" aria-labelledby="activity">
+      <h2 id="activity">Recorded gateway traffic</h2>
+      <p id="traffic-freshness" class="freshness"></p>
+      <div id="traffic-charts" class="cards"><p>Loading…</p></div>
+    </section>
+    <section class="detail" aria-labelledby="requests">
+      <h2 id="requests">Recent gateway request log</h2>
+      <div id="request-list"><p>Loading…</p></div>
+    </section>
+  </main>
+</body>
+</html>

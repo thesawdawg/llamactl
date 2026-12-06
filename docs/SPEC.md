@@ -32,7 +32,7 @@ Decisions taken with the owner:
 | Serving | One gateway endpoint (llama-server router mode) first; standalone per-model servers stay available |
 | Profiles | Intent presets; a model can hold several; any preset can still be hand-edited |
 | Hardware | Backend-agnostic detection through llama.cpp's own `--list-devices` |
-| Surfaces | TUI and a headless CLI over the same core |
+| Surfaces | TUI, headless CLI, and a local browser management view (section 27) over the same core |
 | Onboarding | Guided first run |
 | Chat | **Removed.** llamactl is a server-only tool. No chat screen, no `llama-cli` mode |
 | Engines (2026-11-16) | llama.cpp stays the planned engine; other homelab engines, images and audio join behind the same gateway (section 22) |
@@ -40,9 +40,9 @@ Decisions taken with the owner:
 | Model hub (2026-11-16) | llamactl lists every model on the machine, whatever engine or store holds it |
 | Engine installs (2026-11-16) | llamactl installs, updates, pins and removes engines in its own data directory: prebuilt release assets by default, source builds for the llama.cpp family on request, a venv per Python engine (22.12). Models are not part of it |
 
-Non-goals: chat UI, web UI, a hard-coded "best models" list, remote/multi-host management,
+Non-goals: model chat UI, a hard-coded "best models" list, remote/multi-host management,
 vendor install scripts, `sudo` or system package managers, downloading models for non-GGUF
-engines, engines that only pay off on data-centre hardware.
+engines, and engines that only pay off on data-centre hardware.
 
 ## 2. Architecture
 
@@ -2047,3 +2047,59 @@ the config.
 read-only CLI tools, GitHub / PyPI / Hugging Face tools, web search and model finding, the
 disclaimer. B: the approval flow with the changing tools and the second confirmation, and the
 download threshold setting. C: Ask agent buttons and `Ctrl+A`.
+
+## 27. Local web view
+
+**Status:** launch scope, visual direction, and loopback-only administration approved;
+implementation is tracked in the [web view plan](web-view-plan.md). Add a browser interface for administering this machine's llamactl instance, not a model chat client. The web
+view should share the Python core with the TUI and CLI rather than parse CLI output or duplicate
+planning, tuning, or serving rules. Start it explicitly (proposed: `llamactl web`); existing
+commands, the default TUI, and inference client URLs stay unchanged.
+
+### Launch scope
+
+| Area | First release | Follow-up |
+|---|---|---|
+| Overview and Usage | Live gateway and session status, hardware and memory headroom, loaded models, request/token/error trends, endpoint copy | Longer live hardware history |
+| Models | Searchable library, plan explanations, preset editing and activation, guided tuning with progress, cancel, and workload comparisons | Adapter management and model-file deletion |
+| Serving | Gateway start/stop, load/unload, standalone start/stop, structured gateway request diagnostics and connection details | Attaching unmanaged sessions; raw process-log viewing remains in the CLI/TUI |
+| First run and Settings | Reuse existing state; offer setup for engine path, model folders, and default intent; edit basic local serving settings | Credential editing and advanced settings |
+| Discover, Engines, Stack, and Agent | Existing CLI/TUI workflows remain available and documented | Discover/search/downloads, engine management, and stacks; evaluate the management agent separately |
+
+This is a staged path to feature parity, not a promise that every CLI subcommand or TUI action
+ships in the first web release. Do not add a model chat screen or a browser shell.
+
+### Visual direction
+
+Use the dark [Signal](../design-concepts/a4_signal_first_run.svg) palette and the
+[Ops Deck](../design-concepts/a_ops_deck_wide.svg) hierarchy as references: a persistent
+connection/status strip, compact summary cards, and detail views for models and serving. Lead
+the overview with gateway and loaded-model status; put hardware and throughput charts below.
+On narrow screens, collapse navigation and stack cards before detail tables. Use live charts where
+there is useful variation, with visible units, a text summary, and explicit stale/offline states.
+Color supports state labels rather than replacing them. Respect reduced-motion preferences and
+keep controls keyboard-accessible, with visible focus and no focus jumps on refresh.
+
+### Administration boundary
+
+Bind the web management listener to loopback only in the first release, separately from the
+inference gateway; gateway LAN settings must not expose the web view. Ship assets locally without
+new runtime dependencies or external asset requests. Before exposing management actions, verify
+expected Host and Origin, require a per-session request token for mutations, keep GET read-only,
+and keep credentials out of browser responses and logs. Use explicit, typed actions rather than
+arbitrary command execution. Confirm actions that interrupt service and identify the affected target.
+
+### Acceptance criteria
+
+- A packaged install can open the overview without external assets. It works against both a clean
+  state directory and existing state; starting the web view alone does not start inference.
+- Dashboard snapshots report data freshness and distinguish unavailable data from zero. Background
+  refresh does not overwrite form edits or move keyboard focus.
+- A user can choose a model and purpose, review an explained plan, tune, compare results, and
+  explicitly accept or keep the saved preset. Cancellation or rejection does not replace the
+  preset; accepted settings retain the existing next-load behavior.
+- A user can start the gateway, load and unload a model, inspect recent gateway request statuses
+  and timings, and copy its client URL. The UI distinguishes saved settings from running settings.
+- Tests use a scratch `LLAMACTL_HOME` and fake engine services, cover management request protections
+  and core workflows, and leave CLI/TUI behavior unchanged. Verify the packaged assets and exercise
+  keyboard navigation and narrow layouts in a browser before release.

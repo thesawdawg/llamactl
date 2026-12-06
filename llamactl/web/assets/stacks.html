@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stacks · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/stacks.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to stack planner</a>
+  <header class="strip">
+    <nav class="navigation" aria-label="Main navigation">
+      <a href="/">Overview</a>
+      <a href="/models">Models</a>
+      <a href="/stacks" aria-current="page">Stacks</a>
+      <a href="/serving">Serving</a>
+      <a href="/settings">Settings</a>
+    </nav>
+    <span>Local management · Stack planning</span>
+  </header>
+  <main id="main" tabindex="-1">
+    <h1>Stacks</h1>
+    <p>Estimate whether a text model and a System One decision model can stay loaded together.</p>
+    <noscript><p>Enable JavaScript to use stack planning.</p></noscript>
+    <div class="model-workspace">
+      <section aria-labelledby="stack-inputs">
+        <h2 id="stack-inputs">Choose models</h2>
+        <p>Estimate the text model for the Agent purpose, then choose how to pair it.</p>
+        <label for="stack-llm">Text model</label>
+        <select id="stack-llm" disabled></select>
+        <label for="stack-mode">Placement to estimate</label>
+        <select id="stack-mode" disabled>
+          <option value="auto">Recommend a decision partner</option>
+          <option value="solo">Text model only</option>
+          <option value="pair">Choose a decision partner</option>
+        </select>
+        <div id="stack-partner-field" hidden>
+          <label for="stack-partner">Decision model</label>
+          <select id="stack-partner" disabled></select>
+        </div>
+        <div class="stack-actions">
+          <button id="stack-plan" type="button" disabled>Estimate fit</button>
+          <button id="stack-refresh" type="button" disabled>Refresh library</button>
+        </div>
+        <p>Missing a model? Check your <a href="/settings">model folders</a> or open the <a href="/models">library</a>.</p>
+      </section>
+      <section aria-labelledby="stack-result-heading">
+        <h2 id="stack-result-heading">Placement estimates</h2>
+        <p>These estimates use detected memory and default profiles, not a live benchmark or a runtime compatibility check. Estimating does not save or launch anything.</p>
+        <p id="stack-status" role="status">Loading model library…</p>
+        <div id="stack-result"></div>
+        <fieldset id="stack-save-fields" hidden>
+          <legend>Save this estimate</legend>
+          <p>Saving prepares estimated member presets when needed, keeps tuned or edited presets,
+            and does not activate the stack or start serving.</p>
+          <label for="stack-name">New stack name</label>
+          <input id="stack-name" maxlength="80" autocomplete="off">
+          <div class="stack-actions"><button id="stack-save" type="button" disabled>Save stack</button></div>
+        </fieldset>
+        <p id="stack-save-status" role="status"></p>
+      </section>
+    </div>
+    <section class="detail" aria-labelledby="saved-stacks-heading">
+      <h2 id="saved-stacks-heading">Saved stacks</h2>
+      <p id="saved-stacks-status" role="status">Loading saved stacks…</p>
+      <ul id="saved-stacks"></ul>
+      <p>Select a stack to limit the gateway’s saved model definitions to its members.
+        This does not start or stop the gateway. Manage running models in <a href="/serving">Serving</a>.
+        Choose a member below to benchmark it with its partner’s estimated memory reserved.</p>
+      <p id="stack-scope-status" role="status"></p>
+      <dialog id="stack-scope-review" class="review-dialog" aria-labelledby="stack-scope-title">
+        <form method="dialog">
+          <h3 id="stack-scope-title"></h3>
+          <p id="stack-scope-details"></p>
+          <div class="dialog-actions">
+            <button value="cancel" autofocus>Back</button>
+            <button id="stack-scope-confirm" value="apply">Apply change</button>
+          </div>
+        </form>
+      </dialog>
+    </section>
+    <section class="detail" aria-labelledby="stack-tune-heading">
+      <h2 id="stack-tune-heading" tabindex="-1">Tune a stack member</h2>
+      <p id="tune-target">Choose a member from Saved stacks.</p>
+      <p>Tune one model at a time. The benchmark reserves memory based on its partner’s saved preset;
+        it does not start the partner. Accepting saves only the benchmarked member’s preset for its next load.</p>
+      <button id="start-tune" type="button" disabled>Review benchmark…</button>
+      <button id="cancel-tune" type="button" hidden>Cancel benchmark</button>
+      <p id="tune-status" role="status"></p>
+      <p id="tune-error" role="alert" hidden></p>
+      <dialog id="tune-review" aria-labelledby="stack-tune-review-heading">
+        <form method="dialog">
+          <h3 id="stack-tune-review-heading">Review stack benchmark</h3>
+          <p id="tune-review-target"></p>
+          <p>Benchmarks use real RAM and VRAM; wait until the host has enough headroom. Neither model is
+            loaded into the gateway by this action. Nothing is saved without your acceptance.</p>
+          <div class="dialog-actions">
+            <button value="cancel" autofocus>Back</button>
+            <button value="start">Start benchmark</button>
+          </div>
+        </form>
+      </dialog>
+      <div id="tune-comparison" class="cards"></div>
+      <button id="accept-tune" type="button" hidden>Accept candidate</button>
+      <button id="keep-tune" type="button" hidden>Keep current preset</button>
+    </section>
+  </main>
+</body>
+</html>

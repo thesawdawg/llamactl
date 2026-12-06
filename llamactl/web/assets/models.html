@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Models · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/models.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to models</a>
+  <header class="strip">
+    <nav class="navigation" aria-label="Main navigation">
+      <a href="/">Overview</a>
+      <a href="/models" aria-current="page">Models</a>
+      <a href="/stacks">Stacks</a>
+      <a href="/serving">Serving</a>
+      <a href="/settings">Settings</a>
+    </nav>
+    <span>Local management</span>
+  </header>
+  <main id="main" tabindex="-1">
+    <h1>Models</h1>
+    <noscript><p>Enable JavaScript to browse and plan local models.</p></noscript>
+    <div class="model-workspace">
+      <section aria-labelledby="library-heading">
+        <h2 id="library-heading">Local GGUF library</h2>
+        <label for="search">Search model name or file</label>
+        <input id="search" type="search" autocomplete="off">
+        <p id="catalog-status" role="status">Loading models…</p>
+        <ul id="catalog"></ul>
+      </section>
+      <section aria-labelledby="plan-heading">
+        <h2 id="plan-heading">Model workspace</h2>
+        <p id="plan-status" role="status">Choose a model to estimate a plan.</p>
+        <div id="model-detail" hidden>
+          <h3 id="model-name"></h3>
+          <p id="model-info"></p>
+          <label for="intent">Purpose</label>
+          <select id="intent"></select>
+          <div id="plan-result"></div>
+          <details id="expert-usage" hidden>
+            <summary>Expert Usage</summary>
+            <p>Open a saved LMT1 calibration trace. This is not live usage or a placement recommendation.
+              Choose a trace from this model; the file does not identify its model.</p>
+            <label for="expert-file">Saved trace file (read locally, not uploaded)</label>
+            <input id="expert-file" type="file">
+            <p id="expert-status" role="status">No trace open.</p>
+            <table id="expert-table" hidden>
+              <caption>Expert selections by layer</caption>
+              <thead><tr><th scope="col">Layer</th><th scope="col">Selections</th><th scope="col">Observed experts</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </details>
+          <h3>Saved presets</h3>
+          <p>Edits and activation apply on the next load. Accepting a successful tune can create a preset.</p>
+          <p id="preset-status" role="status"></p>
+          <div id="presets"></div>
+        </div>
+      </section>
+    </div>
+    <section class="detail" aria-labelledby="tune-heading">
+      <h2 id="tune-heading">Guided tuning</h2>
+      <p id="tune-target">Choose a model and purpose to tune.</p>
+      <p>Runs local llama.cpp benchmarks with the saved goals for that purpose, or the defaults.
+        This uses real hardware. Nothing is saved unless you accept a successful candidate.</p>
+      <button id="start-tune" type="button" disabled>Review benchmark…</button>
+      <button id="cancel-tune" type="button" hidden>Cancel benchmark</button>
+      <p id="tune-status" role="status"></p>
+      <p id="tune-error" role="alert" hidden></p>
+      <dialog id="tune-review" aria-labelledby="tune-review-heading">
+        <form method="dialog">
+          <h3 id="tune-review-heading">Review benchmark</h3>
+          <p id="tune-review-target"></p>
+          <p>Benchmarks compete for RAM and VRAM with served models. Make sure you have enough headroom.
+            Starting a benchmark does not save a preset.</p>
+          <div class="dialog-actions">
+            <button value="cancel" autofocus>Back</button>
+            <button value="start">Start benchmark</button>
+          </div>
+        </form>
+      </dialog>
+      <div id="tune-comparison" class="cards"></div>
+      <button id="accept-tune" type="button" hidden>Accept candidate</button>
+      <button id="keep-tune" type="button" hidden>Keep current preset</button>
+    </section>
+  </main>
+</body>
+</html>

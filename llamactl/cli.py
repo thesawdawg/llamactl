@@ -2230,6 +2230,7 @@ def build_parser() -> argparse.ArgumentParser:
                             help="print one JSON document and nothing else on stdout")
         return sp
 
+    sub.add_parser("web", help="open the local management web listener (127.0.0.1:8765)")
     add("hw", cmd_hw, "show devices, RAM, CPU, calibration and the llama.cpp build", json_out=True)
     sp = add("ls", cmd_ls, "list models with plans per intent and presets", json_out=True)
     sp.add_argument("--kind", choices=("text", "embed", "decision", "image", "speech",
@@ -2454,6 +2455,14 @@ def main(argv: list[str] | None = None, services: Services | None = None) -> int
     if args.command is None:
         return launch_tui(termux=True) if args.termux else launch_tui()
     err = services.err if services else sys.stderr
+    if args.command == "web":
+        from .web.server import run
+        try:
+            run()
+        except OSError as e:
+            err.write(f"llamactl: error: cannot serve the web view: {e}\n")
+            return EXIT_FAILURE
+        return EXIT_OK
     if args.command == "experts":
         from .experts import CALIBRATION_PROMPT, ExpertTraceError, capture_trace, write_report
 

@@ -582,3 +582,15 @@ Tracks [SPEC.md](SPEC.md) section 11. Tick an item in the same commit that compl
 ## Phase 53 - llamactl-agent (SPEC 26)
 
 Tracked in [agent/todo.md](agent/todo.md) (plan: [agent/plan.md](agent/plan.md)); phases A (tab, model, read-only tools, web), B (changing tools) and C (entry points).
+
+## Phase 54 - Local web view (SPEC 27)
+
+- [x] Approve launch scope, status-first dark visual direction, and loopback-only administration
+- [x] Complete [sketches](web-view-wireframes.svg) and identify the [available dashboard metrics](web-view-metrics.md)
+- [x] Build the local web app foundation
+- [x] Build the live dashboard with serving status, memory charts, and gateway request activity
+- [x] Build the local GGUF model and tuning workspace
+- [x] Build gateway and standalone controls, structured diagnostics, and basic setup/settings
+- [ ] Verify, package, and document the web view
+
+See the [web view plan](web-view-plan.md) for milestone acceptance checks.

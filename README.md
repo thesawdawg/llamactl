@@ -99,6 +99,33 @@ uv sync --extra dev
 .venv/bin/pytest -q                     # tests
 ```
 
+## Local web preview
+
+Run `llamactl web` and open <http://127.0.0.1:8765/>. The dashboard shows serving
+status, memory headroom, recorded gateway traffic, and recent HTTP request statuses.
+The **Models** tab browses configured GGUFs and explains fit and context estimates by
+purpose. You can edit context, slots, CPU threads, and GPU layers on existing presets
+and activate them for the next load. **Guided tuning** runs a cancellable local llama.cpp
+benchmark with saved or default goals. Review the baseline and candidate workloads;
+accepting a successful result creates or updates the preset for the next load. Use the
+CLI or TUI for advanced tuning and other engines. **Stacks** estimates whether an
+Agent-purpose text model and a System One model fit together. Let the planner
+recommend a partner, choose one explicitly, or estimate the text model alone.
+Save a reviewed estimate as a named stack, then explicitly select it or clear the
+restriction on gateway model definitions. This does not start, stop, or unload models;
+already-running models keep their definitions until unloaded. Choose a saved stack
+member to benchmark it with the partner’s estimated memory reserved, then review
+and accept each candidate separately. The **Serving** tab starts and stops
+the gateway, shows copyable client URLs, and loads or unloads listed gateway models.
+Use **Apply saved model definitions** to pick up new presets without changing running
+models. You can also start a loopback-only standalone server from a saved llama.cpp
+preset and stop managed sessions. Serving shows recent request statuses and timings;
+raw process logs stay in the CLI/TUI. **Settings** also handles first-run setup: choose
+the llama-server folder, model folders, default purpose, gateway port, and metrics.
+Saving does not restart services or expose API keys. The
+listener is local-only regardless of inference gateway settings and does not start
+inference. Stop it with Ctrl+C. Running `llamactl` without arguments still opens the TUI.
+
 ## First run
 
 `llamactl` with no arguments opens the TUI. On the first run a five-step setup opens:

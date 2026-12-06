@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/settings.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to settings</a>
+  <header class="strip">
+    <nav class="navigation" aria-label="Main navigation">
+      <a href="/">Overview</a>
+      <a href="/models">Models</a>
+      <a href="/stacks">Stacks</a>
+      <a href="/serving">Serving</a>
+      <a href="/settings" aria-current="page">Settings</a>
+    </nav>
+    <span>Local management</span>
+  </header>
+  <main id="main" tabindex="-1">
+    <h1 id="settings-title">Settings</h1>
+    <p id="settings-status" role="status">Loading saved settings…</p>
+    <noscript><p>Enable JavaScript to edit settings.</p></noscript>
+    <section class="settings-workspace">
+      <form id="settings-form">
+        <fieldset id="settings-fields" disabled>
+          <legend>Saved configuration</legend>
+          <label for="bin-dir">Folder containing llama-server</label>
+          <input id="bin-dir" type="text" required>
+          <label for="model-dirs">Model folders (one per line)</label>
+          <textarea id="model-dirs" rows="4"></textarea>
+          <label for="default-intent">Default purpose</label>
+          <select id="default-intent" required></select>
+          <label for="gateway-port">Inference gateway port (takes effect on restart)</label>
+          <input id="gateway-port" type="number" min="1" max="65535" required>
+          <label><input id="gateway-metrics" type="checkbox"> Record inference gateway metrics</label>
+          <p>Saving does not start or restart inference. Use the CLI or TUI for bind addresses and API keys.</p>
+          <button id="save-settings" type="submit">Save settings</button>
+        </fieldset>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

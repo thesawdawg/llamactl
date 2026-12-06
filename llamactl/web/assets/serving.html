@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Serving · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/serving.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to serving</a>
+  <header class="strip">
+    <nav class="navigation" aria-label="Main navigation">
+      <a href="/">Overview</a>
+      <a href="/models">Models</a>
+      <a href="/stacks">Stacks</a>
+      <a href="/serving" aria-current="page">Serving</a>
+      <a href="/settings">Settings</a>
+    </nav>
+    <span>Local management</span>
+  </header>
+  <main id="main" tabindex="-1">
+    <h1>Serving</h1>
+    <p id="serving-status" role="status">Loading serving status…</p>
+    <noscript><p>Enable JavaScript to view and manage serving.</p></noscript>
+    <div class="cards">
+      <section aria-labelledby="gateway-title">
+        <h2 id="gateway-title">Gateway</h2>
+        <p id="gateway-state">Loading…</p>
+        <ul id="endpoints"></ul>
+        <button id="copy-endpoint" type="button" disabled>Copy first endpoint</button>
+        <button id="start-gateway" type="button" disabled>Start gateway</button>
+        <button id="stop-gateway" type="button" disabled>Stop gateway…</button>
+      </section>
+      <section aria-labelledby="sessions-title">
+        <h2 id="sessions-title">Standalone and attached sessions</h2>
+        <ul id="sessions"></ul>
+        <p>Browser-launched standalone servers listen only on this machine. Attached sessions are read-only.</p>
+        <div class="serving-workspace">
+          <label for="standalone-picker">Saved standalone preset</label>
+          <select id="standalone-picker" disabled><option value="">Choose a preset</option></select>
+          <button id="start-standalone" type="button" disabled>Start standalone</button>
+          <label for="session-picker">Managed session</label>
+          <select id="session-picker" disabled><option value="">Choose a session</option></select>
+          <button id="stop-standalone" type="button" disabled>Stop session…</button>
+        </div>
+      </section>
+    </div>
+    <section class="detail serving-workspace" aria-labelledby="models-title">
+      <h2 id="models-title">Gateway models</h2>
+      <p id="models-status"></p>
+      <button id="refresh-models" type="button" disabled>Apply saved model definitions</button>
+      <label for="model-picker">Served model</label>
+      <select id="model-picker" disabled><option value="">Choose a model</option></select>
+      <p id="model-status"></p>
+      <button id="load-model" type="button" disabled>Load model</button>
+      <button id="unload-model" type="button" disabled>Unload model…</button>
+    </section>
+    <section id="confirmation" class="detail" aria-labelledby="confirmation-title" hidden>
+      <h2 id="confirmation-title">Confirm interruption</h2>
+      <p id="confirmation-message"></p>
+      <button id="confirm-action" type="button">Confirm</button>
+      <button id="cancel-action" type="button">Keep running</button>
+    </section>
+    <p id="action-result" role="status"></p>
+    <section class="detail" aria-labelledby="diagnostics-heading">
+      <h2 id="diagnostics-heading">Recent gateway diagnostics</h2>
+      <p id="diagnostics-status">Loading request activity…</p>
+      <ul id="diagnostics-list"></ul>
+      <p>Only timestamps, HTTP statuses, and durations are shown. Use the CLI or TUI for process logs.</p>
+    </section>
+  </main>
+</body>
+</html>
