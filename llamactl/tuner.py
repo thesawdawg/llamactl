@@ -35,7 +35,7 @@ from .config import LOG_DIR, Config, Preset, Profile
 from .decision import DecisionBenchmark
 from .gateway import terminate_group
 from .gguf import ModelInfo
-from .goals import TuningGoals, TuningPolicy
+from .goals import StretchTier, TuningGoals, TuningPolicy
 from .hardware import Device, Host
 from .intents import KV_NEVER, Intent
 from .measure import (ERR_ARGS, ERR_BENCH, ERR_CANCELLED, ERR_LOAD, ERR_OOM, ERR_TIMEOUT,
@@ -52,12 +52,14 @@ HOW_PLAN, HOW_CTX_DOWN, HOW_KV_Q8, HOW_SPILL = "plan", "ctx down", "q8_0 KV", "s
 HOW_ALL_GPU, HOW_CTX_UP, HOW_THREADS = "all GPU", "ctx up", "threads"
 HOW_MORE_RAM, HOW_MOE_BACK = "more experts to RAM", "experts back to GPU"
 HOW_BISECT = "ctx bisect"
+HOW_STRETCH = "stretch"
 
 CTX_STEP = 4096             # context probes are multiples of this
 SPEED_TOLERANCE = 0.05      # extra context beyond the target may cost at most ~5% speed
 SPILL_RATIO = 1 / 3         # below this share of the family best a trial probably spilled
 MOE_EXTRA_TRIALS = 3        # MoE models get this many launches beyond --trials for the split
 DEFAULT_TRIALS = 10         # launches per tune: baseline, context search and speed variants
+STRETCH_TRIALS = 3          # extra launches per stretch tier (its placement ladder included)
 
 # ServerRunner timing (seconds).
 HEALTH_BASE = 60.0        # health timeout = HEALTH_BASE + HEALTH_PER_GB per GB of model file,
@@ -201,6 +203,11 @@ class TuneResult:
         closest_measurement: Its measurement.
         relaxed: The goals `closest` meets: violated floors lowered to its measured values,
             and ``max_context`` set to its context when it is below the minimum.
+        stretch: The stretch tier `best` met, when the winner came from one; None when it
+            met the normal floors.
+        fallback: For a stretch winner, the best trial that met the normal floors (the
+            faster, smaller-context alternative), else None.
+        fallback_measurement: Its measurement.
     """
 
     intent: str
@@ -217,6 +224,9 @@ class TuneResult:
     closest: Candidate | None = None
     closest_measurement: Measurement | None = None
     relaxed: TuningGoals | None = None
+    stretch: StretchTier | None = None
+    fallback: Candidate | None = None
+    fallback_measurement: Measurement | None = None
 
     def accept_closest(self) -> TuneResult:
         """This result with the closest trial as its winner, to save it after explicit approval.
@@ -952,6 +962,9 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     cancelled = complete = False
     last_failure = ""
     budget = trial_budget(info, max_trials)
+    tiers = () if info.is_decision or info.is_embedding else goals.stretch
+    search_budget = budget              # the normal search never spends the stretch reserve
+    budget += STRETCH_TRIALS * len(tiers)
 
     def predicted_gpu_bytes(prof: Profile, context: int) -> int | None:
         """Measured-VRAM prediction for an all-GPU launch of `prof` at `context`.
@@ -1150,11 +1163,12 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     baseline_measurement: Measurement | None = None
     durations: list[float] = []     # seconds per finished launch, for the time estimate
 
-    def run(cand: Candidate) -> tuple[Measurement, str, str] | None:
+    def run(cand: Candidate, judge: TuningGoals = goals) -> tuple[Measurement, str, str] | None:
         """Launch one trial, record it and report progress.
 
         Args:
             cand: The candidate to measure.
+            judge: The floors it must meet (a stretch tier's, or the normal goals).
 
         Returns:
             (measurement, failure or "", headroom/spill reject reason or ""), or None when
@@ -1169,6 +1183,8 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
             progress(TrialEvent(index, budget, "start", cand.summary,
                                 n_cpu_moe=cand.profile.n_cpu_moe, eta_s=eta))
         started = clock()
+        if isinstance(runner, ServerRunner):
+            runner.goals = judge        # near-floor re-measurement follows the floors in force
         try:
             m = runner.measure(info.path, cand.profile, cancel)
         except KeyboardInterrupt:
@@ -1182,7 +1198,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         history.append((cand, m))
         seen.add(profile_key(cand.profile))
         reject = space.reject_reason(cand, m, history) if m.ok else ""
-        failure = (reject if m.ok else m.error) or goal_failure(goals, m)
+        failure = (reject if m.ok else m.error) or goal_failure(judge, m)
         last_failure = failure
         notes.append(failure)
         trials.append(measured_trial(intent.key, info, host, cand, m))
@@ -1191,7 +1207,7 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
                                 cand.profile.n_cpu_moe))
         return m, failure, reject
 
-    while len(trials) < budget:
+    while len(trials) < search_budget:
         outcome = run(candidate)
         if outcome is None:
             cancelled = True
@@ -1250,17 +1266,59 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
             complete = True
             break
         candidate = probe
+    # Stretch tiers, largest first: a bigger context accepted at slower floors.
+    tier: StretchTier | None = None
+    tier_passing: list[tuple[Candidate, Measurement]] = []
+    tier_intent = intent
+    reached = max((c.ctx_per_slot for c, _ in passing if c.ctx_per_slot >= floor), default=0)
+    trained = planner.ctx_ceiling(replace(intent, ctx_max=0), info)
+    for option in tiers:
+        if cancelled or option.min_context <= reached:
+            break                       # the normal floors already hold at this context
+        if option.min_context > trained:
+            notes.append(f"stretch {option.min_context}: above the trained context ({trained})")
+            continue
+        judge = option.floors(goals)
+        context = option.min_context
+        tier_intent = replace(intent, ctx_min=context, ctx_target=context, ctx_max=context)
+        ladder = SearchSpace(tier_intent, info, host, headroom_pct, space.fixed)
+        probe: Candidate | None = at_context(context, HOW_STRETCH)
+        while probe is not None and len(trials) < budget:
+            outcome = run(probe, judge)
+            if outcome is None:
+                cancelled = True
+                break
+            measured, failure, reject = outcome
+            if not failure:
+                tier, tier_passing = option, [(probe, measured)]
+                break
+            if not (reject or (not measured.ok and measured.resource_failure)):
+                break                   # too slow at this context, or a hard error
+            # Same context, more modest placement (experts to RAM, q8_0 K/V, spill).
+            probe = ladder.down(probe, measured)
+            if probe is not None and (profile_key(probe.profile) in seen
+                                      or probe.ctx_per_slot < context):
+                probe = None
+        if tier is not None:
+            break
     # Speed variants of the winner at its context, while the budget lasts.
     while not cancelled and len(trials) < budget:
-        winner = pick_winner(intent, info, [cm for cm in passing if cm[0].ctx_per_slot >= floor])
+        if tier is not None:
+            winner = pick_winner(tier_intent, info, tier_passing)
+        else:
+            winner = pick_winner(intent, info, [cm for cm in passing if cm[0].ctx_per_slot >= floor])
         variant = space.variant(winner[0], history) if winner else None
         if variant is None:
             break
-        outcome = run(variant)
+        outcome = run(variant, tier.floors(goals) if tier is not None else goals)
         if outcome is None:
             cancelled = True
             break
-        if not outcome[1] and variant.ctx_per_slot <= ceiling:
+        if outcome[1]:
+            continue
+        if tier is not None:
+            tier_passing.append((variant, outcome[0]))
+        elif variant.ctx_per_slot <= ceiling:
             passing.append((variant, outcome[0]))
     status = "cancelled; " if cancelled else "" if complete else "trial budget reached; "
     inferred = (f" Skipped {len(skipped)} lower context(s) ({', '.join(map(str, skipped))}): "
@@ -1271,6 +1329,10 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
         largest = max(c.ctx_per_slot for c, _ in below)
         last_failure = (f"floors met only at {largest} tokens/request, below the {intent.key} "
                         f"minimum of {floor}; lower the context goal to accept it")
+    if tier is not None:
+        return _stretch_result(intent, info, goals, tier, tier_intent, tier_passing, passing,
+                               trials, notes, status, cancelled, baseline_measurement,
+                               base if baseline else None)
     if not passing:
         message = ("cancelled before any trial ran" if cancelled and not trials else
                    f"{status}goals unmet: {last_failure or 'no passing trial'}.{inferred}")
@@ -1320,6 +1382,52 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
     message = f"{status}{why}"
     return TuneResult(intent.key, best, measurement, trials, True, message, cancelled,
                       tuple(notes), why, baseline_measurement, base if baseline else None)
+
+
+def _stretch_result(intent: Intent, info: ModelInfo, goals: TuningGoals, tier: StretchTier,
+                    tier_intent: Intent, tier_passing: list[tuple[Candidate, Measurement]],
+                    passing: list[tuple[Candidate, Measurement]], trials: list[Trial],
+                    notes: list[str], status: str, cancelled: bool,
+                    baseline: Measurement | None, baseline_profile: Profile | None) -> TuneResult:
+    """The result of a tune whose winner met a stretch tier rather than the normal floors.
+
+    Args:
+        intent: The goal-resolved intent of the normal search.
+        info: Model metadata.
+        goals: The preset's goals.
+        tier: The tier that passed.
+        tier_intent: The intent pinned to the tier's context.
+        tier_passing: Trials that met the tier's floors.
+        passing: Trials that met the normal floors (the fallback comes from them).
+        trials: Every trial.
+        notes: Every trial's failure or reject reason.
+        status: "cancelled; ", "trial budget reached; " or "".
+        cancelled: The search was cancelled.
+        baseline: The baseline measurement, if one was taken.
+        baseline_profile: Its profile.
+
+    Returns:
+        A successful result with `fallback` set to the normal winner, if any.
+    """
+    winner = pick_winner(tier_intent, info, tier_passing)
+    assert winner is not None
+    best, measurement = winner
+    fallback = pick_winner(intent, info, passing)
+    why = (f"Stretch tier {tier.text()}: {best.ctx_per_slot} tokens/request at "
+           f"{measurement.gen_tps:.1f} output TPS and {measurement.effective_tps:.1f} effective "
+           f"TPS per turn. {goals.benchmark.capitalize()} workload suite.")
+    why += (f" Normal floors held up to {fallback[0].ctx_per_slot} tokens/request at "
+            f"{fallback[1].effective_tps:.1f} effective TPS." if fallback else
+            " Nothing met the normal floors.")
+    if measurement.workloads:
+        reach = max(w.occupancy_tokens + w.generated_tokens for w in measurement.workloads)
+        if best.ctx_per_slot > reach * 1.1:
+            why += (f" Speed verified up to ~{reach:,} tokens of occupancy, not the whole "
+                    f"{best.ctx_per_slot:,}-token window; the Full suite checks up to 95%.")
+    return TuneResult(intent.key, best, measurement, trials, True, f"{status}{why}", cancelled,
+                      tuple(notes), why, baseline, baseline_profile, stretch=tier,
+                      fallback=fallback[0] if fallback else None,
+                      fallback_measurement=fallback[1] if fallback else None)
 
 
 def slow_prompt_note(info: ModelInfo, profile: Profile, benchmark: str) -> str:

@@ -23,7 +23,7 @@ from .. import actions, advisor, cfgedit, hardware, schema, stack, tuner
 from ..actions import ActionError, TuneOutcome
 from ..gateway import LOADED, LOADING, SLEEPING, GatewayError
 from ..gguf import ModelInfo
-from ..goals import TuningGoals, TuningPolicy
+from ..goals import TuningGoals, TuningPolicy, format_tiers, parse_tiers
 from ..guidance import BENCHMARK_HELP, SPEED_HELP, context_guidance, launch_guidance, measurement_guidance
 from ..command import effective_profile
 from ..fmt import duration_str
@@ -277,6 +277,10 @@ class TuneScreen(ModalScreen[str | None]):
                                 disabled=self.info.is_embedding or self.info.is_decision)
                     yield Label("Minimum input TPS (0 = off)")
                     yield Input("0", id="t_prompt", validators=[Number(minimum=0)])
+                    yield Label("Stretch tiers: larger contexts accepted at slower floors, largest "
+                                "kept (CONTEXT: gen=N, eff=N, prompt=N; blank floor = normal, 0 = off)")
+                    yield Input("", id="t_stretch", placeholder="256k: gen=8, eff=0; 192k: gen=10",
+                                disabled=self.info.is_embedding or self.info.is_decision)
                     yield Label("Benchmark suite")
                     yield Select([("Quick", "quick"), ("Normal", "normal"), ("Full", "full")],
                                  value="normal", allow_blank=False, id="t_benchmark",
@@ -386,6 +390,7 @@ class TuneScreen(ModalScreen[str | None]):
                            ("latency", goals.max_latency_ms)):
             self.query_one(f"#t_{key}", Input).value = str(value)
         self.query_one("#t_benchmark", Select).value = goals.benchmark
+        self.query_one("#t_stretch", Input).value = format_tiers(goals.stretch)
 
     def _show_setup(self) -> None:
         """Show the reviewed launch source and all parameters without starting work.
@@ -460,7 +465,9 @@ class TuneScreen(ModalScreen[str | None]):
             min_gen_tps=0 if self.info.is_decision else float(self.query_one("#t_generation", Input).value),
             min_prompt_tps=float(self.query_one("#t_prompt", Input).value),
             max_latency_ms=float(self.query_one("#t_latency", Input).value),
-            benchmark=str(self.query_one("#t_benchmark", Select).value))
+            benchmark=str(self.query_one("#t_benchmark", Select).value),
+            stretch=() if self.info.is_decision or self.info.is_embedding
+            else parse_tiers(self.query_one("#t_stretch", Input).value))
 
     @on(Input.Changed, "#t_context")
     def _context_changed(self) -> None:
@@ -1068,6 +1075,13 @@ class TuneScreen(ModalScreen[str | None]):
                                    f"{old_measurement.effective_tps:.1f}" if old_measurement and old_measurement.effective_tps else "Not measured",
                                    f"{result.measurement.latency_ms:.1f}" if self.info.is_decision else
                                    f"{result.measurement.effective_tps:.1f}")
+                if result.stretch is not None:
+                    fallback = result.fallback_measurement
+                    comparison.add_row(
+                        f"Stretch tier {result.stretch.text()}: normal floors → stretch",
+                        f"{result.fallback.ctx_per_slot} ctx, {fallback.gen_tps:.1f} gen TPS"
+                        if result.fallback is not None and fallback is not None else "Not met",
+                        f"{result.best.ctx_per_slot} ctx, {result.measurement.gen_tps:.1f} gen TPS")
                 if comparison.row_count == 0:
                     comparison.add_row("Launch settings", "Current", "Unchanged")
                 comparison.display = True

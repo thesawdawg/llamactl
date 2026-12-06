@@ -273,3 +273,28 @@ def test_result_names_the_occupancy_speed_was_verified_at() -> None:
                   goals=TuningGoals())
     assert result.ok and result.best is not None and result.best.ctx_per_slot == 131072
     assert "verified up to ~25,128 tokens" in result.message
+
+
+def test_stretch_tier_trades_speed_for_context_and_keeps_the_fallback() -> None:
+    """A 256k tier with a lower generation floor wins over the faster 128k agent result;
+    a tier the model cannot meet leaves the normal winner in place."""
+    from llamactl.goals import parse_tiers
+
+    info = _info(1e9, 4, 1, 262144)
+
+    def speed(profile: Profile) -> Measurement:
+        slow = profile.ctx_size > 131072
+        return ok(vram=2, gen=9 if slow else 30, effective_tps=4 if slow else 25)
+
+    goals = TuningGoals(min_gen_tps=12.5, benchmark="quick",
+                        stretch=parse_tiers("256k: gen=8, eff=0"))
+    assert TuningGoals.from_dict(json.loads(json.dumps(goals.to_dict()))) == goals
+    result = tune(by_key["agent"], info, _host(), Profile(), Scripted(speed), goals=goals)
+    assert result.ok and result.stretch == goals.stretch[0]
+    assert result.best is not None and result.best.ctx_per_slot == 262144
+    assert result.fallback is not None and result.fallback.ctx_per_slot == 131072
+
+    strict = TuningGoals(min_gen_tps=12.5, benchmark="quick", stretch=parse_tiers("256k: gen=10"))
+    result = tune(by_key["agent"], info, _host(), Profile(), Scripted(speed), goals=strict)
+    assert result.ok and result.stretch is None and result.best is not None
+    assert result.best.ctx_per_slot == 131072

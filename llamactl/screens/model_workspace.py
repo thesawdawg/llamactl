@@ -13,7 +13,7 @@ from textual.widgets import Button, Collapsible, DataTable, Footer, Header, Inpu
 
 from .. import actions, schema
 from ..config import Preset, Profile
-from ..goals import TuningGoals
+from ..goals import TuningGoals, format_tiers
 from ..decision import DECISION_HELP
 from ..guidance import (BENCHMARK_HELP, SEARCH_HELP, SPEED_HELP, context_guidance,
                         launch_guidance, measurement_guidance)
@@ -56,9 +56,15 @@ def goal_changes(saved: TuningGoals | None, candidate: TuningGoals) -> list[tupl
               ("min_prompt_tps", "Goal: input TPS floor"),
               ("min_gen_tps", "Goal: output TPS floor"),
               ("max_latency_ms", "Goal: maximum request latency (ms)"),
-              ("benchmark", "Goal: benchmark level"))
-    return [(label, str(getattr(saved, key)) if saved else "Not saved",
-             str(getattr(candidate, key))) for key, label in fields
+              ("benchmark", "Goal: benchmark level"),
+              ("stretch", "Goal: stretch tiers"))
+
+    def shown(goals: TuningGoals, key: str) -> str:
+        value = getattr(goals, key)
+        return (format_tiers(value) or "None") if key == "stretch" else str(value)
+
+    return [(label, shown(saved, key) if saved else "Not saved", shown(candidate, key))
+            for key, label in fields
             if saved is None or getattr(saved, key) != getattr(candidate, key)]
 
 

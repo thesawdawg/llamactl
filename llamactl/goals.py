@@ -12,6 +12,160 @@ if TYPE_CHECKING:
 # Planner verdicts whose prompt path runs partly or wholly from RAM (`planner.VERDICT_*`).
 OFFLOADED_PLACEMENTS = frozenset({"GPU+CPU", "CPU"})
 OFFLOADED_GEN_TPS = 10.0    # default generation floor when the effective floor is off
+MAX_STRETCH_TIERS = 4
+_TIER_KEYS = {"gen": "min_gen_tps", "eff": "min_effective_tps", "prompt": "min_prompt_tps"}
+
+
+@dataclass(frozen=True)
+class StretchTier:
+    """Relaxed speed floors accepted in exchange for a larger context per request.
+
+    A tier says "at ``min_context`` tokens per request or more, these floors are enough".
+    After the normal search, the tuner probes each tier's context and adopts the largest
+    one whose measurement meets the tier's floors. A floor left as None keeps the preset's
+    normal floor; zero turns that floor off for the tier.
+
+    Attributes:
+        min_context: Context per request (slot) the tier applies from.
+        min_gen_tps: Output-generation floor at this context, or None to inherit.
+        min_effective_tps: Effective output TPS floor at this context, or None to inherit.
+        min_prompt_tps: Input-processing floor at this context, or None to inherit.
+    """
+
+    min_context: int
+    min_gen_tps: float | None = None
+    min_effective_tps: float | None = None
+    min_prompt_tps: float | None = None
+
+    def __post_init__(self) -> None:
+        """Reject tiers that cannot be searched.
+
+        Raises:
+            ValueError: For a non-positive context or a negative/nonfinite floor.
+        """
+        if isinstance(self.min_context, bool) or int(self.min_context) != self.min_context \
+                or self.min_context <= 0:
+            raise ValueError("a stretch tier needs a positive whole context")
+        for value in (self.min_gen_tps, self.min_effective_tps, self.min_prompt_tps):
+            if value is not None and (not math.isfinite(value) or value < 0):
+                raise ValueError("stretch floors must be finite nonnegative numbers")
+
+    def floors(self, goals: TuningGoals) -> TuningGoals:
+        """The goals a trial at this tier's context is judged against.
+
+        Args:
+            goals: The preset's normal goals.
+
+        Returns:
+            `goals` with this tier's floors applied and no stretch tiers of its own.
+        """
+        changes = {key: value for key, value in (("min_gen_tps", self.min_gen_tps),
+                                                 ("min_effective_tps", self.min_effective_tps),
+                                                 ("min_prompt_tps", self.min_prompt_tps))
+                   if value is not None}
+        return replace(goals, stretch=(), **changes)
+
+    def text(self) -> str:
+        """Compact form, e.g. ``262144: gen=8, eff=0`` (``*`` when nothing is relaxed)."""
+        parts = [f"{short}={getattr(self, key):g}" for short, key in _TIER_KEYS.items()
+                 if getattr(self, key) is not None]
+        return f"{self.min_context}: {', '.join(parts) or '*'}"
+
+    @classmethod
+    def from_dict(cls, data: Any) -> StretchTier:
+        """Read a tier from configuration or a browser request.
+
+        Args:
+            data: JSON object with ``min_context`` and optional floors.
+
+        Returns:
+            The tier.
+
+        Raises:
+            ValueError: When the object is malformed.
+        """
+        if not isinstance(data, dict) or isinstance(data.get("min_context"), bool):
+            raise ValueError("a stretch tier must be an object with min_context")
+
+        def floor(key: str) -> float | None:
+            value = data.get(key)
+            if value is None or value == "":
+                return None
+            if isinstance(value, bool):
+                raise ValueError(f"{key} must be a number")
+            return float(value)
+
+        raw = data.get("min_context")
+        context = int(raw)
+        if float(raw) != context:
+            raise ValueError("min_context must be a whole number")
+        return cls(context, floor("min_gen_tps"), floor("min_effective_tps"), floor("min_prompt_tps"))
+
+
+def normalize_tiers(tiers: Any) -> tuple[StretchTier, ...]:
+    """Validate and order stretch tiers, largest context first.
+
+    Args:
+        tiers: Iterable of `StretchTier`.
+
+    Returns:
+        The tiers sorted by descending context.
+
+    Raises:
+        ValueError: Too many tiers or two tiers at the same context.
+    """
+    ordered = tuple(sorted(tiers, key=lambda tier: -tier.min_context))
+    if len(ordered) > MAX_STRETCH_TIERS:
+        raise ValueError(f"at most {MAX_STRETCH_TIERS} stretch tiers")
+    if len({tier.min_context for tier in ordered}) != len(ordered):
+        raise ValueError("stretch tiers need different contexts")
+    return ordered
+
+
+def parse_tiers(text: str) -> tuple[StretchTier, ...]:
+    """Read tiers typed as ``256k: gen=8, eff=0; 196608: gen=10``.
+
+    Contexts accept a ``k`` suffix (×1024). Floors are ``gen``, ``eff`` and ``prompt``;
+    omitted ones inherit the preset's floors. An empty text means no tiers.
+
+    Args:
+        text: The typed tiers.
+
+    Returns:
+        Validated tiers, largest context first.
+
+    Raises:
+        ValueError: With a readable message for malformed text.
+    """
+    tiers = []
+    for chunk in filter(None, (part.strip() for part in text.split(";"))):
+        context_text, sep, rest = chunk.partition(":")
+        if not sep:
+            raise ValueError(f"stretch tier '{chunk}' needs 'CONTEXT: gen=N'")
+        context_text = context_text.strip().lower()
+        try:
+            context = (int(float(context_text[:-1]) * 1024) if context_text.endswith("k")
+                       else int(context_text))
+        except ValueError:
+            raise ValueError(f"stretch tier context '{context_text}' is not a number") from None
+        floors: dict[str, float] = {}
+        for item in filter(None, (part.strip() for part in rest.split(","))):
+            if item == "*":
+                continue
+            name, eq, value = (piece.strip() for piece in item.partition("="))
+            if not eq or name not in _TIER_KEYS:
+                raise ValueError(f"stretch floor '{item}' must be gen=, eff= or prompt=")
+            try:
+                floors[_TIER_KEYS[name]] = float(value)
+            except ValueError:
+                raise ValueError(f"stretch floor '{item}' is not a number") from None
+        tiers.append(StretchTier(context, **floors))
+    return normalize_tiers(tiers)
+
+
+def format_tiers(tiers: tuple[StretchTier, ...]) -> str:
+    """The `parse_tiers` text of some tiers ("" for none)."""
+    return "; ".join(tier.text() for tier in tiers)
 
 
 @dataclass(frozen=True)
@@ -26,6 +180,8 @@ class TuningGoals:
         max_context: Maximum tokens per slot; zero inherits the purpose ceiling.
         benchmark: Quick, normal or full workload suite.
         max_latency_ms: Maximum measured request latency; zero disables it.
+        stretch: Larger contexts worth slower floors (`StretchTier`), largest first; the
+            tuner tries them after the normal search and keeps the largest that passes.
     """
 
     min_effective_tps: float = 20.0
@@ -34,6 +190,7 @@ class TuningGoals:
     max_context: int = 0
     benchmark: str = "normal"
     max_latency_ms: float = 0.0
+    stretch: tuple[StretchTier, ...] = ()
 
     def __post_init__(self) -> None:
         """Reject invalid goals before a search or configuration save.
@@ -49,6 +206,9 @@ class TuningGoals:
             raise ValueError("maximum context must be a nonnegative integer")
         if self.benchmark not in ("quick", "normal", "full"):
             raise ValueError("benchmark must be quick, normal or full")
+        if not all(isinstance(tier, StretchTier) for tier in self.stretch):
+            raise ValueError("stretch tiers must be StretchTier values")
+        object.__setattr__(self, "stretch", normalize_tiers(self.stretch))
 
     @classmethod
     def from_dict(cls, data: Any) -> TuningGoals:
@@ -60,20 +220,43 @@ class TuningGoals:
         Returns:
             Valid goals with unknown keys ignored.
         """
-        if not isinstance(data, dict):
-            return cls()
         try:
-            raw_context = data.get("max_context", 0)
-            context = int(raw_context)
-            if isinstance(raw_context, bool) or float(raw_context) != context:
-                raise ValueError("maximum context must be a whole number")
-            return cls(float(data.get("min_effective_tps", 20)),
-                       float(data.get("min_prompt_tps", 0)),
-                       float(data.get("min_gen_tps", 0)),
-                       context, str(data.get("benchmark", "normal")),
-                       float(data.get("max_latency_ms", 0)))
+            return cls.parse(data)
         except (TypeError, ValueError, OverflowError):
             return cls()
+
+    @classmethod
+    def parse(cls, data: Any) -> TuningGoals:
+        """Read goals strictly, for values a person typed (a browser request).
+
+        Args:
+            data: JSON object; missing keys take the defaults, unknown keys are ignored.
+
+        Returns:
+            Valid goals.
+
+        Raises:
+            ValueError: With a readable message for any malformed value.
+        """
+        if not isinstance(data, dict):
+            raise ValueError("goals must be an object")
+
+        def number(key: str, default: float) -> float:
+            value = data.get(key, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+                raise ValueError(f"{key} must be a number")
+            return float(value)
+
+        context = number("max_context", 0)
+        if not math.isfinite(context) or context != int(context):
+            raise ValueError("maximum context must be a whole number")
+        raw_tiers = data.get("stretch") or ()
+        if not isinstance(raw_tiers, (list, tuple)):
+            raise ValueError("stretch must be a list")
+        return cls(number("min_effective_tps", 20), number("min_prompt_tps", 0),
+                   number("min_gen_tps", 0), int(context), str(data.get("benchmark", "normal")),
+                   number("max_latency_ms", 0),
+                   tuple(StretchTier.from_dict(tier) for tier in raw_tiers))
 
     def resolve_intent(self, intent: Intent) -> Intent:
         """Apply the preset context ceiling consistently to planning and tuning.
@@ -93,9 +276,11 @@ class TuningGoals:
         """Return JSON-compatible goals.
 
         Returns:
-            All goal values.
+            All goal values; ``stretch`` is a list of tier objects.
         """
-        return asdict(self)
+        data = asdict(self)
+        data["stretch"] = [asdict(tier) for tier in self.stretch]
+        return data
 
     @classmethod
     def for_intent(cls, key: str, placement: str = "GPU") -> TuningGoals:
