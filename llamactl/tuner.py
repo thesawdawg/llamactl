@@ -59,7 +59,8 @@ SPEED_TOLERANCE = 0.05      # extra context beyond the target may cost at most ~
 SPILL_RATIO = 1 / 3         # below this share of the family best a trial probably spilled
 MOE_EXTRA_TRIALS = 3        # MoE models get this many launches beyond --trials for the split
 DEFAULT_TRIALS = 10         # launches per tune: baseline, context search and speed variants
-STRETCH_TRIALS = 3          # extra launches per stretch tier (its placement ladder included)
+STRETCH_TRIALS = 5          # extra launches per stretch tier: its context, placement ladder, bisection
+STRETCH_INTERVAL = 8192     # stretch bisection stops at this gap (each probe is a long launch)
 
 # ServerRunner timing (seconds).
 HEALTH_BASE = 60.0        # health timeout = HEALTH_BASE + HEALTH_PER_GB per GB of model file,
@@ -1267,39 +1268,79 @@ def tune_goals(intent: Intent, info: ModelInfo, host: Host, base: Profile, runne
             break
         candidate = probe
     # Stretch tiers, largest first: a bigger context accepted at slower floors.
-    tier: StretchTier | None = None
-    tier_passing: list[tuple[Candidate, Measurement]] = []
-    tier_intent = intent
-    reached = max((c.ctx_per_slot for c, _ in passing if c.ctx_per_slot >= floor), default=0)
-    trained = planner.ctx_ceiling(replace(intent, ctx_max=0), info)
-    for option in tiers:
-        if cancelled or option.min_context <= reached:
-            break                       # the normal floors already hold at this context
-        if option.min_context > trained:
-            notes.append(f"stretch {option.min_context}: above the trained context ({trained})")
-            continue
-        judge = option.floors(goals)
-        context = option.min_context
-        tier_intent = replace(intent, ctx_min=context, ctx_target=context, ctx_max=context)
-        ladder = SearchSpace(tier_intent, info, host, headroom_pct, space.fixed)
+    def stretch_probe(context: int, judge: TuningGoals) -> tuple[Candidate, Measurement] | None:
+        """Judge `context` by a tier's floors, stepping down placement (never context) on
+        memory failures; a profile already measured is judged from its earlier trial.
+
+        Args:
+            context: Context per request to probe.
+            judge: The tier's floors.
+
+        Returns:
+            The passing trial, or None (also when cancelled, which sets `cancelled`).
+        """
+        nonlocal cancelled
+        pinned = replace(intent, ctx_min=context, ctx_target=context, ctx_max=context)
+        ladder = SearchSpace(pinned, info, host, headroom_pct, space.fixed)
         probe: Candidate | None = at_context(context, HOW_STRETCH)
-        while probe is not None and len(trials) < budget:
-            outcome = run(probe, judge)
-            if outcome is None:
-                cancelled = True
-                break
-            measured, failure, reject = outcome
+        while probe is not None:
+            key = profile_key(probe.profile)
+            prior = next(((c, m) for c, m in history if profile_key(c.profile) == key), None)
+            if prior is not None:
+                measured, reject = prior[1], (space.reject_reason(*prior, history)
+                                              if prior[1].ok else "")
+                failure = (reject if measured.ok else measured.error) or goal_failure(judge, measured)
+                probe = prior[0]
+            elif len(trials) >= budget:
+                return None
+            else:
+                outcome = run(probe, judge)
+                if outcome is None:
+                    cancelled = True
+                    return None
+                measured, failure, reject = outcome
             if not failure:
-                tier, tier_passing = option, [(probe, measured)]
-                break
+                return probe, measured
             if not (reject or (not measured.ok and measured.resource_failure)):
-                break                   # too slow at this context, or a hard error
+                return None             # too slow at this context, or a hard error
             # Same context, more modest placement (experts to RAM, q8_0 K/V, spill).
             probe = ladder.down(probe, measured)
             if probe is not None and (profile_key(probe.profile) in seen
                                       or probe.ctx_per_slot < context):
                 probe = None
-        if tier is not None:
+        return None
+
+    tier: StretchTier | None = None
+    tier_passing: list[tuple[Candidate, Measurement]] = []
+    tier_intent = intent
+    reached = max((c.ctx_per_slot for c, _ in passing if c.ctx_per_slot >= floor), default=0)
+    trained = planner.ctx_ceiling(replace(intent, ctx_max=0), info)
+    lower = [option.min_context for option in tiers[1:]] + [0]
+    for option, below in zip(tiers, lower):
+        top = min(option.min_context, trained)
+        if cancelled or top <= reached:
+            break                       # the normal floors already hold at this context
+        if top < option.min_context:
+            notes.append(f"stretch {option.min_context}: capped at the trained context ({trained})")
+        judge = option.floors(goals)
+        found = stretch_probe(top, judge)
+        # The tier's own context failed: bisect down toward the next tier (or the normal
+        # result) with the same floors and keep the largest context that passes.
+        lo, hi = max(below, reached), top
+        while (found is None and not cancelled and len(trials) < budget
+               and (probe_ctx := _bisect_next(lo, hi, minimum_interval=STRETCH_INTERVAL)) is not None):
+            if (hit := stretch_probe(probe_ctx, judge)) is not None:
+                tier_passing.append(hit)
+                lo = probe_ctx
+            else:
+                hi = probe_ctx
+        if found is not None:
+            tier_passing = [found]
+        if tier_passing:
+            tier = option
+            best_ctx = max(c.ctx_per_slot for c, _ in tier_passing)
+            tier_passing = [cm for cm in tier_passing if cm[0].ctx_per_slot == best_ctx]
+            tier_intent = replace(intent, ctx_min=best_ctx, ctx_target=best_ctx, ctx_max=best_ctx)
             break
     # Speed variants of the winner at its context, while the budget lasts.
     while not cancelled and len(trials) < budget:
@@ -1413,7 +1454,9 @@ def _stretch_result(intent: Intent, info: ModelInfo, goals: TuningGoals, tier: S
     assert winner is not None
     best, measurement = winner
     fallback = pick_winner(intent, info, passing)
-    why = (f"Stretch tier {tier.text()}: {best.ctx_per_slot} tokens/request at "
+    below = (f" (the tier's {tier.min_context} did not pass; largest passing context below it)"
+             if best.ctx_per_slot < tier.min_context else "")
+    why = (f"Stretch tier {tier.text()}: {best.ctx_per_slot} tokens/request{below} at "
            f"{measurement.gen_tps:.1f} output TPS and {measurement.effective_tps:.1f} effective "
            f"TPS per turn. {goals.benchmark.capitalize()} workload suite.")
     why += (f" Normal floors held up to {fallback[0].ctx_per_slot} tokens/request at "

@@ -1,7 +1,7 @@
 // Tuning goals editor for Library → Guided tuning: speed floors, context ceiling and stretch tiers.
 import { $, button, fmt, h, replace, setText } from "/assets/common.js";
 
-const MAX_TIERS = 4;
+const MAX_TIERS = 3;
 const FLOORS = [
   ["min_gen_tps", "Output ≥", "Generation tok/s"],
   ["min_effective_tps", "Effective ≥", "Output tok/s over the whole request"],

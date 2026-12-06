@@ -298,3 +298,20 @@ def test_stretch_tier_trades_speed_for_context_and_keeps_the_fallback() -> None:
     result = tune(by_key["agent"], info, _host(), Profile(), Scripted(speed), goals=strict)
     assert result.ok and result.stretch is None and result.best is not None
     assert result.best.ctx_per_slot == 131072
+
+
+def test_stretch_tier_settles_between_tiers_when_its_context_fails() -> None:
+    """A 256k tier that is too slow at 256k keeps the largest context below it that meets its floors."""
+    from llamactl.goals import parse_tiers
+
+    info = _info(1e9, 4, 1, 262144)
+
+    def speed(profile: Profile) -> Measurement:
+        gen = 30 if profile.ctx_size <= 131072 else 9 if profile.ctx_size <= 229376 else 7
+        return ok(vram=2, gen=gen, effective_tps=25 if gen == 30 else 4)
+
+    goals = TuningGoals(min_gen_tps=12.5, benchmark="quick", stretch=parse_tiers("256k: gen=8, eff=0"))
+    result = tune(by_key["agent"], info, _host(), Profile(), Scripted(speed), goals=goals)
+    assert result.ok and result.stretch == goals.stretch[0] and result.best is not None
+    assert 196608 <= result.best.ctx_per_slot <= 229376
+    assert result.measurement is not None and result.measurement.gen_tps >= 8

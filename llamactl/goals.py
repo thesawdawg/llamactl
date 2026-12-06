@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 # Planner verdicts whose prompt path runs partly or wholly from RAM (`planner.VERDICT_*`).
 OFFLOADED_PLACEMENTS = frozenset({"GPU+CPU", "CPU"})
 OFFLOADED_GEN_TPS = 10.0    # default generation floor when the effective floor is off
-MAX_STRETCH_TIERS = 4
+MAX_STRETCH_TIERS = 3
 _TIER_KEYS = {"gen": "min_gen_tps", "eff": "min_effective_tps", "prompt": "min_prompt_tps"}
 
 
@@ -20,13 +20,14 @@ _TIER_KEYS = {"gen": "min_gen_tps", "eff": "min_effective_tps", "prompt": "min_p
 class StretchTier:
     """Relaxed speed floors accepted in exchange for a larger context per request.
 
-    A tier says "at ``min_context`` tokens per request or more, these floors are enough".
-    After the normal search, the tuner probes each tier's context and adopts the largest
-    one whose measurement meets the tier's floors. A floor left as None keeps the preset's
-    normal floor; zero turns that floor off for the tier.
+    A tier says "for ``min_context`` tokens per request, these floors are enough". After the
+    normal search the tuner probes tiers largest first; when a tier's context fails, it
+    bisects down toward the next tier (or the normal result) with the same floors. The first
+    tier with a passing context wins, at the largest context that passed. A floor left as
+    None keeps the preset's normal floor; zero turns that floor off for the tier.
 
     Attributes:
-        min_context: Context per request (slot) the tier applies from.
+        min_context: Context per request (slot) the tier aims for.
         min_gen_tps: Output-generation floor at this context, or None to inherit.
         min_effective_tps: Effective output TPS floor at this context, or None to inherit.
         min_prompt_tps: Input-processing floor at this context, or None to inherit.
@@ -180,8 +181,8 @@ class TuningGoals:
         max_context: Maximum tokens per slot; zero inherits the purpose ceiling.
         benchmark: Quick, normal or full workload suite.
         max_latency_ms: Maximum measured request latency; zero disables it.
-        stretch: Larger contexts worth slower floors (`StretchTier`), largest first; the
-            tuner tries them after the normal search and keeps the largest that passes.
+        stretch: Larger contexts worth slower floors (`StretchTier`, at most three), largest
+            first; the tuner tries them after the normal search.
     """
 
     min_effective_tps: float = 20.0

@@ -1883,15 +1883,18 @@ relaxed goals; `--yes` never accepts it.
 the effective floor off, since a 2k-token turn on a RAM-bound prompt path rarely reaches 20
 effective TPS. Saved goals are never rewritten.
 
-**Stretch tiers.** Goals may carry up to four stretch tiers (`stretch`), each a context per
+**Stretch tiers.** Goals may carry up to three stretch tiers (`stretch`), each a context per
 request with relaxed floors (`min_gen_tps`, `min_effective_tps`, `min_prompt_tps`; unset
 inherits the normal floor, zero turns it off). They trade speed for context: an agent preset
 can keep 12.5 generation TPS normally but accept 8 at 262,144 tokens. After the normal search,
-each tier above the context it reached is probed at exactly its context (capped at the trained
+each tier above the context it reached is probed at its context (capped at the trained
 context, which may exceed the purpose ceiling), largest first, through the same memory ladder
-(experts to RAM, q8_0 K/V, spill) and judged by the tier's floors; the first that passes wins
-and receives the speed variants. Each tier adds 3 launches to the budget that the normal search
-cannot spend. The result names the tier and keeps the normal winner as `fallback` so reviews
+(experts to RAM, q8_0 K/V, spill) and judged by the tier's floors. When that context fails, the
+tuner bisects down toward the next tier's context (or the normal result) with the same floors,
+stopping at an 8,192-token gap, and keeps the largest context that passed. The first tier with
+a pass wins and receives the speed variants. Each tier adds 5 launches to the budget that the
+normal search cannot spend; a profile already measured is judged from its earlier trial.
+`llamactl tune --stretch "256k: gen=8, eff=0; 192k: gen=10"` sets tiers (`""` clears them). The result names the tier and keeps the normal winner as `fallback` so reviews
 show what the larger context costs; accepting saves the stretch candidate with the goals.
 Decision and embedding models ignore tiers. The tuning guide sees but cannot propose tiers.
 

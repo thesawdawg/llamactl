@@ -11,6 +11,13 @@ function delta(candidate, baseline) {
     text: ` ${change >= 0 ? "+" : ""}${Math.round(change * 100)}%` });
 }
 
+function stretchNote(job) {
+  const perSlot = job.candidate ? job.candidate.context / Math.max(1, job.candidate.slots) : 0;
+  return perSlot && perSlot < job.stretch.min_context
+    ? `The tier's own context did not pass; this is the largest context below it that met ${tierText(job.stretch)}.`
+    : `Met the stretch tier ${tierText(job.stretch)}.`;
+}
+
 function comparison(title, data, other, tone, note) {
   const card = h("section", { class: "card inset" }, h("div", { class: "row-between mb" }, h("h3", { text: title }), badge(title.split(" ")[0], tone)),
     note ? h("p", { class: "small muted mb", text: note }) : null);
@@ -93,7 +100,7 @@ export function initTuning(readJson, accepted) {
       replace("tune-comparison", key ? [
         comparison("Baseline · starting profile", job.baseline, null, "muted"),
         job.stretch
-          ? comparison("Candidate · stretch tier", job.candidate, job.baseline, "ok", `Met the stretch tier ${tierText(job.stretch)}.`)
+          ? comparison("Candidate · stretch tier", job.candidate, job.baseline, "ok", stretchNote(job))
           : comparison("Candidate · tuned", job.candidate, job.baseline, "ok"),
         job.stretch ? comparison("Fallback · normal floors", job.fallback, job.baseline, "info",
           job.fallback ? "Largest context that met the normal floors. Accepting saves the stretch candidate."
