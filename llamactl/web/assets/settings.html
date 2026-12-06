@@ -9,38 +9,75 @@
 </head>
 <body>
   <a class="skip" href="#main">Skip to settings</a>
-  <header class="strip">
-    <nav class="navigation" aria-label="Main navigation">
-      <a href="/">Overview</a>
-      <a href="/models">Models</a>
-      <a href="/stacks">Stacks</a>
-      <a href="/serving">Serving</a>
-      <a href="/settings" aria-current="page">Settings</a>
-    </nav>
-    <span>Local management</span>
-  </header>
-  <main id="main" tabindex="-1">
-    <h1 id="settings-title">Settings</h1>
-    <p id="settings-status" role="status">Loading saved settings…</p>
-    <noscript><p>Enable JavaScript to edit settings.</p></noscript>
-    <section class="settings-workspace">
-      <form id="settings-form">
-        <fieldset id="settings-fields" disabled>
-          <legend>Saved configuration</legend>
-          <label for="bin-dir">Folder containing llama-server</label>
-          <input id="bin-dir" type="text" required>
-          <label for="model-dirs">Model folders (one per line)</label>
-          <textarea id="model-dirs" rows="4"></textarea>
-          <label for="default-intent">Default purpose</label>
-          <select id="default-intent" required></select>
-          <label for="gateway-port">Inference gateway port (takes effect on restart)</label>
-          <input id="gateway-port" type="number" min="1" max="65535" required>
-          <label><input id="gateway-metrics" type="checkbox"> Record inference gateway metrics</label>
-          <p>Saving does not start or restart inference. Use the CLI or TUI for bind addresses and API keys.</p>
-          <button id="save-settings" type="submit">Save settings</button>
+  <div class="app">
+    <!-- shell -->
+    <main id="main" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">System</p>
+          <h1 id="settings-title">Settings</h1>
+          <p class="lede">Basic local configuration. Saving never starts or restarts inference.</p>
+        </div>
+      </header>
+      <noscript><p class="notice">Enable JavaScript to edit settings.</p></noscript>
+      <div id="first-run" class="notice mb" data-tone="info" hidden>
+        <p>Welcome! Choose where llama.cpp lives and where your models are, then save to finish setup.</p>
+      </div>
+
+      <form id="settings-form" class="stack-lg">
+        <fieldset id="settings-fields" class="stack bare" disabled>
+          <legend class="sr-only">Saved configuration</legend>
+          <section class="card" aria-labelledby="engine-heading">
+            <div class="card-head"><div><h2 id="engine-heading">Engine</h2>
+              <p class="card-sub">The folder containing <code>llama-server</code>. Check what was found in <a href="/engines">Engines</a>.</p></div></div>
+            <div class="field">
+              <label for="bin-dir">llama.cpp binary folder</label>
+              <input id="bin-dir" type="text" required autocomplete="off" spellcheck="false" placeholder="~/llama.cpp/build/bin">
+              <span class="field-hint">An absolute path or one starting with ~/.</span>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="library-heading">
+            <div class="card-head"><div><h2 id="library-heading">Model library</h2>
+              <p class="card-sub">Folders scanned for GGUF files. Discover downloads into the first folder.</p></div></div>
+            <div class="stack">
+              <div class="field">
+                <label for="model-dirs">Model folders (one per line)</label>
+                <textarea id="model-dirs" rows="4" spellcheck="false" placeholder="~/models"></textarea>
+              </div>
+              <div class="field">
+                <label for="default-intent">Default purpose</label>
+                <select id="default-intent" class="auto-width" required></select>
+                <span class="field-hint">Used for fit hints and when a model is planned without choosing a purpose.</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="gateway-heading">
+            <div class="card-head"><div><h2 id="gateway-heading">Inference gateway</h2>
+              <p class="card-sub">Bind addresses and API keys stay in the CLI or TUI.</p></div></div>
+            <div class="grid grid-2">
+              <div class="field">
+                <label for="gateway-port">Gateway port</label>
+                <input id="gateway-port" type="number" min="1" max="65535" required class="auto-width">
+                <span class="field-hint">Takes effect on the next gateway start.</span>
+              </div>
+              <div class="field">
+                <span class="label">Metrics</span>
+                <label class="check"><input id="gateway-metrics" type="checkbox"> Record gateway request metrics</label>
+                <span class="field-hint">Powers Usage and the Overview traffic charts.</span>
+              </div>
+            </div>
+          </section>
+
+          <div class="row">
+            <button id="save-settings" type="submit" class="btn-primary">Save settings</button>
+            <button id="reset-settings" type="button" class="btn-ghost">Discard changes</button>
+            <p id="settings-status" class="status-line" role="status">Loading saved settings…</p>
+          </div>
         </fieldset>
       </form>
-    </section>
-  </main>
+    </main>
+  </div>
 </body>
 </html>

@@ -9,66 +9,76 @@
 </head>
 <body>
   <a class="skip" href="#main">Skip to serving</a>
-  <header class="strip">
-    <nav class="navigation" aria-label="Main navigation">
-      <a href="/">Overview</a>
-      <a href="/models">Models</a>
-      <a href="/stacks">Stacks</a>
-      <a href="/serving" aria-current="page">Serving</a>
-      <a href="/settings">Settings</a>
-    </nav>
-    <span>Local management</span>
-  </header>
-  <main id="main" tabindex="-1">
-    <h1>Serving</h1>
-    <p id="serving-status" role="status">Loading serving status…</p>
-    <noscript><p>Enable JavaScript to view and manage serving.</p></noscript>
-    <div class="cards">
-      <section aria-labelledby="gateway-title">
-        <h2 id="gateway-title">Gateway</h2>
-        <p id="gateway-state">Loading…</p>
-        <ul id="endpoints"></ul>
-        <button id="copy-endpoint" type="button" disabled>Copy first endpoint</button>
-        <button id="start-gateway" type="button" disabled>Start gateway</button>
-        <button id="stop-gateway" type="button" disabled>Stop gateway…</button>
-      </section>
-      <section aria-labelledby="sessions-title">
-        <h2 id="sessions-title">Standalone and attached sessions</h2>
-        <ul id="sessions"></ul>
-        <p>Browser-launched standalone servers listen only on this machine. Attached sessions are read-only.</p>
-        <div class="serving-workspace">
-          <label for="standalone-picker">Saved standalone preset</label>
-          <select id="standalone-picker" disabled><option value="">Choose a preset</option></select>
-          <button id="start-standalone" type="button" disabled>Start standalone</button>
-          <label for="session-picker">Managed session</label>
-          <select id="session-picker" disabled><option value="">Choose a session</option></select>
-          <button id="stop-standalone" type="button" disabled>Stop session…</button>
+  <div class="app">
+    <!-- shell -->
+    <main id="main" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">Operate</p>
+          <h1>Serving</h1>
+          <p class="lede">Start and stop the gateway, load models into it, and run loopback-only standalone servers from saved presets.</p>
         </div>
-      </section>
-    </div>
-    <section class="detail serving-workspace" aria-labelledby="models-title">
-      <h2 id="models-title">Gateway models</h2>
-      <p id="models-status"></p>
-      <button id="refresh-models" type="button" disabled>Apply saved model definitions</button>
-      <label for="model-picker">Served model</label>
-      <select id="model-picker" disabled><option value="">Choose a model</option></select>
-      <p id="model-status"></p>
-      <button id="load-model" type="button" disabled>Load model</button>
-      <button id="unload-model" type="button" disabled>Unload model…</button>
-    </section>
-    <section id="confirmation" class="detail" aria-labelledby="confirmation-title" hidden>
-      <h2 id="confirmation-title">Confirm interruption</h2>
-      <p id="confirmation-message"></p>
-      <button id="confirm-action" type="button">Confirm</button>
-      <button id="cancel-action" type="button">Keep running</button>
-    </section>
-    <p id="action-result" role="status"></p>
-    <section class="detail" aria-labelledby="diagnostics-heading">
-      <h2 id="diagnostics-heading">Recent gateway diagnostics</h2>
-      <p id="diagnostics-status">Loading request activity…</p>
-      <ul id="diagnostics-list"></ul>
-      <p>Only timestamps, HTTP statuses, and durations are shown. Use the CLI or TUI for process logs.</p>
-    </section>
-  </main>
+        <div class="page-actions">
+          <p id="serving-status" class="status-line" role="status">Loading serving status…</p>
+        </div>
+      </header>
+      <noscript><p class="notice">Enable JavaScript to view and manage serving.</p></noscript>
+
+      <div class="stack-lg">
+        <section class="card glow hero" aria-labelledby="gateway-title">
+          <div>
+            <p class="eyebrow">Router-mode gateway</p>
+            <h2 id="gateway-title" class="hero-title"><span id="gateway-state" class="pill" data-tone="muted"><span class="dot"></span><span>Loading…</span></span></h2>
+            <p id="gateway-sub" class="hero-sub">One OpenAI-compatible endpoint for every model.</p>
+            <ul id="endpoints" class="list mt"></ul>
+          </div>
+          <div class="stack">
+            <div class="row">
+              <button id="start-gateway" type="button" class="btn-primary" disabled>Start gateway</button>
+              <button id="stop-gateway" type="button" class="btn-danger" disabled>Stop gateway…</button>
+            </div>
+            <button id="refresh-models" type="button" disabled>Apply saved model definitions</button>
+            <p class="small muted">Applying picks up new or edited presets without restarting; running models keep their settings until reloaded.</p>
+          </div>
+        </section>
+
+        <section class="card flush" aria-labelledby="models-title">
+          <div class="card-head">
+            <div><h2 id="models-title">Gateway models</h2><p id="models-status" class="card-sub"></p></div>
+            <div class="search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-4-4"/></svg>
+              <label class="sr-only" for="model-filter">Filter gateway models</label>
+              <input id="model-filter" type="search" placeholder="Filter…" class="auto-width">
+            </div>
+          </div>
+          <div id="model-table" class="table-wrap"></div>
+        </section>
+
+        <div class="grid grid-2">
+          <section class="card" aria-labelledby="sessions-title">
+            <div class="card-head"><div><h2 id="sessions-title">Standalone sessions</h2>
+              <p class="card-sub">Browser-launched servers listen on 127.0.0.1 only. Attached sessions are read-only.</p></div></div>
+            <div class="stack">
+              <div class="field">
+                <label for="standalone-picker">Saved preset</label>
+                <div class="row">
+                  <select id="standalone-picker" class="auto-width" disabled><option value="">Choose a preset</option></select>
+                  <button id="start-standalone" type="button" class="btn-primary" disabled>Start standalone</button>
+                </div>
+              </div>
+              <div id="sessions"></div>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="diagnostics-heading">
+            <div class="card-head"><div><h2 id="diagnostics-heading">Recent gateway requests</h2>
+              <p id="diagnostics-status" class="card-sub">Loading request activity…</p></div></div>
+            <div id="diagnostics-list"></div>
+            <p class="small faint mt">Timestamps, HTTP statuses and durations only. Use <code>llamactl logs</code> or the TUI for process logs.</p>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
 </body>
 </html>

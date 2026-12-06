@@ -9,102 +9,107 @@
 </head>
 <body>
   <a class="skip" href="#main">Skip to stack planner</a>
-  <header class="strip">
-    <nav class="navigation" aria-label="Main navigation">
-      <a href="/">Overview</a>
-      <a href="/models">Models</a>
-      <a href="/stacks" aria-current="page">Stacks</a>
-      <a href="/serving">Serving</a>
-      <a href="/settings">Settings</a>
-    </nav>
-    <span>Local management · Stack planning</span>
-  </header>
-  <main id="main" tabindex="-1">
-    <h1>Stacks</h1>
-    <p>Estimate whether a text model and a System One decision model can stay loaded together.</p>
-    <noscript><p>Enable JavaScript to use stack planning.</p></noscript>
-    <div class="model-workspace">
-      <section aria-labelledby="stack-inputs">
-        <h2 id="stack-inputs">Choose models</h2>
-        <p>Estimate the text model for the Agent purpose, then choose how to pair it.</p>
-        <label for="stack-llm">Text model</label>
-        <select id="stack-llm" disabled></select>
-        <label for="stack-mode">Placement to estimate</label>
-        <select id="stack-mode" disabled>
-          <option value="auto">Recommend a decision partner</option>
-          <option value="solo">Text model only</option>
-          <option value="pair">Choose a decision partner</option>
-        </select>
-        <div id="stack-partner-field" hidden>
-          <label for="stack-partner">Decision model</label>
-          <select id="stack-partner" disabled></select>
+  <div class="app">
+    <!-- shell -->
+    <main id="main" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">Models</p>
+          <h1>Stacks</h1>
+          <p class="lede">Estimate whether a text model and a System One decision model can stay loaded together, save the pair, and scope the gateway to it.</p>
         </div>
-        <div class="stack-actions">
-          <button id="stack-plan" type="button" disabled>Estimate fit</button>
-          <button id="stack-refresh" type="button" disabled>Refresh library</button>
+        <div class="page-actions"><button id="stack-refresh" type="button" disabled>Refresh library</button></div>
+      </header>
+      <noscript><p class="notice">Enable JavaScript to use stack planning.</p></noscript>
+
+      <div class="stack-lg">
+        <div class="split">
+          <section class="card" aria-labelledby="stack-inputs">
+            <div class="card-head"><div><h2 id="stack-inputs">Choose models</h2>
+              <p class="card-sub">The text model is planned for the Agent purpose.</p></div></div>
+            <div class="stack">
+              <div class="field"><label for="stack-llm">Text model</label><select id="stack-llm" disabled></select></div>
+              <div class="field"><label for="stack-mode">Placement to estimate</label>
+                <select id="stack-mode" disabled>
+                  <option value="auto">Recommend a decision partner</option>
+                  <option value="solo">Text model only</option>
+                  <option value="pair">Choose a decision partner</option>
+                </select></div>
+              <div id="stack-partner-field" class="field" hidden><label for="stack-partner">Decision model</label><select id="stack-partner" disabled></select></div>
+              <button id="stack-plan" type="button" class="btn-primary" disabled>Estimate fit</button>
+              <p class="small muted">Missing a model? Check your <a href="/settings">model folders</a> or <a href="/discover">find one</a>.</p>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="stack-result-heading">
+            <div class="card-head"><div><h2 id="stack-result-heading">Placement estimate</h2>
+              <p class="card-sub">Uses detected memory and default profiles — not a benchmark. Estimating saves and launches nothing.</p></div></div>
+            <p id="stack-status" class="status-line" role="status">Loading model library…</p>
+            <div id="stack-result" class="stack"></div>
+            <fieldset id="stack-save-fields" class="mt" hidden>
+              <legend>Save this estimate</legend>
+              <p class="small muted">Saving prepares estimated member presets when needed, keeps tuned or edited presets, and does not activate the stack or start serving.</p>
+              <div class="row mt">
+                <label class="sr-only" for="stack-name">New stack name</label>
+                <input id="stack-name" maxlength="80" autocomplete="off" placeholder="Stack name" class="auto-width">
+                <button id="stack-save" type="button" class="btn-primary" disabled>Save stack</button>
+              </div>
+            </fieldset>
+            <p id="stack-save-status" class="status-line" role="status"></p>
+          </section>
         </div>
-        <p>Missing a model? Check your <a href="/settings">model folders</a> or open the <a href="/models">library</a>.</p>
-      </section>
-      <section aria-labelledby="stack-result-heading">
-        <h2 id="stack-result-heading">Placement estimates</h2>
-        <p>These estimates use detected memory and default profiles, not a live benchmark or a runtime compatibility check. Estimating does not save or launch anything.</p>
-        <p id="stack-status" role="status">Loading model library…</p>
-        <div id="stack-result"></div>
-        <fieldset id="stack-save-fields" hidden>
-          <legend>Save this estimate</legend>
-          <p>Saving prepares estimated member presets when needed, keeps tuned or edited presets,
-            and does not activate the stack or start serving.</p>
-          <label for="stack-name">New stack name</label>
-          <input id="stack-name" maxlength="80" autocomplete="off">
-          <div class="stack-actions"><button id="stack-save" type="button" disabled>Save stack</button></div>
-        </fieldset>
-        <p id="stack-save-status" role="status"></p>
-      </section>
-    </div>
-    <section class="detail" aria-labelledby="saved-stacks-heading">
-      <h2 id="saved-stacks-heading">Saved stacks</h2>
-      <p id="saved-stacks-status" role="status">Loading saved stacks…</p>
-      <ul id="saved-stacks"></ul>
-      <p>Select a stack to limit the gateway’s saved model definitions to its members.
-        This does not start or stop the gateway. Manage running models in <a href="/serving">Serving</a>.
-        Choose a member below to benchmark it with its partner’s estimated memory reserved.</p>
-      <p id="stack-scope-status" role="status"></p>
-      <dialog id="stack-scope-review" class="review-dialog" aria-labelledby="stack-scope-title">
-        <form method="dialog">
-          <h3 id="stack-scope-title"></h3>
-          <p id="stack-scope-details"></p>
-          <div class="dialog-actions">
-            <button value="cancel" autofocus>Back</button>
-            <button id="stack-scope-confirm" value="apply">Apply change</button>
+
+        <section class="card" aria-labelledby="saved-stacks-heading">
+          <div class="card-head"><div><h2 id="saved-stacks-heading">Saved stacks</h2>
+            <p class="card-sub">Selecting a stack limits the gateway's saved model definitions to its members. It does not start or stop the gateway; manage running models in <a href="/serving">Serving</a>.</p></div>
+            <span id="saved-stacks-status" class="meta" role="status">Loading saved stacks…</span></div>
+          <ul id="saved-stacks" class="list"></ul>
+          <p id="stack-scope-status" class="status-line" role="status"></p>
+          <dialog id="stack-scope-review" aria-labelledby="stack-scope-title">
+            <form method="dialog">
+              <h2 id="stack-scope-title"></h2>
+              <p id="stack-scope-details"></p>
+              <div class="dialog-actions">
+                <button value="cancel" autofocus>Back</button>
+                <button id="stack-scope-confirm" value="apply" class="btn-primary">Apply change</button>
+              </div>
+            </form>
+          </dialog>
+        </section>
+
+        <section class="card" aria-labelledby="stack-tune-heading">
+          <div class="card-head"><div><h2 id="stack-tune-heading" tabindex="-1">Tune a stack member</h2>
+            <p class="card-sub">Benchmarks one member with its partner's estimated memory reserved; the partner is not started. Accepting saves only the benchmarked member's preset for its next load.</p></div></div>
+          <div class="stack">
+            <p id="tune-target" class="small muted">Choose a member from Saved stacks.</p>
+            <div class="row">
+              <button id="start-tune" type="button" class="btn-primary" disabled>Review benchmark…</button>
+              <button id="cancel-tune" type="button" class="btn-danger" hidden>Cancel benchmark</button>
+            </div>
+            <div id="tune-progress" class="progress" hidden><span></span></div>
+            <p id="tune-status" class="status-line" role="status"></p>
+            <p id="tune-error" class="notice" data-tone="danger" role="alert" hidden></p>
+            <div id="tune-comparison" class="compare"></div>
+            <div class="row">
+              <button id="accept-tune" type="button" class="btn-primary" hidden>Accept candidate</button>
+              <button id="keep-tune" type="button" hidden>Keep current preset</button>
+            </div>
           </div>
-        </form>
-      </dialog>
-    </section>
-    <section class="detail" aria-labelledby="stack-tune-heading">
-      <h2 id="stack-tune-heading" tabindex="-1">Tune a stack member</h2>
-      <p id="tune-target">Choose a member from Saved stacks.</p>
-      <p>Tune one model at a time. The benchmark reserves memory based on its partner’s saved preset;
-        it does not start the partner. Accepting saves only the benchmarked member’s preset for its next load.</p>
-      <button id="start-tune" type="button" disabled>Review benchmark…</button>
-      <button id="cancel-tune" type="button" hidden>Cancel benchmark</button>
-      <p id="tune-status" role="status"></p>
-      <p id="tune-error" role="alert" hidden></p>
-      <dialog id="tune-review" aria-labelledby="stack-tune-review-heading">
-        <form method="dialog">
-          <h3 id="stack-tune-review-heading">Review stack benchmark</h3>
-          <p id="tune-review-target"></p>
-          <p>Benchmarks use real RAM and VRAM; wait until the host has enough headroom. Neither model is
-            loaded into the gateway by this action. Nothing is saved without your acceptance.</p>
-          <div class="dialog-actions">
-            <button value="cancel" autofocus>Back</button>
-            <button value="start">Start benchmark</button>
-          </div>
-        </form>
-      </dialog>
-      <div id="tune-comparison" class="cards"></div>
-      <button id="accept-tune" type="button" hidden>Accept candidate</button>
-      <button id="keep-tune" type="button" hidden>Keep current preset</button>
-    </section>
-  </main>
+          <dialog id="tune-review" aria-labelledby="stack-tune-review-heading">
+            <form method="dialog">
+              <h2 id="stack-tune-review-heading">Start a stack benchmark?</h2>
+              <p>Benchmarks use real RAM and VRAM; wait until the host has enough headroom. Neither model is
+                loaded into the gateway by this action. Nothing is saved without your acceptance.</p>
+              <code id="tune-review-target" class="target"></code>
+              <div class="dialog-actions">
+                <button value="cancel" autofocus>Back</button>
+                <button value="start" class="btn-primary">Start benchmark</button>
+              </div>
+            </form>
+          </dialog>
+        </section>
+      </div>
+    </main>
+  </div>
 </body>
 </html>

@@ -60,7 +60,11 @@ export function initExpertUsage() {
       const fragment = document.createDocumentFragment();
       for (const values of rows) {
         const row = document.createElement("tr");
-        for (const value of values) row.insertCell().textContent = value;
+        values.forEach((value, index) => {
+          const cell = row.insertCell();
+          cell.textContent = value;
+          if (index) cell.className = "num";
+        });
         fragment.append(row);
       }
       body.append(fragment);

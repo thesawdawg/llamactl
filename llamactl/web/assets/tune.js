@@ -1,40 +1,59 @@
-const byId = (id) => document.getElementById(id);
-const make = (tag, text) => {
-  const node = document.createElement(tag);
-  if (text !== undefined) node.textContent = text;
-  return node;
-};
+// Guided tuning panel shared by Library and Stacks: one local benchmark job at a time.
+import { $, badge, fmt, h, replace, setText, toast } from "/assets/common.js";
 
-function comparison(title, data) {
-  const card = make("section");
-  card.append(make("h3", title));
+const ACTIVE = ["running", "cancelling"];
+
+function delta(candidate, baseline) {
+  if (candidate === null || baseline === null || !baseline) return null;
+  const change = (candidate - baseline) / baseline;
+  return h("span", { class: change >= 0 ? "delta-up small" : "delta-down small",
+    text: ` ${change >= 0 ? "+" : ""}${Math.round(change * 100)}%` });
+}
+
+function comparison(title, data, other, tone) {
+  const card = h("section", { class: "card inset" }, h("div", { class: "row-between mb" }, h("h3", { text: title }), badge(title.split(" ")[0], tone)));
   if (!data) {
-    card.append(make("p", "No completed comparison."));
+    card.append(h("p", { class: "small muted", text: "No completed comparison." }));
     return card;
   }
-  card.append(make("p", `${data.context} total context · ${data.slots} slots · ${data.gpu_layers} GPU layers · ${data.threads} CPU threads`));
-  if (!data.workloads.length) card.append(make("p", "No workload measurements."));
-  const workloads = make("ul");
-  for (const sample of data.workloads) {
-    const detail = [`${sample.tokens} occupied tokens`];
-    if (sample.latency_ms !== null) detail.push(`${sample.latency_ms} ms`);
-    if (sample.input_tps !== null) detail.push(`${sample.input_tps} input tok/s`);
-    if (sample.output_tps !== null) detail.push(`${sample.output_tps} output tok/s`);
-    workloads.append(make("li", `${sample.label}: ${detail.join(" · ")}`));
+  card.append(h("dl", { class: "kv" },
+    h("dt", { text: "Total context" }), h("dd", { class: "num", text: fmt.int(data.context) }),
+    h("dt", { text: "Slots" }), h("dd", { class: "num", text: String(data.slots) }),
+    h("dt", { text: "GPU layers" }), h("dd", { class: "num", text: data.gpu_layers }),
+    h("dt", { text: "CPU threads" }), h("dd", { class: "num", text: data.threads ? String(data.threads) : "auto" })));
+  if (!data.workloads.length) {
+    card.append(h("p", { class: "small muted mt", text: "No workload measurements." }));
+    return card;
   }
-  if (workloads.childNodes.length) card.append(workloads);
+  const baseline = new Map((other?.workloads ?? []).map((w) => [w.label, w]));
+  card.append(h("div", { class: "table-wrap mt" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["Workload", "Latency", "In tok/s", "Out tok/s"].map((text, i) =>
+      h("th", { scope: "col", class: i ? "num" : null, text })))),
+    h("tbody", {}, data.workloads.map((w) => {
+      const base = tone === "ok" ? baseline.get(w.label) : null;
+      return h("tr", {},
+        h("td", {}, h("span", { class: "cell-title", text: w.label }), h("span", { class: "cell-sub", text: ` ${fmt.int(w.tokens)} tok` })),
+        h("td", { class: "num", text: fmt.ms(w.latency_ms) }),
+        h("td", { class: "num" }, fmt.num(w.input_tps), base ? delta(w.input_tps, base.input_tps) : null),
+        h("td", { class: "num" }, fmt.num(w.output_tps), base ? delta(w.output_tps, base.output_tps) : null));
+    })))));
   return card;
 }
 
+/**
+ * Wire the tuning panel. `readJson(path, signal, options)` performs requests; `accepted(model)`
+ * runs after a candidate is saved.
+ */
 export function initTuning(readJson, accepted) {
   const route = "/api/models/tune";
-  const start = byId("start-tune");
-  const cancel = byId("cancel-tune");
-  const accept = byId("accept-tune");
-  const keep = byId("keep-tune");
-  const status = byId("tune-status");
-  const requestError = byId("tune-error");
-  const review = byId("tune-review");
+  const start = $("start-tune");
+  const cancel = $("cancel-tune");
+  const accept = $("accept-tune");
+  const keep = $("keep-tune");
+  const status = $("tune-status");
+  const requestError = $("tune-error");
+  const review = $("tune-review");
+  const progress = $("tune-progress");
   let reviewed = null;
   let selection = null;
   let job = null;
@@ -44,7 +63,7 @@ export function initTuning(readJson, accepted) {
 
   function controls() {
     start.disabled = busy || !selection || ["running", "cancelling", "ready"].includes(job?.state);
-    cancel.hidden = !["running", "cancelling"].includes(job?.state);
+    cancel.hidden = !ACTIVE.includes(job?.state);
     cancel.disabled = busy || job?.state === "cancelling";
     accept.hidden = keep.hidden = job?.state !== "ready";
     accept.disabled = keep.disabled = busy;
@@ -54,29 +73,36 @@ export function initTuning(readJson, accepted) {
     job = next;
     controls();
     const trial = job?.progress;
-    const message = job ? `${job.model} / ${job.intent}: ${job.message}${trial && ["running", "cancelling"].includes(job.state)
-      ? ` Trial ${trial.trial} of up to ${trial.limit}.` : ""}` : "No tuning job.";
-    if (status.textContent !== message) status.textContent = message;
-    const key = job?.baseline || job?.candidate ? job.id : "";
+    const running = ACTIVE.includes(job?.state);
+    const message = job ? `${job.model} · ${job.intent} — ${job.message}${trial && running
+      ? ` Trial ${trial.trial} of up to ${trial.limit}${trial.phase ? ` (${trial.phase})` : ""}.` : ""}` : "No tuning job.";
+    setText(status, message);
+    if (progress) {
+      progress.hidden = !running;
+      progress.classList.toggle("indeterminate", running && !trial);
+      if (trial) progress.firstElementChild.style.setProperty("--value", `${Math.min(100, (100 * trial.trial) / Math.max(1, trial.limit))}%`);
+    }
+    const key = job?.baseline || job?.candidate ? `${job.id}:${job.state}` : "";
     if (key !== lastComparison) {
       lastComparison = key;
-      byId("tune-comparison").replaceChildren(...(key ? [
-        comparison("Starting profile · baseline", job.baseline), comparison("Tuned candidate", job.candidate),
-      ] : []));
+      replace("tune-comparison", key ? [
+        comparison("Baseline · starting profile", job.baseline, null, "muted"),
+        comparison("Candidate · tuned", job.candidate, job.baseline, "ok"),
+      ] : []);
     }
   }
 
   async function poll() {
     const attempt = generation;
-    if (!busy) {
+    if (!busy && !document.hidden) {
       try {
-        const {job: next} = await readJson(route, AbortSignal.timeout(5000));
+        const { job: next } = await readJson(route, AbortSignal.timeout(5000));
         if (attempt === generation && !busy) render(next);
       } catch {
-        if (attempt === generation && !busy) status.textContent = "Tuning status unavailable. Retrying…";
+        if (attempt === generation && !busy) setText(status, "Tuning status unavailable. Retrying…");
       }
     }
-    setTimeout(poll, 2000);
+    setTimeout(poll, ACTIVE.includes(job?.state) ? 1500 : 4000);
   }
 
   async function post(body) {
@@ -86,16 +112,16 @@ export function initTuning(readJson, accepted) {
     generation += 1;
     controls();
     try {
-      const {token} = await readJson("/api/session", AbortSignal.timeout(5000));
-      const {job: next} = await readJson(route, AbortSignal.timeout(15000), {
-        method: "POST",
-        headers: {"Content-Type": "application/json", "X-Llamactl-Token": token},
-        body: JSON.stringify(body),
+      const { job: next } = await readJson(route, AbortSignal.timeout(15000), {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
       render(next);
-      if (next.state === "accepted") accepted(next.model);
+      if (next.state === "accepted") {
+        toast(`Saved the tuned preset for ${next.model}. It applies on the next load.`, "ok");
+        accepted(next.model);
+      }
     } catch (error) {
-      requestError.textContent = error instanceof TypeError ? "Tuning request failed. Check the job status before retrying." : error.message;
+      requestError.textContent = error.message || "Tuning request failed. Check the job status before retrying.";
       requestError.hidden = false;
     } finally {
       busy = false;
@@ -106,30 +132,29 @@ export function initTuning(readJson, accepted) {
   start.addEventListener("click", () => {
     if (!selection || start.disabled || review.open) return;
     reviewed = selection;
-    byId("tune-review-target").textContent = reviewed.label;
+    $("tune-review-target").textContent = reviewed.label;
     review.returnValue = "";
     review.showModal();
   });
   review.addEventListener("close", () => {
     const target = reviewed;
     reviewed = null;
-    if (review.returnValue === "start" && target && !start.disabled && target === selection) {
-      post(target.request);
-    }
+    if (review.returnValue === "start" && target && !start.disabled && target === selection) post(target.request);
+    else start.focus();
   });
-  for (const [button, action] of [[cancel, "cancel"], [accept, "accept"], [keep, "keep"]]) {
-    button.addEventListener("click", () => { if (job) post({action, id: job.id}); });
+  for (const [node, action] of [[cancel, "cancel"], [accept, "accept"], [keep, "keep"]]) {
+    node.addEventListener("click", () => { if (job) post({ action, id: job.id }); });
   }
   function select(request, label) {
-    selection = request ? {request, label} : null;
-    byId("tune-target").textContent = label;
+    selection = request ? { request, label } : null;
+    $("tune-target").textContent = label;
     controls();
   }
 
   poll();
   return {
     target(model, intent) {
-      select(model && intent ? {action: "start", model, intent} : null,
+      select(model && intent ? { action: "start", model, intent } : null,
         model && intent ? `Model: ${model} · Purpose: ${intent}` : "Choose a model and purpose to tune.");
     },
     stackTarget(item, member) {
@@ -138,7 +163,7 @@ export function initTuning(readJson, accepted) {
         return;
       }
       const model = member === "text" ? item.model : item.partner;
-      select({action: "start-stack", stack: item.name, member, revision: item.revision},
+      select({ action: "start-stack", stack: item.name, member, revision: item.revision },
         `Stack: ${item.name} · ${member === "text" ? "Text" : "Decision"} model: ${model}`);
     },
   };

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hardware · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/hardware.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to hardware</a>
+  <div class="app">
+    <!-- shell -->
+    <main id="main" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">System</p>
+          <h1>Hardware</h1>
+          <p class="lede">Devices, memory, CPU, calibration and the llama.cpp build the planner works from — like <code>llamactl hw</code>.</p>
+        </div>
+        <div class="page-actions">
+          <p id="hw-status" class="status-line" role="status">Detecting hardware…</p>
+          <button id="hw-refresh" type="button">Detect again</button>
+        </div>
+      </header>
+      <noscript><p class="notice">Enable JavaScript to view hardware.</p></noscript>
+      <div class="stack-lg">
+        <div id="hw-notices" class="stack"></div>
+        <div class="stats" id="hw-kpis"></div>
+        <section class="card" aria-labelledby="devices-heading">
+          <div class="card-head"><div><h2 id="devices-heading">Memory</h2>
+            <p class="card-sub">Free memory as detected; the planner keeps headroom and subtracts reservations for co-resident models.</p></div></div>
+          <div id="hw-devices" class="grid grid-2"></div>
+        </section>
+        <div class="grid grid-2">
+          <section class="card" aria-labelledby="build-heading">
+            <div class="card-head"><h2 id="build-heading">llama.cpp</h2></div>
+            <dl id="hw-build" class="kv"></dl>
+          </section>
+          <section class="card" aria-labelledby="cpu-heading">
+            <div class="card-head"><h2 id="cpu-heading">CPU</h2></div>
+            <dl id="hw-cpu" class="kv"></dl>
+          </section>
+        </div>
+        <section class="card flush" aria-labelledby="calibration-heading">
+          <div class="card-head"><div><h2 id="calibration-heading">Calibration</h2>
+            <p class="card-sub">Measured correction factors from tuning runs, per backend. More trials make plans more accurate.</p></div></div>
+          <div id="hw-calibration" class="table-wrap"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

@@ -295,3 +295,41 @@ def test_shell_checks_request_authority(connection: HTTPConnection) -> None:
     response = connection.getresponse()
     assert response.status == 200
     response.read()
+
+
+def test_new_pages_share_sidebar_and_download_requires_session(connection: HTTPConnection,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every page gets the server-rendered sidebar; a download starts only with a session token."""
+    from llamactl.web.discover import Discover
+
+    for path in ("/discover", "/usage", "/hardware", "/engines"):
+        connection.request("GET", path)
+        response = connection.getresponse()
+        assert response.status == 200
+        assert f'href="{path}" aria-current="page"'.encode() in response.read()
+
+    calls: list[tuple[str, str]] = []
+
+    def download(_: Discover, repo: str, path: str) -> dict[str, str]:
+        calls.append((repo, path))
+        return {"state": "running"}
+
+    monkeypatch.setattr(Discover, "download", download)
+    origin = f"http://{connection.host}:{connection.port}"
+    data = json.dumps({"action": "start", "repo": "owner/repo", "path": "model.gguf"})
+    headers = {"Origin": origin, "Content-Type": "application/json"}
+    connection.request("POST", "/api/discover/download", data, headers)
+    response = connection.getresponse()
+    assert response.status == 403
+    response.read()
+    assert not calls
+
+    connection.request("GET", "/api/session")
+    response = connection.getresponse()
+    headers["Cookie"] = response.getheader("Set-Cookie", "").split(";", 1)[0]
+    headers["X-Llamactl-Token"] = json.loads(response.read())["token"]
+    connection.request("POST", "/api/discover/download", data, headers)
+    response = connection.getresponse()
+    assert response.status == 202
+    response.read()
+    assert calls == [("owner/repo", "model.gguf")]

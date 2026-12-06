@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Engines · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/engines.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to engines</a>
+  <div class="app">
+    <!-- shell -->
+    <main id="main" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">System</p>
+          <h1>Engines</h1>
+          <p class="lede">Inference engines llamactl detected on this machine — like <code>llamactl engines</code>. Install, update, enable or disable them with the CLI or TUI.</p>
+        </div>
+        <div class="page-actions">
+          <p id="engines-status" class="status-line" role="status">Detecting engines…</p>
+          <button id="engines-refresh" type="button">Detect again</button>
+        </div>
+      </header>
+      <noscript><p class="notice">Enable JavaScript to view engines.</p></noscript>
+      <div id="engines" class="grid grid-auto"></div>
+      <section class="card mt" aria-labelledby="engine-cli">
+        <div class="card-head"><h2 id="engine-cli">Manage from the terminal</h2></div>
+        <dl class="kv">
+          <dt><code>llamactl engines install NAME</code></dt><dd>Install a prebuilt release (add <code>--from-source</code> to build).</dd>
+          <dt><code>llamactl engines enable|disable NAME</code></dt><dd>Include or skip an engine in the model hub and gateway.</dd>
+          <dt><code>llamactl engines key NAME</code></dt><dd>Set an engine's API key (never shown in the browser).</dd>
+          <dt><code>llamactl update</code></dt><dd>Pull and rebuild the configured llama.cpp.</dd>
+        </dl>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

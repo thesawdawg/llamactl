@@ -5,64 +5,83 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Overview · llamactl</title>
   <link rel="stylesheet" href="/assets/shell.css">
-  <script src="/assets/dashboard.js" defer></script>
+  <script src="/assets/dashboard.js" type="module"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to overview</a>
-  <header class="strip">
-    <nav class="navigation" aria-label="Main navigation">
-      <a href="/" aria-current="page">Overview</a>
-      <a href="/models">Models</a>
-      <a href="/stacks">Stacks</a>
-      <a href="/serving">Serving</a>
-      <a href="/settings">Settings</a>
-    </nav>
-    <span>Local management · Read-only overview</span>
-  </header>
-  <main id="main" tabindex="-1">
-    <h1>Overview</h1>
-    <p id="connection" role="status">Loading dashboard…</p>
-    <noscript><p>Enable JavaScript to view live dashboard data.</p></noscript>
-    <p id="serving-freshness" class="freshness"></p>
-    <div class="cards serving-cards">
-      <section aria-labelledby="gateway">
-        <h2 id="gateway">Gateway</h2>
-        <p id="gateway-state">Loading…</p>
-        <code id="endpoint">No endpoint yet</code>
-        <button id="copy-endpoint" type="button" aria-disabled="true">Copy endpoint</button>
-        <p id="copy-result" role="status"></p>
-      </section>
-      <section aria-labelledby="models">
-        <h2 id="models">Gateway models</h2>
-        <div id="model-list"><p>Loading…</p></div>
-      </section>
-      <section aria-labelledby="sessions">
-        <h2 id="sessions">Standalone and attached sessions</h2>
-        <div id="session-list"><p>Loading…</p></div>
-      </section>
-    </div>
-    <section class="detail workflow" aria-labelledby="workflow-heading">
-      <h2 id="workflow-heading">From model file to endpoint</h2>
-      <ol>
-        <li><a href="/settings">Set up your library</a><p>Choose where llamactl finds models and the local engine.</p></li>
-        <li><a href="/models">Plan and tune a model</a><p>Pick a purpose, review the fit, and save a preset before serving.</p></li>
-        <li><a href="/serving">Start serving</a><p>Start the gateway, load your model, and copy the inference endpoint.</p></li>
-      </ol>
-    </section>
-    <section class="detail" aria-labelledby="hardware">
-      <h2 id="hardware">Memory headroom</h2>
-      <p id="hardware-freshness" class="freshness"></p>
-      <div id="memory-charts" class="cards"><p>Loading…</p></div>
-    </section>
-    <section class="detail" aria-labelledby="activity">
-      <h2 id="activity">Recorded gateway traffic</h2>
-      <p id="traffic-freshness" class="freshness"></p>
-      <div id="traffic-charts" class="cards"><p>Loading…</p></div>
-    </section>
-    <section class="detail" aria-labelledby="requests">
-      <h2 id="requests">Recent gateway request log</h2>
-      <div id="request-list"><p>Loading…</p></div>
-    </section>
-  </main>
+  <div class="app">
+    <!-- shell -->
+    <main id="main" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">This machine</p>
+          <h1>Overview</h1>
+          <p class="lede">Gateway status, loaded models, memory headroom and recorded traffic. Read-only; manage services in Serving.</p>
+        </div>
+        <div class="page-actions">
+          <p id="connection" class="status-line" role="status">Loading dashboard…</p>
+          <a class="btn btn-primary" href="/serving">Manage serving</a>
+        </div>
+      </header>
+      <noscript><p class="notice">Enable JavaScript to view live dashboard data.</p></noscript>
+
+      <div class="stack-lg">
+        <section class="card glow hero" aria-labelledby="gateway">
+          <div>
+            <p class="eyebrow">Inference gateway</p>
+            <h2 id="gateway" class="hero-title"><span id="gateway-state" class="pill" data-tone="muted"><span class="dot"></span><span>Loading…</span></span></h2>
+            <p id="gateway-summary" class="hero-sub">Checking local services…</p>
+            <div class="endpoint">
+              <code id="endpoint">No endpoint yet</code>
+              <button id="copy-endpoint" type="button" class="btn-sm" aria-disabled="true">Copy</button>
+            </div>
+            <p id="serving-freshness" class="status-line small"></p>
+          </div>
+          <div class="stats" id="kpis">
+            <div class="stat accent"><p class="stat-label">Models loaded</p><p class="stat-value" id="kpi-models">—</p><p class="stat-sub" id="kpi-models-sub">of listed</p></div>
+            <div class="stat"><p class="stat-label">Requests · 30 min</p><p class="stat-value" id="kpi-requests">—</p><p class="stat-sub" id="kpi-errors">HTTP errors —</p></div>
+            <div class="stat violet"><p class="stat-label">Tokens · 30 min</p><p class="stat-value" id="kpi-tokens">—</p><p class="stat-sub">as reported</p></div>
+            <div class="stat"><p class="stat-label">Generation</p><p class="stat-value" id="kpi-tps">—</p><p class="stat-sub">avg tok/s, latest bucket</p></div>
+          </div>
+        </section>
+
+        <div class="grid grid-2">
+          <section class="card" aria-labelledby="models">
+            <div class="card-head"><h2 id="models">Now serving</h2><a class="small" href="/serving">Serving →</a></div>
+            <div id="model-list"><div class="skeleton tall"></div></div>
+            <h3 class="eyebrow mt" id="sessions">Standalone &amp; attached sessions</h3>
+            <div id="session-list"></div>
+          </section>
+          <section class="card" aria-labelledby="hardware">
+            <div class="card-head"><h2 id="hardware">Memory headroom</h2><span id="hardware-freshness" class="meta"></span></div>
+            <div id="memory-charts" class="stack"><div class="skeleton"></div></div>
+          </section>
+        </div>
+
+        <section class="card" aria-labelledby="activity">
+          <div class="card-head">
+            <div><h2 id="activity">Gateway traffic</h2><p class="card-sub">Recorded gateway requests in 5-minute buckets over the last 30 minutes.</p></div>
+            <span id="traffic-freshness" class="meta"></span>
+          </div>
+          <div id="traffic-charts" class="grid grid-4"></div>
+        </section>
+
+        <div class="grid grid-2">
+          <section class="card" aria-labelledby="requests">
+            <div class="card-head"><h2 id="requests">Recent requests</h2><a class="small" href="/usage">Usage →</a></div>
+            <div id="request-list"></div>
+          </section>
+          <section class="card" aria-labelledby="workflow-heading">
+            <div class="card-head"><h2 id="workflow-heading">From model file to endpoint</h2></div>
+            <ol class="steps" id="steps">
+              <li id="step-setup"><a href="/settings">Set up</a><p>Engine folder and model folders.</p></li>
+              <li id="step-models"><a href="/models">Plan &amp; tune</a><p>Pick a purpose, review the fit, save a preset.</p></li>
+              <li id="step-serve"><a href="/serving">Serve</a><p>Start the gateway and load a model.</p></li>
+            </ol>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
 </body>
 </html>
