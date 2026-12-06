@@ -591,6 +591,10 @@ Tracked in [agent/todo.md](agent/todo.md) (plan: [agent/plan.md](agent/plan.md))
 - [x] Build the live dashboard with serving status, memory charts, and gateway request activity
 - [x] Build the local GGUF model and tuning workspace
 - [x] Build gateway and standalone controls, structured diagnostics, and basic setup/settings
+- [x] Restyle every page on the Signal design system with a shared sidebar shell and script module
+- [x] Add Usage, Hardware and read-only Engines reports over the CLI's report data
+- [x] Show fit per purpose in the library and widen typed preset editing
+- [x] Add Discover: Hugging Face search and feeds, per-file fit, one managed download
 - [ ] Verify, package, and document the web view
 
 See the [web view plan](web-view-plan.md) for milestone acceptance checks.

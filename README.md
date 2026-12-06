@@ -99,32 +99,41 @@ uv sync --extra dev
 .venv/bin/pytest -q                     # tests
 ```
 
-## Local web preview
+## Local web view
 
-Run `llamactl web` and open <http://127.0.0.1:8765/>. The dashboard shows serving
-status, memory headroom, recorded gateway traffic, and recent HTTP request statuses.
-The **Models** tab browses configured GGUFs and explains fit and context estimates by
-purpose. You can edit context, slots, CPU threads, and GPU layers on existing presets
-and activate them for the next load. **Guided tuning** runs a cancellable local llama.cpp
-benchmark with saved or default goals. Review the baseline and candidate workloads;
-accepting a successful result creates or updates the preset for the next load. Use the
-CLI or TUI for advanced tuning and other engines. **Stacks** estimates whether an
-Agent-purpose text model and a System One model fit together. Let the planner
-recommend a partner, choose one explicitly, or estimate the text model alone.
-Save a reviewed estimate as a named stack, then explicitly select it or clear the
-restriction on gateway model definitions. This does not start, stop, or unload models;
-already-running models keep their definitions until unloaded. Choose a saved stack
-member to benchmark it with the partner’s estimated memory reserved, then review
-and accept each candidate separately. The **Serving** tab starts and stops
-the gateway, shows copyable client URLs, and loads or unloads listed gateway models.
-Use **Apply saved model definitions** to pick up new presets without changing running
-models. You can also start a loopback-only standalone server from a saved llama.cpp
-preset and stop managed sessions. Serving shows recent request statuses and timings;
-raw process logs stay in the CLI/TUI. **Settings** also handles first-run setup: choose
-the llama-server folder, model folders, default purpose, gateway port, and metrics.
-Saving does not restart services or expose API keys. The
-listener is local-only regardless of inference gateway settings and does not start
-inference. Stop it with Ctrl+C. Running `llamactl` without arguments still opens the TUI.
+Run `llamactl web` and open <http://127.0.0.1:8765/>. The listener is loopback-only whatever
+the inference gateway's bind settings, starts no inference by itself, and stops with Ctrl+C.
+Running `llamactl` without arguments still opens the TUI. A sidebar shows the gateway state
+and memory use on every page:
+
+- **Overview**: gateway status and copyable endpoint, loaded models, memory headroom with
+  short history, and the last 30 minutes of recorded gateway traffic.
+- **Serving**: start and stop the gateway, load or unload each listed model, apply saved
+  model definitions, start a loopback-only standalone server from a saved preset, stop
+  managed sessions, and see recent request statuses and timings. Raw process logs stay in
+  `llamactl logs` and the TUI.
+- **Usage**: the `llamactl stats` numbers by model, user, day, endpoint or engine over 24 hours,
+  7 or 30 days, or all history, with daily request and token charts.
+- **Library**: every local GGUF with size, quant, fit per purpose and presets (as in
+  `llamactl ls`); an explained plan per purpose; preset editing for memory, sampling and
+  server fields (no raw flags, paths or binds) and activation for the next load; MoE trace
+  viewing; and **guided tuning** with progress, cancel and a baseline/candidate comparison.
+  Nothing is saved unless you accept a candidate.
+- **Discover**: search Hugging Face or browse trending, updated and new GGUF repos, see a
+  weights-only fit for each file, and download one (all shards) into the first model folder,
+  with progress and cancel. The token comes from `HF_TOKEN` or the TUI's saved token and is
+  never sent to the browser.
+- **Stacks**: estimate whether an Agent-purpose text model and a System One model fit
+  together, save a reviewed estimate, select it to scope the gateway's model definitions,
+  and tune each member with its partner's memory reserved.
+- **Hardware** and **Engines**: the `llamactl hw` and `llamactl engines` reports. Install,
+  update, enable and key engines from the CLI or TUI.
+- **Settings**: first-run setup and basic settings (llama-server folder, model folders,
+  default purpose, gateway port, metrics). Saving restarts nothing; bind addresses and API
+  keys stay in the CLI or TUI.
+
+Every change asks for a per-session token tied to an HttpOnly cookie, and actions that
+interrupt clients ask for confirmation first.
 
 ## First run
 

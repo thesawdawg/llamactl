@@ -5,7 +5,8 @@
 ## Approved launch decisions
 
 1. **Scope:** Ship Overview, Models/Tuning, Serving, and basic Setup/Settings first. Discover/downloads, engine management, and stacks are follow-ups.
-2. **Visual direction:** Use the dark Signal palette with the Ops Deck layout. Lead with gateway and loaded-model status, with hardware and throughput charts below.
+   *Revised 2026-12-06:* Stacks, Discover (search and one managed download), Usage, Hardware and read-only Engines join the first release; engine installs and credential editing stay follow-ups.
+2. **Visual direction:** Use the dark Signal palette with the Ops Deck layout. *Revised 2026-12-06:* use the Signal concept's left sidebar, collapsing to a top bar on narrow screens. Lead with gateway and loaded-model status, with hardware and throughput charts below.
 3. **Access:** Keep the admin UI loopback-only, even if the inference gateway serves LAN clients. Remote administration is out of scope.
 
 The management agent is not required for launch. Decide whether to bring it to the browser after the core workflows are in use.

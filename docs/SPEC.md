@@ -2051,7 +2051,8 @@ download threshold setting. C: Ask agent buttons and `Ctrl+A`.
 ## 27. Local web view
 
 **Status:** launch scope, visual direction, and loopback-only administration approved;
-implementation is tracked in the [web view plan](web-view-plan.md). Add a browser interface for administering this machine's llamactl instance, not a model chat client. The web
+implementation is tracked in the [web view plan](web-view-plan.md). On 2026-12-06 the owner
+added Discover, Usage, Hardware and read-only Engines to the first release. Add a browser interface for administering this machine's llamactl instance, not a model chat client. The web
 view should share the Python core with the TUI and CLI rather than parse CLI output or duplicate
 planning, tuning, or serving rules. Start it explicitly (proposed: `llamactl web`); existing
 commands, the default TUI, and inference client URLs stay unchanged.
@@ -2060,14 +2061,19 @@ commands, the default TUI, and inference client URLs stay unchanged.
 
 | Area | First release | Follow-up |
 |---|---|---|
-| Overview and Usage | Live gateway and session status, hardware and memory headroom, loaded models, request/token/error trends, endpoint copy | Longer live hardware history |
-| Models | Searchable library, plan explanations, preset editing and activation, guided tuning with progress, cancel, and workload comparisons | Adapter management and model-file deletion |
-| Serving | Gateway start/stop, load/unload, standalone start/stop, structured gateway request diagnostics and connection details | Attaching unmanaged sessions; raw process-log viewing remains in the CLI/TUI |
+| Overview and Usage | Live gateway and session status, hardware and memory headroom, loaded models, request/token/error trends, endpoint copy; Usage grouped as `llamactl stats` | Longer live hardware history |
+| Models | Searchable library with fit per purpose (as `llamactl ls`), plan explanations, typed preset editing (memory, sampling, server fields; no raw flags, paths or binds) and activation, guided tuning with progress, cancel, and workload comparisons | Adapter management and model-file deletion |
+| Serving | Gateway start/stop, per-model load/unload, standalone start/stop, structured gateway request diagnostics and connection details | Attaching unmanaged sessions; raw process-log viewing remains in the CLI/TUI |
 | First run and Settings | Reuse existing state; offer setup for engine path, model folders, and default intent; edit basic local serving settings | Credential editing and advanced settings |
-| Discover, Engines, Stack, and Agent | Existing CLI/TUI workflows remain available and documented | Discover/search/downloads, engine management, and stacks; evaluate the management agent separately |
+| Discover (2026-12-06) | Hugging Face search and feeds, weights-only fit per file, one managed download into the first model folder with progress and cancel; the token stays server-side | Token editing and "What's new?" fit filtering |
+| Stacks | Co-residency estimates, reviewed saves, gateway scope selection, member tuning | — |
+| Hardware and Engines | Read-only `llamactl hw` and `llamactl engines` reports | Engine install, update, enable/disable and keys |
+| Agent | Existing CLI/TUI workflow remains available | Evaluate the management agent separately |
 
 This is a staged path to feature parity, not a promise that every CLI subcommand or TUI action
 ships in the first web release. Do not add a model chat screen or a browser shell.
+Pages share a server-rendered sidebar (navigation plus live gateway and memory status) and
+one local script module for requests, formatting, confirmations and charts.
 
 ### Visual direction
 
