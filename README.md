@@ -398,6 +398,26 @@ Manual tensor overrides are supported with automatic placement disabled. Benchma
 uses seed 42 and temperature 0; temporary servers use loopback, a temporary port, no API key
 and no idle sleep. Reviewed sampling/network defaults are retained in the candidate.
 
+### Experimental MoE routing traces
+
+With an instrumented `llama-cli` that supports `LLAMA_MOE_TRACE`:
+
+```sh
+llamactl experts trace model.gguf --binary /path/to/llama-cli --output routing.bin
+llamactl experts report routing.bin
+```
+
+Capture starts a separate inference process and requires enough free RAM and VRAM;
+it does not unload served models. By default, expert weights stay on CPU. Use
+`--cpu-moe N` to keep only the first N expert layers on CPU. For split GGUFs,
+pass the first shard. The report shows observed routing counts, not a placement
+recommendation.
+
+In the TUI, open a MoE model’s **Tuning → Expert Usage**. To capture or refresh
+calibration data, enter the instrumented binary path and a new trace path, then
+choose **Capture new trace**. A successful run opens the new trace automatically;
+existing traces are not overwritten.
+
 ### CPU-only tuning
 
 Choose **CPU-only tuning (ignore available GPUs)** in Tune setup to test edge and decision

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 from textual.widgets import Button, DataTable, Label, OptionList, Static
@@ -30,6 +31,27 @@ async def open_tune(pilot, app) -> TuneScreen:
     assert screen.state == "setup"
     screen.query_one("#start", Button).press()
     return screen
+
+
+async def test_moe_tune_opens_expert_usage(ui_env: SimpleNamespace) -> None:
+    """Expose the saved-trace viewer from the selected MoE model's tuning setup."""
+    from llamactl.screens.experts import ExpertUsageScreen
+
+    model = ui_env.add_model()
+    app = make_app(ui_env)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot, app)
+        path = str(model)
+        info = app.infos[path]
+        app.infos[path] = replace(info, expert_bytes=(1,) * info.n_layer)
+        app.open_tune(path, "speed")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, TuneScreen))
+        tune = app.screen
+        tune.query_one("#t_expert_usage", Button).press()
+        assert await wait_for(pilot, lambda: isinstance(app.screen, ExpertUsageScreen))
+        await pilot.press("escape")
+        assert app.screen is tune
+        assert tune.state == "setup"
 
 
 def test_split_summary_and_cells() -> None:

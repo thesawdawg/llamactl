@@ -284,6 +284,8 @@ class TuneScreen(ModalScreen[str | None]):
                     yield Static("", id="t_slow_prompt", markup=False)
                     yield Checkbox("Allow cache precision / flash-attention changes", True, id="t_cache")
                     yield Checkbox("Allow GPU / expert placement changes", True, id="t_placement")
+                    if any(self.info.expert_bytes):
+                        yield Button("Expert Usage", id="t_expert_usage")
                     yield Checkbox("Allow thread changes (planner and an all-cores trial)", True, id="t_threads")
                     if self.info.is_decision:
                         yield Checkbox("Allow decision batch sizes to follow context", True, id="t_batches")
@@ -485,6 +487,13 @@ class TuneScreen(ModalScreen[str | None]):
         benchmark = str(self.query_one("#t_benchmark", Select).value)
         self.query_one("#t_slow_prompt", Static).update(
             tuner.slow_prompt_note(self.info, self.base, benchmark))
+
+    @on(Button.Pressed, "#t_expert_usage")
+    def expert_usage(self) -> None:
+        """Open saved calibration data without changing the tuning draft."""
+        from .experts import ExpertUsageScreen
+
+        self.app.push_screen(ExpertUsageScreen(self.model, self.info.n_layer))
 
     @on(Button.Pressed, "#edit")
     def _edit_settings(self) -> None:

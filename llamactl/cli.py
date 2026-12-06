@@ -2381,6 +2381,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--search", metavar="WORDS",
                     help="print the best matching documentation sections instead of serving")
     _add_bind(sp)
+    experts = sub.add_parser("experts", help="inspect MoE expert routing traces")
+    actions = experts.add_subparsers(dest="expert_action", required=True)
+    report = actions.add_parser("report", help="summarize a local LMT1 trace")
+    report.add_argument("trace", type=Path, help="path to the LMT1 trace file")
+    trace = actions.add_parser("trace", help="capture routing with a standalone instrumented llama-cli")
+    trace.add_argument("model", type=Path, help="GGUF path (first shard for a split model)")
+    trace.add_argument("--binary", type=Path, required=True, help="instrumented llama-cli executable")
+    trace.add_argument("--output", type=Path, required=True, help="new LMT1 output file")
+    trace.add_argument("--prompt", help="override the built-in calibration prompt")
+    trace.add_argument("--tokens", type=int, default=64, help="generated tokens (default: 64)")
+    trace.add_argument("--context", type=int, default=512, help="context size (default: 512)")
+    trace.add_argument("--cpu-moe", type=int, help="leading MoE layers on CPU (default: all)")
     return p
 
 
@@ -2442,6 +2454,25 @@ def main(argv: list[str] | None = None, services: Services | None = None) -> int
     if args.command is None:
         return launch_tui(termux=True) if args.termux else launch_tui()
     err = services.err if services else sys.stderr
+    if args.command == "experts":
+        from .experts import CALIBRATION_PROMPT, ExpertTraceError, capture_trace, write_report
+
+        out = services.out if services else sys.stdout
+        try:
+            if args.expert_action == "report":
+                write_report(args.trace, out)
+            else:
+                capture_trace(args.binary, args.model, args.output,
+                              prompt=args.prompt if args.prompt is not None else CALIBRATION_PROMPT,
+                              tokens=args.tokens, context=args.context, cpu_moe=args.cpu_moe)
+                out.write(f"Saved expert trace to {args.output}\n")
+        except (ExpertTraceError, OSError) as e:
+            err.write(f"llamactl: error: expert trace {args.expert_action}: {e}\n")
+            return EXIT_FAILURE
+        except KeyboardInterrupt:
+            err.write("\nllamactl: interrupted\n")
+            return EXIT_FAILURE
+        return EXIT_OK
     try:
         sv = services or Services(Config.load(), read_only=is_read_only(args))
     except (OSError, ValueError) as e:
