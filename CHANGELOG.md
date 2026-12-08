@@ -66,6 +66,9 @@ Design: `docs/SPEC.md`.
 
 ### Added and fixed since the redesign
 
+- The Models view keeps the selected intent when its table refills; a late highlight of the
+  first row could briefly make actions apply to that row's intent instead.
+
 - A4 "Signal" TUI redesign begins (dark ink, green = live, violet = data): the
   sidebar and header become a top bar with numbered verbose tabs (`1 home` …
   `6 settings`, clickable), a live gateway pill and compact VRAM/RAM gauges;
