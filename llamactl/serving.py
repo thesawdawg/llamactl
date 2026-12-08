@@ -45,6 +45,30 @@ def http_health(url: str, timeout: float = HEALTH_PROBE_TIMEOUT) -> str:
     return STATE_READY if code == 200 else STATE_LOADING if code == 503 else STATE_DOWN
 
 
+def path_health(path: str) -> Callable[[str], str]:
+    """An `http_health`-shaped probe for engines with a different readiness path.
+
+    Args:
+        path: The readiness endpoint (``/v1/models``); a 200 answers "ready".
+
+    Returns:
+        A ``url -> state`` probe (503 reads as "loading", errors as "down").
+    """
+    clean = "/" + path.lstrip("/")
+
+    def probe(url: str) -> str:
+        """The server's readiness on `clean` (200 ready, 503 loading, else down)."""
+        try:
+            code = httpx.get(f"{url.rstrip('/')}{clean}",
+                             timeout=HEALTH_PROBE_TIMEOUT).status_code
+        except httpx.HTTPError:
+            return STATE_DOWN
+        return STATE_READY if code == 200 else \
+            STATE_LOADING if code == 503 else STATE_DOWN
+
+    return probe
+
+
 @dataclass(frozen=True)
 class ServingSnapshot:
     """The gateway and the standalone servers at one moment.
@@ -60,6 +84,10 @@ class ServingSnapshot:
         at: Unix time of the snapshot.
         usage: Per-process usage by row key ("gw:<model>", "s:<session id>"); not part of
             `same_as`.
+        today: Request metrics since local midnight (``requests``, ``total_tokens``,
+            ``users``); not part of `same_as`.
+        residency: Resident footprints by served name (the supervisor's `residency`
+            control action); not part of `same_as`.
     """
 
     status: GatewayStatus
@@ -71,6 +99,8 @@ class ServingSnapshot:
     log: str = ""
     at: float = 0.0
     usage: dict[str, Usage] = field(default_factory=dict)
+    today: dict[str, int] = field(default_factory=dict)
+    residency: dict[str, dict] = field(default_factory=dict)
 
     @property
     def idle(self) -> bool:
@@ -101,6 +131,8 @@ def gather(gw: Gateway, store: SessionStore, health: Health = http_health,
            now: Callable[[], float] = time.time,
            usage: Callable[[GatewayStatus, tuple[GatewayModel, ...] | None,
                             tuple[Session, ...]], dict[str, Usage]] | None = None,
+           activity: Callable[[], dict[str, int]] | None = None,
+           residency: Callable[[], list[dict]] | None = None,
            ) -> ServingSnapshot:
     """Collect the gateway status, its models and every session's health.
 
@@ -112,6 +144,9 @@ def gather(gw: Gateway, store: SessionStore, health: Health = http_health,
         health: Returns "ready", "loading" or "down" for a base URL.
         now: Wall clock.
         usage: Optional per-process usage collector, called only while something runs.
+        activity: Optional request-metrics summary for today (e.g. `metrics.today_summary`).
+        residency: Optional resident-footprint reader (e.g. `Gateway.residency`), called
+            only while the gateway runs; failures leave the snapshot's map empty.
 
     Returns:
         The snapshot; a gateway that cannot be asked for its models is reported in `error`.
@@ -119,12 +154,18 @@ def gather(gw: Gateway, store: SessionStore, health: Health = http_health,
     status = gw.status()
     models: tuple[GatewayModel, ...] | None = None
     error = ""
+    residents: dict[str, dict] = {}
     state = gw.state if status.running else None
     if status.running:
         try:
             models = tuple(gw.models())
         except GatewayError as e:
             error = str(e)
+        if residency is not None:
+            try:
+                residents = {r["served"]: r for r in residency()}
+            except (GatewayError, KeyError):
+                pass                        # best-effort display data
     sessions = tuple(store.sessions)
     states: dict[str, str] = {}
     if sessions:
@@ -135,7 +176,7 @@ def gather(gw: Gateway, store: SessionStore, health: Health = http_health,
         status.running or sessions) else {}
     return ServingSnapshot(status, models, error, sessions, states,
                            state.started if state else 0.0, state.log if state else "", now(),
-                           used)
+                           used, activity() if activity is not None else {}, residents)
 
 
 def gateway_state(snap: ServingSnapshot | None, busy: str = "", now: float | None = None) -> str:

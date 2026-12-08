@@ -4,11 +4,12 @@ from __future__ import annotations
 from typing import Any
 
 from textual import events, on
+from textual.containers import Horizontal
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.validation import Integer, Number, ValidationResult, Validator
 from textual.widget import Widget
-from textual.widgets import Input, Label, Select, Switch
+from textual.widgets import Button, Input, Label, Select, Switch
 
 from .. import network, schema
 from ..gguf import ModelInfo
@@ -70,14 +71,30 @@ class SettingField(Widget):
 
     DEFAULT_CSS = """
     SettingField { height: auto; margin-bottom: 1; }
+    SettingField Label { width: 100%; height: auto; text-wrap: wrap; text-overflow: fold; }
     SettingField .hint { color: $text-muted; text-style: italic; }
     SettingField .impact { color: $secondary; }
     SettingField .impact.recommended { color: $success; text-style: bold; }
+    SettingField .warning { color: $warning; }
     SettingField.invalid Input { border: round $error; }
+    SettingField .fieldhead { height: auto; }
+    SettingField .fieldhead Label { width: 1fr; }
+    SettingField .fieldhelp {
+        width: 3; min-width: 3; height: 1; border: none;
+        background: transparent; color: $text-muted;
+    }
+    SettingField .fieldhelp:hover, SettingField .fieldhelp:focus { color: $accent; }
     """
 
     class Changed(Message):
         """Posted when the field's input value changes."""
+
+        def __init__(self, field: "SettingField") -> None:
+            self.field = field
+            super().__init__()
+
+    class HelpRequested(Message):
+        """Posted when the field's 'what this affects' button is pressed."""
 
         def __init__(self, field: "SettingField") -> None:
             self.field = field
@@ -93,6 +110,7 @@ class SettingField(Widget):
         self._value = value
         self._reason = ""  # active recommendation reason, kept until user edits
         self._impact = ("", False)  # impact line text and whether it is a plan reason
+        self._warning = ""  # warning line text, hidden while empty
         self._pending = 0  # programmatic set_value calls with a Changed event in flight
         if setting.kind == Kind.INT:
             inp: Widget = (_StepInput(str(value), step=setting.step, integer=True,
@@ -121,15 +139,22 @@ class SettingField(Widget):
             inp.disabled = mode != network.CUSTOM
 
     def compose(self):
-        """Label with flag, input, hint, empty impact line."""
+        """Label with flag (plus a help button for complex settings), input, hint."""
         s = self.setting
-        yield Label(f"{s.label} ({s.flag or 'extra'})")
+        with Horizontal(classes="fieldhead"):
+            yield Label(f"{s.label} ({s.flag or 'extra'})")
+            if s.details:
+                yield Button("?", classes="fieldhelp", compact=True,
+                             tooltip=f"What {s.label} affects")
         if self.mode is not None:
             yield self.mode
         yield self.input
         hint = f"disabled: {self._disabled_reason}" if self._disabled_reason else s.hint
         yield Label(hint, classes="hint")
+        if s.router_owned or s.group == schema.Group.SAMPLING:
+            yield Label(s.scope, classes="hint")
         yield Label("", classes="impact")
+        yield Label("", classes="warning")
 
     def on_mount(self) -> None:
         """Disable the input when the field is not applicable; paint any impact already set."""
@@ -190,18 +215,27 @@ class SettingField(Widget):
         self._impact = (text, True)
         self._paint()
 
+    def show_warning(self, text: str) -> None:
+        """Show a warning line under the field ("" clears and hides it)."""
+        self._warning = text
+        self._paint()
+
     def _paint(self) -> None:
-        """Show the stored impact line; a field whose children are not mounted yet shows it later.
+        """Show the stored impact and warning lines; a field whose children are not mounted
+        yet shows them later.
 
         The editor computes its first preview while the collapsible groups are still being
-        composed, so the label may not exist yet (`on_mount` paints again).
+        composed, so the labels may not exist yet (`on_mount` paints again).
         """
         try:
             lbl = self.query_one(".impact", Label)
+            warn = self.query_one(".warning", Label)
         except NoMatches:
             return
         lbl.set_class(self._impact[1], "recommended")
         lbl.update(self._impact[0])
+        warn.update(self._warning)
+        warn.display = bool(self._warning)
 
     def _check(self) -> None:
         """Re-validate and mark the field, then notify the editor."""
@@ -219,6 +253,11 @@ class SettingField(Widget):
                 self._impact = (str(e), False)
                 self._paint()
         self.post_message(self.Changed(self))
+
+    @on(Button.Pressed, ".fieldhelp")
+    def _help_btn(self) -> None:
+        """The '?' button asks for the detailed help panel."""
+        self.post_message(self.HelpRequested(self))
 
     def _show_mode(self, host: str) -> None:
         """Point the bind picker at `host` and enable the address box only for Custom."""

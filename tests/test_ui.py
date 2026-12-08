@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from textual.app import App
 from textual.widgets import Button, DataTable, Input, Label
 
-from fakes import wait_for as _wait
+from fakes import FakeSupport, wait_for as _wait
 from llamactl import actions, hf, intents, planner
 from llamactl.app import LlamaCtl
 from llamactl.config import Config, Profile
@@ -35,7 +35,7 @@ def onboarded_app() -> LlamaCtl:
     """The real app over the isolated (empty) state, as if the first-run setup had been done."""
     cfg = Config.load()
     cfg.onboarded = True
-    return LlamaCtl(cfg=cfg)
+    return LlamaCtl(cfg=cfg, support=FakeSupport())
 
 
 class _App(App[None]):
@@ -220,7 +220,7 @@ async def test_settings_view(isolated: SimpleNamespace, tmp_path: Path,
     monkeypatch.setattr(hf, "TOKEN_FILE", isolated.cfg_dir / "hf_token")
     app = onboarded_app()
     async with app.run_test(size=(140, 45)) as pilot:
-        await pilot.press("5")
+        await pilot.press("6")
         sv = app.views["settings"]
         bin_in = sv.query_one("#bin_dir", Input)
         bin_in.value = "/no/such/dir"
@@ -248,7 +248,7 @@ async def test_hf_view_tables(isolated: SimpleNamespace, monkeypatch) -> None:
         {"path": "m-Q8_0.gguf", "quant": "Q8_0", "size": int(8e9), "parts": 1}])
     app = onboarded_app()
     async with app.run_test(size=(140, 45)) as pilot:
-        await pilot.press("4")
+        await pilot.press("5")
         hv = app.views["discover"]
         hv.query_one("#hf_q", Input).value = "qwen"
         hv.query_one("#hf_q", Input).post_message(Input.Submitted(hv.query_one("#hf_q", Input), "qwen"))
@@ -310,3 +310,62 @@ async def test_setting_field_impact_set_before_it_is_mounted_is_shown_later() ->
         await pilot.pause(0.1)
         lbl = field.query_one(".impact", Label)
         assert "planned for chat" in str(lbl.render()) and lbl.has_class("recommended")
+
+
+async def test_select_local_lora(tmp_path: Path) -> None:
+    """Selecting a discovered LoRA fills the saved preset and its command preview."""
+    from textual.widgets import Select, Static
+    from conftest import gguf_blob, kv_str
+
+    adapter = tmp_path / "specialist.gguf"
+    adapter.write_bytes(gguf_blob([kv_str("general.type", "adapter"), kv_str("adapter.type", "lora"),
+                                   kv_str("general.architecture", "x")]))
+    app = _App(PresetEditor(Config(model_dirs=[str(tmp_path)]), Profile(), _host(), _info(), "chat"))
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        picker = app.editor.query_one("#local_lora", Select)
+        picker.value = str(adapter)
+        assert await _wait(pilot, lambda: app.editor._draft.lora_scaled == f"{adapter}:1.0")
+        assert "--lora-scaled" in str(app.editor.query_one("#preview", Static).render())
+        app.editor.action_save()
+        await pilot.pause()
+        assert app.result.lora_scaled == f"{adapter}:1.0"
+
+
+async def test_select_local_projector(tmp_path: Path) -> None:
+    """Picking a discovered projector fills the mmproj field and the saved preset."""
+    from textual.widgets import Select
+    from conftest import gguf_blob, kv_str, kv_u32
+
+    proj = tmp_path / "mmproj-F16.gguf"
+    proj.write_bytes(gguf_blob([kv_str("general.architecture", "clip"), kv_str("general.name", "m"),
+                                kv_u32("clip.vision.projection_dim", 4096)]))
+    app = _App(PresetEditor(Config(model_dirs=[str(tmp_path)]), Profile(), _host(), _info(), "chat"))
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        picker = app.editor.query_one("#local_mmproj", Select)
+        assert not picker.disabled
+        picker.value = str(proj)
+        assert await _wait(pilot, lambda: app.editor._draft.mmproj == str(proj))
+        app.editor.action_save()
+        await pilot.pause()
+        assert app.result.mmproj == str(proj)
+
+
+async def test_device_picker_appends_and_none_means_cpu_only() -> None:
+    """The default profile (no model) still gets the device picker."""
+    from textual.widgets import Select
+
+    host = Host(gpus=[Device.of("CUDA0", "A", int(16e9), int(16e9)),
+                      Device.of("CUDA1", "B", int(8e9), int(8e9))],
+                ram_total=int(24e9), ram_free=int(24e9), cpu_threads=16, cpu_cores=8)
+    app = _App(PresetEditor(Config(), Profile(), host, None, "default"))
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        picker = app.editor.query_one("#pick_device", Select)
+        for device in ("CUDA1", "CUDA0"):
+            picker.value = device
+            await pilot.pause()
+        assert await _wait(pilot, lambda: app.editor._draft.device == "CUDA1,CUDA0")
+        picker.value = "none"
+        assert await _wait(pilot, lambda: app.editor._draft.device == "none")

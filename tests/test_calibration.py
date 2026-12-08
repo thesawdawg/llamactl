@@ -25,7 +25,8 @@ def test_trial_round_trip() -> None:
     t = _trial(11_000)
     assert Trial.from_dict(json.loads(json.dumps(t.to_dict()))) == t
     assert set(t.to_dict()) == {"model", "mtime", "intent", "profile", "estimated_total",
-                                "verdict", "backend", "measurement"}
+                                "verdict", "backend", "measurement", "architecture",
+                                "estimated_kv", "hardware", "model_size", "estimated_compute"}
 
 
 @pytest.mark.parametrize("bad", [None, [], "x", {}, {"model": "m", "profile": []},

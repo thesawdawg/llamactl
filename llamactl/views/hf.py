@@ -7,16 +7,19 @@ from pathlib import Path
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
-from textual.widgets import DataTable, Input, Label, ProgressBar
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Button, DataTable, Input, Label, ProgressBar
 
 from rich.text import Text
 
-from .. import discover, hf
-from ..fmt import FITS_STYLE, human, params_str
+from .. import discover, hf, whatsnew
+from ..fmt import human, params_str
 from ..gguf import GGUFError, read_model_info
 from ..intents import by_key
+from ..screens.confirm import ConfirmScreen
 from ..screens.prompt import PromptScreen
+from ..screens.whats_new import Pick, WhatsNew
+from ..widgets.hfcells import arch_cell, fit_cell
 from .base import BaseView
 
 TOKEN_HINT = ("Create one at huggingface.co/settings/tokens (read access). Needed for gated "
@@ -25,26 +28,31 @@ TOKEN_HINT = ("Create one at huggingface.co/settings/tokens (read access). Neede
 
 
 class HFView(BaseView):
-    """Search box, repo list (left), file list (right), download progress.
+    """Search box, What's new button, repo list (top), file list (bottom), download progress.
 
     The file list judges each file by its size alone (weights only, the KV cache is unknown
     before the download), sorts the largest first and marks the best fit for the default intent.
     After a download the library is rescanned and the intent picker opens for the new model.
+    "What's new?" opens a modal of new repos that fit; picking one lists that feed in the repo
+    table and opens the picked repo's files.
     """
 
     BINDINGS = [
         Binding("slash", "focus_search", "Search"),
+        Binding("n", "whats_new", "What's new?"),
         Binding("k", "token", "Set token"),
         Binding("x", "cancel", "Cancel download"),
     ]
-    CSS = """
-    #hf_q { margin: 0 1; }
+    DEFAULT_CSS = """
+    #hf_top { height: auto; }
+    #hf_q { width: 1fr; margin: 0 1; }
+    #hf_new { margin-right: 1; }
     #hf_body { height: 1fr; }
     #repos { height: 1fr; }
     #files { height: 2fr; }
     #hf_bar { margin: 0 1; display: none; }
-    #hf_note { color: $text-muted; padding: 0 1; height: auto; }
-    #hf_legend { color: $text-muted; padding: 0 1; height: auto; }
+    #hf_note { color: $text-muted; padding: 0 1; height: auto; width: 100%; }
+    #hf_legend { color: $text-muted; padding: 0 1; height: auto; width: 100%; }
     """
 
     def __init__(self) -> None:
@@ -54,13 +62,17 @@ class HFView(BaseView):
         self.files: list[dict] = []              # as listed by hf.list_gguf, in table order
         self.fits: list[discover.FileFit] = []   # the same files, judged and sorted
         self.repo = ""
+        self._repo_blocked = ""                # why the selected repo's arch is blocked, or ""
+        self._blocked: dict[str, str] = {}     # repo id -> blocking reason, filled in fill_repos
         self._shown_host: tuple = ()
         self.cancel_ev = threading.Event()
         self.downloading = False
 
     def compose(self) -> ComposeResult:
-        yield Input(placeholder="Search GGUF models on Hugging Face (Enter), e.g. qwen3 7b",
-                    id="hf_q")
+        with Horizontal(id="hf_top"):
+            yield Input(placeholder="Search GGUF models on Hugging Face (Enter), e.g. qwen3 7b",
+                        id="hf_q")
+            yield Button("What's new? (n)", id="hf_new")
         with Vertical(id="hf_body"):
             yield DataTable(id="repos", cursor_type="row")
             yield DataTable(id="files", cursor_type="row")
@@ -105,7 +117,7 @@ class HFView(BaseView):
                    else host.summary())
         self.query_one("#hf_note", Label).update(
             f"{msg}  [dim]{summary} | {tok} | saves to {dest} | "
-            f"/ search, k token, x cancel[/dim]".lstrip())
+            f"/ search, n what's new, k token, x cancel[/dim]".lstrip())
 
     def say_status(self, msg: str) -> None:
         """Thread-safe status update."""
@@ -127,6 +139,31 @@ class HFView(BaseView):
     def action_cancel(self) -> None:
         self.cancel_ev.set()
 
+    @on(Button.Pressed, "#hf_new")
+    def action_whats_new(self) -> None:
+        """Open the What's new modal once the hardware is known (the fit check needs it)."""
+        if not discover.host_ready(self.app.host):
+            return self.refresh_status("Still detecting the hardware; try again in a moment.")
+        sources = whatsnew.sources_for(whatsnew.enabled_engines(self.app.cfg))
+        self.app.push_screen(
+            WhatsNew(sources, self.app.host, self.app.cfg.headroom_pct, self.token,
+                     self.app.support, self.app.build),
+            self.open_pick)
+
+    def open_pick(self, pick: Pick | None) -> None:
+        """Show the modal's feed in the repo list and open the picked repo's files.
+
+        Args:
+            pick: The feed's repos and the picked index; None when the modal was closed.
+        """
+        if pick is None:
+            return
+        self.repos, row = pick
+        self.fill_repos()
+        t = self.query_one("#repos", DataTable)
+        t.move_cursor(row=row)
+        t.action_select_cursor()
+
     @on(Input.Submitted, "#hf_q")
     def _search(self, event: Input.Submitted) -> None:
         self.refresh_status("Searching...")
@@ -142,11 +179,17 @@ class HFView(BaseView):
 
     def fill_repos(self) -> None:
         t = self.query_one("#repos", DataTable)
+        a = self.app
         t.clear()
         for r in self.repos:
             g = r.get("gguf") or {}
+            cell, why = arch_cell(a.support, a.build, g.get("architecture", ""))
+            if why:
+                self._blocked[r["id"]] = why
+            else:
+                self._blocked.pop(r["id"], None)
             t.add_row(r["id"] + (" [gated]" if r.get("gated") else ""),
-                      params_str(g.get("total")), g.get("architecture", ""),
+                      params_str(g.get("total")), cell,
                       f"{g['context_length']:,}" if g.get("context_length") else "",
                       f"{r.get('downloads', 0):,}", r.get("likes", 0),
                       r.get("lastModified", "")[:10])
@@ -162,10 +205,21 @@ class HFView(BaseView):
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         if event.data_table.id == "repos" and self.repos:
             self.repo = self.repos[event.cursor_row]["id"]
+            self._repo_blocked = self._blocked.get(self.repo, "")
             self.refresh_status(f"Listing files of {self.repo}...")
             self.load_files(self.repo)
         elif event.data_table.id == "files" and self.files:
-            self.start_download(self.files[event.cursor_row]["path"])
+            path = self.files[event.cursor_row]["path"]
+            if not self._repo_blocked:
+                return self.start_download(path)
+
+            def done(ok: bool | None) -> None:
+                """Download the file after the user confirmed the blocked architecture."""
+                if ok:
+                    self.start_download(path)
+
+            self.app.push_screen(
+                ConfirmScreen(f"{self.repo}: {self._repo_blocked}\nDownload anyway?"), done)
 
     @work(thread=True, exclusive=True, group="hffiles")
     def load_files(self, repo: str) -> None:
@@ -191,7 +245,7 @@ class HFView(BaseView):
         t.clear()
         for x in self.fits:
             t.add_row(Text(x.path, style="bold" if x.best else ""), x.quant, human(x.size), x.parts,
-                      self._fit_cell(x, discover.host_ready(host)))
+                      fit_cell(x, discover.host_ready(host)))
         best = next((i for i, x in enumerate(self.fits) if x.best), None)
         want = next((i for i, x in enumerate(self.fits) if x.path == was), best or 0)
         if self.fits:
@@ -201,16 +255,6 @@ class HFView(BaseView):
             self.refresh_status(f"{len(self.files)} GGUF file(s) in {self.repo}"
                                 if self.files else f"No GGUF files in {self.repo}")
             t.focus()
-
-    @staticmethod
-    def _fit_cell(x: discover.FileFit, ready: bool) -> Text:
-        """The Fits cell: the weights-only verdict, plus the best-fit marker."""
-        if not ready:
-            return Text("detecting...", style="dim")
-        t = Text(x.label, style=FITS_STYLE.get(x.verdict, ""))
-        if x.best:
-            t.append(f"  \u2605 {discover.BEST_MARK}", style="bold green")
-        return t
 
     def start_download(self, path: str) -> None:
         if self.downloading:

@@ -255,6 +255,21 @@ def test_moe_spill_uses_n_cpu_moe(moe35b: ModelInfo, gpu_host: Host) -> None:
     assert p.budget.total() - (p.profile.n_cpu_moe - 1) * per_layer > gpu_limit(gpu_host)
 
 
+def test_moe_split_uses_real_expert_bytes(moe35b: ModelInfo, gpu_host: Host) -> None:
+    """With a tensor table, n_cpu_moe covers the overflow by expert size, not the average."""
+    info = dataclasses.replace(
+        moe35b, expert_bytes=tuple([int(0.25e9)] * 40 + [int(0.05e9)] * 8),
+        dense_bytes=int(9e9))
+    p = _by("agent", info, gpu_host)
+    n = p.profile.n_cpu_moe
+    assert (p.profile.gpu_layers, p.profile.fit, p.verdict) == ("all", "off", "GPU+CPU")
+    overflow = p.budget.total() - gpu_limit(gpu_host)
+    assert sum(info.expert_bytes[:n]) >= overflow > sum(info.expert_bytes[:n - 1])
+    assert p.expert_ram == sum(info.expert_bytes[:n])
+    assert p.layer_gain == info.expert_bytes[n - 1]
+    assert "GPU part" in p.reasons["n_cpu_moe"]
+
+
 FLOOR_WARNING = ("part of the model runs on the CPU (slower) to keep a usable context: "
                  "{ctx} per slot, the {intent} minimum is {floor}")
 
@@ -561,3 +576,67 @@ def test_calibration_changes_verdict_and_budget(dense8b: ModelInfo, gpu_host: Ho
     assert scaled.budget.total() == round(scaled.budget.raw_total() * 1.5)
     assert scaled.budget.total() > plain.budget.total()
     assert math.isclose(scaled.budget.scale, 1.5)
+
+
+def test_blocking_support_makes_every_intent_unsupported(dense8b: ModelInfo,
+                                                       gpu_host: Host) -> None:
+    """plan_all with a blocking check returns VERDICT_UNSUPPORTED (never a fit) for every intent."""
+    from llamactl.planner import VERDICT_UNSUPPORTED
+    from llamactl.support import ArchSupport, Support
+
+    s = ArchSupport("clef", Support.UPDATE, "b1", upstream=True)
+    plans = plan_all(dense8b, gpu_host, Profile(), support=s)
+    assert plans                                                            # intents applied
+    for p in plans.values():
+        assert p.verdict == VERDICT_UNSUPPORTED
+        assert p.support is s and s.reason() in p.warnings and p.reasons == {}
+        assert p.profile == Profile()                                       # the base, untouched
+    ok = plan_all(dense8b, gpu_host, Profile(),
+                  support=ArchSupport("qwen35", Support.OK, "b1"))
+    assert all(p.verdict != VERDICT_UNSUPPORTED for p in ok.values())
+
+
+def test_inkling_attention_scores_scale_the_compute_buffer() -> None:
+    """Inkling's score buffer grows with ubatch x context: the planner shrinks ubatch to fit."""
+    from dataclasses import replace
+    from llamactl import planner
+    from llamactl.config import Profile
+    info = replace(_info(12e9, 24, 8, 1048576, experts=128), architecture="inkling2_loop", n_head=24)
+    assert planner.scores_ubatch(info, 32768) == 256
+    assert planner.scores_ubatch(info, 131072) == 64
+    assert planner.scores_ubatch(replace(info, architecture="llama"), 131072) == 0
+    big = planner.estimate_budget(info, Profile(ctx_size=65536, ubatch_size=512), Host())
+    small = planner.estimate_budget(info, Profile(ctx_size=65536, ubatch_size=128), Host())
+    assert big.compute > 3 * small.compute
+
+
+def test_attention_buffer_warning_before_tuning() -> None:
+    """The tune pre-flight warns when ubatch x context cannot fit; a fitting ubatch is quiet."""
+    from dataclasses import replace
+    from llamactl import tuner
+    info = replace(_info(11.7e9, 24, 1, 1048576, experts=128), architecture="inkling2_loop",
+                   n_head=24, dense_bytes=int(0.9e9))
+    host = _gpu_host(16.0)
+    risky = tuner.attention_buffer_warning(info, Profile(ctx_size=76000), host, 3)
+    assert "ubatch_size to" in risky and "out-of-memory" in risky
+    assert tuner.attention_buffer_warning(info, Profile(ctx_size=76000, ubatch_size=64), host, 3) == ""
+    assert tuner.attention_buffer_warning(replace(info, architecture="llama"),
+                                          Profile(ctx_size=76000), host, 3) == ""
+
+
+def test_old_ubatch_in_the_preset_is_resized_for_inkling() -> None:
+    """A ubatch left behind by an earlier tune must not pin a too-small (slow) or too-big value."""
+    from dataclasses import replace
+    from llamactl import optimal, planner
+    info = replace(_info(11.7e9, 24, 1, 1048576, experts=128), architecture="inkling2_loop",
+                   n_head=24, dense_bytes=int(0.9e9))
+    for stale in (32, 512):
+        fixed = dataclasses.replace(intents.by_key["agent"], ctx_min=76000, ctx_target=76000,
+                                    ctx_max=76000)
+        plan = planner.plan(fixed, info, _gpu_host(16.0),
+                            Profile(ctx_size=76000, ubatch_size=stale), 3)
+        assert plan.profile.ubatch_size == 128
+    slow = optimal.prompt_seconds(info, Profile(ubatch_size=32), 42.0)
+    fast = optimal.prompt_seconds(info, Profile(ubatch_size=128), 42.0)
+    assert slow > fast > 0
+    assert optimal.prompt_seconds(replace(info, architecture="llama"), Profile(), 42.0) == 0.0

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from textual.app import App
 from textual.widget import Widget
-from textual.widgets import Button, Checkbox, Input, Select, Switch
+from textual.widgets import Button, Checkbox, Input, Label, Select, Switch
 
 from fakes import FakeGateway, FakeRunner, make_host, make_info, ok, wait_for
 from llamactl import intents
@@ -106,6 +106,33 @@ async def test_shell_views(ui_env: SimpleNamespace, size: tuple[int, int]) -> No
 
 
 @pytest.mark.parametrize("size", SIZES)
+async def test_agent_tab_and_disclaimer(ui_env: SimpleNamespace, size: tuple[int, int]) -> None:
+    """The agent tab and its disclaimer fit with every control reachable."""
+    ui_env.add_model()
+    app = make_app(ui_env)
+    async with app.run_test(size=size) as pilot:
+        await ready(pilot, app)
+        await pilot.press("7")
+        await pilot.pause(0.1)
+        assert violations(app.screen) == [], f"disclaimer @ {size}"
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert violations(app.screen) == [], f"agent @ {size}"
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("word", [None, "chat"])
+async def test_agent_approval(word: str | None, size: tuple[int, int]) -> None:
+    """The approval prompt and the type-the-word confirmation keep their buttons reachable."""
+    from llamactl.screens.agent_approval import AgentApproval
+    detail = "headroom_pct: 10 -> 25\n" * 12
+    app = Harness(AgentApproval("config_set(key='headroom_pct', value='25')", detail, word))
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause(0.1)
+        assert violations(app.screen) == [], f"approval {word} @ {size}"
+
+
+@pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("builder", ["plan", "editor"])
 async def test_plan_and_editor(builder: str, size: tuple[int, int],
                                ui_env: SimpleNamespace) -> None:
@@ -121,6 +148,47 @@ async def test_plan_and_editor(builder: str, size: tuple[int, int],
     async with app.run_test(size=size) as pilot:
         await pilot.pause(0.1)
         assert violations(app.screen) == [], f"{builder} @ {size}"
+
+
+async def test_field_help_button_opens_details(ui_env: SimpleNamespace) -> None:
+    """A complicated field's '?' button opens HelpPanel with its 'what this affects' text.
+
+    Args:
+        ui_env: Isolated config/model environment fixture.
+    """
+    from llamactl.screens.help import HelpPanel
+    m = ui_env.add_model()
+    scr = PresetEditor(Config(), Profile(), ui_env.host, make_info(str(m)), "alpha - chat")
+    app = Harness(scr)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause(0.1)
+        btn = scr.fields["cache_type_v"].query_one(".fieldhelp", Button)
+        btn.press()
+        await pilot.pause(0.1)
+        assert isinstance(app.screen, HelpPanel)
+        text = "\n".join(str(l.render()) for l in app.screen.query("Label"))
+        assert "What this affects" in text and "flash attention" in text
+
+
+async def test_modal_text_wraps(ui_env: SimpleNamespace) -> None:
+    """Long modal text wraps inside the box instead of overflowing its edge.
+
+    Args:
+        ui_env: Isolated config/model environment fixture.
+    """
+    from llamactl.screens.confirm import ConfirmScreen
+    ui_env.add_model()
+    app = make_app(ui_env)
+    async with app.run_test(size=(60, 20)) as pilot:
+        await ready(pilot, app)
+        await app.push_screen(ConfirmScreen("Save both presets as the stack and activate "
+                                            "them? This is a deliberately long prompt."))
+        await pilot.pause(0.1)
+        label = app.screen.query_one(Label)
+        box = app.screen.query_one("#box")
+        assert label.region.height > 1
+        assert label.region.width <= box.region.width
+        await pilot.press("escape")
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -168,3 +236,44 @@ async def test_onboarding(ui_env: SimpleNamespace, size: tuple[int, int]) -> Non
             await to_step(pilot, app, step)
             await pilot.pause(0.1)
             assert violations(app.screen) == [], f"step {step} @ {size}"
+
+
+async def test_ask_agent_after_failure(ui_env: SimpleNamespace) -> None:
+    """A failure offers the Ask agent button; Ctrl+A opens the agent tab with the error ready."""
+    ui_env.add_model()
+    app = make_app(ui_env)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await ready(pilot, app)
+        app.fail("download inkling-2-mini: unsupported architecture inkling-loop")
+        await pilot.pause(0.1)
+        assert app.screen_stack[0].query_one("#askagent").has_class("-shown")
+        await pilot.press("ctrl+a")
+        await pilot.pause(0.1)
+        assert app.current_view == "agent"
+        await pilot.press("enter")                      # close the disclaimer
+        await pilot.pause(0.1)
+        assert "inkling-loop" in app.views["agent"].query_one("#ag_input").value
+        assert not app.screen_stack[0].query_one("#askagent").has_class("-shown")
+
+
+@pytest.mark.parametrize("size", SIZES)
+async def test_optimal_walkthrough_and_apply(size: tuple[int, int], ui_env: SimpleNamespace) -> None:
+    """The Optimal settings modal fits, pages through its steps and fills the form on Apply."""
+    from llamactl.screens.optimal import OptimalScreen
+    m = ui_env.add_model()
+    scr = PresetEditor(Config(), Profile(), ui_env.host, make_info(str(m)), "alpha - chat")
+    app = Harness(scr)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause(0.1)
+        scr.query_one("#optimal", Button).press()
+        await pilot.pause(0.2)
+        assert isinstance(app.screen, OptimalScreen)
+        assert violations(app.screen) == [], f"optimal @ {size}"
+        for _ in range(len(app.screen.rec.steps) - 1):
+            app.screen.query_one("#op_next", Button).press()
+            await pilot.pause(0.05)
+        assert violations(app.screen) == [], f"optimal last page @ {size}"
+        ctx = app.screen.rec.profile.ctx_size
+        app.screen.query_one("#op_apply", Button).press()
+        await pilot.pause(0.2)
+        assert scr._draft.ctx_size == ctx

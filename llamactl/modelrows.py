@@ -11,13 +11,16 @@ from pathlib import Path
 from . import planner
 from .calibration import TUNED, Calibration
 from .config import ModelEntry, Preset
+from .gguf import ModelInfo
 from .hardware import Host
 from .intents import INTENTS, by_key
-from .planner import VERDICT_CPU, VERDICT_GPU, VERDICT_NO, VERDICT_SPILL, Plan
+from .planner import (VERDICT_CPU, VERDICT_GPU, VERDICT_NO, VERDICT_SPILL,
+                      VERDICT_UNSUPPORTED, Plan, verdict_label)
 
 NO_PRESET = "New"            # shown for a model with no preset at all
 MAX_BEST = 4                 # intents named in the "Best for" cell before "+N"
-_RANK = {VERDICT_GPU: 0, VERDICT_SPILL: 1, VERDICT_CPU: 2, VERDICT_NO: 3}
+_RANK = {VERDICT_GPU: 0, VERDICT_SPILL: 1, VERDICT_CPU: 2, VERDICT_NO: 3,
+         VERDICT_UNSUPPORTED: 4}
 
 
 @dataclass(frozen=True)
@@ -65,8 +68,7 @@ class PresetState:
         source: "tuned", "estimated" or "edited"; "" when none.
         stale: A tuned preset whose model file or llama.cpp build changed.
         count: How many presets the model has.
-        measured: Generation tok/s (prompt tok/s for embedding models) of a tuned active
-            preset, None otherwise.
+        measured: Effective TPS, falling back to legacy generation/input TPS.
     """
 
     name: str = ""
@@ -89,11 +91,30 @@ class PresetState:
 
 
 def speed_of(preset: Preset | None) -> float | None:
-    """Measured speed of a tuned preset: generation tok/s, else prompt tok/s; None otherwise."""
+    """Effective TPS of a tuned preset, falling back to legacy generation/input TPS."""
     m = preset.measured if preset else None
     if preset is None or preset.source != TUNED or m is None or not m.ok:
         return None
-    return m.gen_tps or m.prompt_tps or None
+    return m.effective_tps or m.gen_tps or m.prompt_tps or None
+
+
+def speed_label(preset: Preset | None) -> str:
+    """Label a stored speed without changing the meaning of legacy measurements.
+
+    Args:
+        preset: Optional saved preset.
+
+    Returns:
+        Compact labelled measurement or a dash when unmeasured.
+    """
+    value = speed_of(preset)
+    if value is None or preset is None or preset.measured is None:
+        return "-"
+    m = preset.measured
+    if m.benchmark_kind == "decision":
+        return f"{m.latency_ms:.1f} ms decision"
+    metric = "effective" if m.effective_tps else "generation" if m.gen_tps else "input"
+    return f"{value:.1f} {metric} TPS"
 
 
 def preset_state(entry: ModelEntry | None, path: Path, calibration: Calibration,
@@ -138,6 +159,9 @@ class IntentRow:
             "edited"), "" when there is none.
         active: That preset is the model's active one.
         stale: That preset is tuned and stale.
+        pp_tg: For a MoE model whose preset has a measurement, "prompt / generation" tok/s
+            to show instead of `tps`; "" otherwise.
+        measured_label: Speed and explicit metric name, including legacy measurements.
     """
 
     key: str
@@ -155,6 +179,8 @@ class IntentRow:
     source: str
     active: bool
     stale: bool
+    pp_tg: str = ""
+    measured_label: str = ""
 
     @property
     def has_preset(self) -> bool:
@@ -167,12 +193,14 @@ def top_reason(plan: Plan) -> str:
     return plan.reasons.get("ctx_size") or next(iter(plan.reasons.values()), "")
 
 
-def intent_rows(plans: dict[str, Plan], entry: ModelEntry | None, path: Path, host: Host,
-                headroom_pct: float, calibration: Calibration, build: str) -> list[IntentRow]:
+def intent_rows(plans: dict[str, Plan], info: ModelInfo, entry: ModelEntry | None,
+                path: Path, host: Host, headroom_pct: float, calibration: Calibration,
+                build: str) -> list[IntentRow]:
     """One row per planned intent, in intent table order.
 
     Args:
         plans: Plans by intent key.
+        info: Model metadata (for the MoE verdict label).
         entry: The model's config entry, or None.
         path: Model file.
         host: Host snapshot (for the usable memory).
@@ -190,12 +218,27 @@ def intent_rows(plans: dict[str, Plan], entry: ModelEntry | None, path: Path, ho
         if plan is None:
             continue
         preset = entry.presets.get(intent.key) if entry else None
+        m = preset.measured if preset else None
+        profile = preset.profile if preset else plan.profile
+        slots = max(1, profile.parallel) if preset else intent.slots
+        context = ((profile.ctx_size or info.ctx_train) // slots
+                   if preset else plan.ctx_per_slot)
+        budget = (planner.estimate_budget(info, profile, host, calibration)
+                  if preset else plan.budget)
+        current_verdict = (planner.verdict(budget, host, headroom_pct)
+                           if preset and not (plan.support and plan.support.blocks)
+                           else plan.verdict)
+        pp_tg = (f"{m.prompt_tps:.0f} / {m.gen_tps:.1f}"
+                 if info.expert_count > 0 and m is not None and m.ok else "")
         rows.append(IntentRow(
-            intent.key, intent.label, intent.description, plan.verdict, plan.ctx_per_slot,
-            intent.slots, plan.profile.cache_type_k, plan.budget.total(), usable,
-            speed_of(preset), top_reason(plan), plan.warnings, preset.source if preset else "",
+            intent.key, intent.label, intent.description,
+            verdict_label(current_verdict, profile, info, plan.support), context,
+            slots, profile.cache_type_k, budget.total(), usable,
+            speed_of(preset), "Saved preset; memory is estimated" if preset else top_reason(plan),
+            () if preset else plan.warnings, preset.source if preset else "",
             bool(entry and preset and entry.active == intent.key),
-            bool(preset and calibration.is_stale(preset, path, build))))
+            bool(preset and calibration.is_stale(preset, path, build)), pp_tg,
+            speed_label(preset)))
     return rows
 
 

@@ -116,3 +116,67 @@ def test_aliases_avoid_configured_ones() -> None:
     cfg.set_preset(str(ms[1]), Preset("custom", Profile()))      # /b/m.gguf owns alias "m"
     assert library.aliases_for(ms, cfg) == {ms[0]: "m-2", ms[1]: "m"}
     assert resolve_model("m", ms, cfg) == ms[1]
+
+
+def test_adapter_discovery_uses_header(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Large arbitrary-named adapters and tiny adapters both stay out of base discovery."""
+    from conftest import kv_str
+
+    small = tmp_path / "delta.gguf"
+    large = tmp_path / "custom.gguf"
+    data = gguf_blob([kv_str("adapter.type", "lora"), kv_str("general.type", "adapter")])
+    small.write_bytes(data)
+    large.write_bytes(data + bytes(1024))
+    monkeypatch.setattr(library, "MIN_MODEL_BYTES", len(data) + 1)
+    assert discover_models([str(tmp_path)]) == []
+    assert discover_models([str(tmp_path)], kind="lora") == [large, small]
+
+
+def test_projectors_fit_the_model_width_and_same_name_comes_first(tmp_path: Path) -> None:
+    """A projector of another width is hidden; the one shipped with the model leads."""
+    from conftest import kv_str, kv_u32
+    from llamactl.adapters import projectors_for
+    from test_ui import _info
+
+    def projector(file: str, name: str, width: int) -> Path:
+        path = tmp_path / file
+        path.write_bytes(gguf_blob([kv_str("general.architecture", "clip"),
+                                    kv_str("general.type", "mmproj"), kv_str("general.name", name),
+                                    kv_u32("clip.vision.projection_dim", width)]))
+        return path
+
+    other = projector("a-other.gguf", "x", 4096)
+    mine = projector("b-mmproj.gguf", "m", 4096)
+    projector("c-wrong.gguf", "m", 2048)
+    found = projectors_for([str(tmp_path)], _info())       # n_embd 4096, name "m"
+    assert [(c.path, c.match) for c in found] == [(mine, True), (other, False)]
+    assert discover_models([str(tmp_path)]) == []
+
+
+def test_drafts_share_the_vocabulary_generate_text_and_are_small(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only small text models with the target's vocabulary are offered, same family first."""
+    from dataclasses import replace
+    from conftest import kv_arr_str, kv_str, kv_u32
+    from llamactl.adapters import drafts_for
+    from test_ui import _info
+
+    def model(file: str, family: str, tokenizer: str = "gpt2", extra: tuple = (),
+              pad: int = 0) -> Path:
+        path = tmp_path / file
+        path.write_bytes(gguf_blob([kv_str("general.architecture", "qwen"),
+                                    kv_str("general.basename", family),
+                                    kv_str("tokenizer.ggml.model", tokenizer),
+                                    kv_arr_str("tokenizer.ggml.tokens", ["a", "b", "c"]),
+                                    *extra]) + bytes(pad))
+        return path
+
+    monkeypatch.setattr(library, "MIN_MODEL_BYTES", 1)
+    target = model("target.gguf", "Qwen")
+    other = model("a-other.gguf", "Other")
+    same = model("b-same.gguf", "Qwen")
+    model("c-wrong-vocab.gguf", "Qwen", tokenizer="llama")
+    model("d-embed.gguf", "Qwen", extra=(kv_u32("qwen.pooling_type", 1),))
+    model("e-big.gguf", "Qwen", pad=6000)                    # over half the target
+    found = drafts_for([str(tmp_path)], replace(_info(), path=target, size=10_000))
+    assert [(c.path, c.match) for c in found] == [(same, True), (other, False)]

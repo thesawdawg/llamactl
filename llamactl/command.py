@@ -8,28 +8,124 @@ from pathlib import Path
 from .config import Config, Profile
 from .schema import SETTINGS, Kind
 
+# Flags that place experts or tensors by hand; with any of them llama.cpp's --fit cannot
+# adjust around the user's placement (common/fit.cpp aborts with "already set by user",
+# logs a warning and loads unfitted), so llamactl turns fit off instead.
+PLACEMENT_FLAGS = frozenset(
+    {"-ot", "--override-tensor", "-cmoe", "--cpu-moe", "-ncmoe", "--n-cpu-moe"})
 
-def build_command(cfg: Config, model: str, prof: Profile, port: int) -> list[str]:
+
+def places_tensors(prof: Profile) -> bool:
+    """True when the profile places experts or tensors by hand.
+
+    That is ``n_cpu_moe`` above 0, an ``override_tensor`` setting, or one of
+    `PLACEMENT_FLAGS` among the ``extra_args`` tokens.
+
+    Args:
+        prof: Profile to inspect.
+
+    Returns:
+        Whether a manual tensor placement is set.
+    """
+    if prof.n_cpu_moe > 0 or prof.override_tensor:
+        return True
+    try:
+        tokens = shlex.split(prof.extra_args)
+    except ValueError:
+        return False
+    return any(t.partition("=")[0] in PLACEMENT_FLAGS for t in tokens)
+
+
+def fit_conflict(prof: Profile) -> bool:
+    """True when the profile places tensors by hand while auto-fit is not off.
+
+    Args:
+        prof: Profile to inspect.
+
+    Returns:
+        Whether llama.cpp's --fit would conflict with the manual placement.
+    """
+    return places_tensors(prof) and prof.fit != "off"
+
+
+CPU_ONLY_OPTIONS: tuple[tuple[str, str], ...] = (("no-kv-offload", "true"), ("no-op-offload", "true"),
+                    ("no-mmproj-offload", "true"), ("device-draft", "none"),
+                    ("gpu-layers-draft", "0"))
+# CPU-only options an engine dialect lacks; dropped when rendering its argv.
+CPU_ONLY_ENGINE_SKIP: dict[str, frozenset[str]] = {"ik_llamacpp": frozenset({"no-op-offload"})}
+
+# Per-dialect rewrites for values an engine cannot parse. ik feeds -ngl's argument to
+# std::stoi, so llama.cpp's symbolic values crash it at startup ("stoi", then the usage
+# text): "auto" becomes -1 (ik's own "offload what fits" default) and "all" a concrete
+# count. A None rewrite omits the flag entirely.
+DIALECT_VALUES: dict[str, dict[str, dict[str, str | None]]] = {
+    "ik_llamacpp": {"gpu_layers": {"auto": "-1", "all": "999"}},
+}
+CPU_PLACEMENT: dict[str, str | int] = {"gpu_layers": "0", "device": "none", "fit": "off", "fit_target": 0,
+                 "n_cpu_moe": 0, "override_tensor": "", "tensor_split": ""}
+CPU_EXTRA_CONFLICTS: frozenset[str] = frozenset({
+    "dev", "device", "ngl", "gpu-layers", "n-gpu-layers", "fit", "fitt", "fit-target",
+    "ts", "tensor-split", "ot", "override-tensor", "ncmoe", "n-cpu-moe", "cmoe", "cpu-moe",
+    "op-offload", "kvo", "kv-offload", "mmproj-offload", "mmdev", "mmproj-device",
+    "devd", "spec-draft-device", "device-draft", "ngld", "spec-draft-ngl",
+    "gpu-layers-draft", "n-gpu-layers-draft"})
+
+
+def effective_profile(prof: Profile) -> Profile:
+    """Resolve execution constraints, including CPU-only isolation and manual-placement fit.
+
+    Args:
+        prof: Stored or edited profile.
+
+    Returns:
+        Copy with explicit CPU placement, or auto-fit disabled for manual tensor placement.
+
+    Raises:
+        ValueError: CPU-only mode conflicts with GPU/placement options in extra arguments.
+    """
+    if prof.cpu_only:
+        conflicts = [key for key, _ in extra_args_items(prof.extra_args)
+                     if key in CPU_EXTRA_CONFLICTS]
+        if conflicts:
+            raise ValueError("CPU-only mode: remove placement/offload overrides from extra args: "
+                             + ", ".join(conflicts))
+        return prof.merged(**CPU_PLACEMENT)
+    return prof.merged(fit="off") if fit_conflict(prof) else prof
+
+
+def build_command(cfg: Config, model: str, prof: Profile, port: int,
+                  engine: str = "llamacpp") -> list[str]:
     """Build the llama-server argv for a model + profile.
 
     Iterates the settings registry in order: values equal to their unset value
-    are skipped, port uses the resolved port, extra_args is appended last.
+    are skipped, port uses the resolved port, extra_args is appended last. Settings
+    scoped to another engine (see `Setting.engines`) are skipped: llama.cpp presets
+    never emit ik-only flags and ik_llamacpp launches never emit flags ik lacks
+    (fit, load mode, cache reuse, sleep idle, op offload). When the profile places
+    tensors by hand while auto-fit is on, fit is forced off (see `effective_profile`):
+    llama.cpp's --fit aborts with "already set by user" when tensor overrides or
+    layers are set, logs a warning and loads unfitted (common/fit.cpp).
 
     Args:
         cfg: Global config (for bin_dir).
         model: Path to the GGUF file.
         prof: Profile to apply.
         port: Resolved listen port.
+        engine: Engine dialect the argv is rendered for.
 
     Returns:
         The argv list.
     """
+    prof = effective_profile(prof)
     argv = [str(Path(cfg.bin_dir) / "llama-server"), "-m", model]
     for s in SETTINGS:
-        if not s.flag:
+        if not s.flag or (s.engines and engine not in s.engines):
             continue
         v = getattr(prof, s.key)
         if v == s.unset:
+            continue
+        v = DIALECT_VALUES.get(engine, {}).get(s.key, {}).get(str(v), v)
+        if v is None:
             continue
         if s.kind == Kind.BOOL:
             # v != unset, so a default-off BOOL is True here and a default-on one is False
@@ -38,7 +134,14 @@ def build_command(cfg: Config, model: str, prof: Profile, port: int) -> list[str
             argv += [s.flag, str(port)]
         else:
             argv += [s.flag, str(v)]
-    return argv + shlex.split(prof.extra_args)
+    argv += shlex.split(prof.extra_args)
+    if prof.cpu_only:
+        skip = CPU_ONLY_ENGINE_SKIP.get(engine, frozenset())
+        for key, value in CPU_ONLY_OPTIONS:
+            if key in skip:
+                continue
+            argv += ["--" + key] if value == "true" else ["--" + key, value]
+    return argv
 
 
 # What llama.cpp's preset INI parser accepts as a key, and the characters that end a value.
@@ -118,17 +221,20 @@ def extra_args_items(extra_args: str) -> list[tuple[str, str]]:
     return items
 
 
-def preset_items(prof: Profile) -> list[tuple[str, str]]:
+def preset_items(prof: Profile, engine: str = "llamacpp") -> list[tuple[str, str]]:
     """Render a profile as key/value pairs of a llama-server router preset (INI section).
 
     Uses the same registry as `build_command`: unset values are skipped, as are settings the
-    router owns (host, port, api_key, alias) and settings with no preset key. Booleans are
-    written ``true`` / ``false``: llama.cpp turns ``cont-batching = false`` into
-    ``--no-cont-batching`` itself. extra_args is parsed into further pairs; an option named
-    there replaces the registry's value for the same option.
+    router owns (host, port, api_key, alias), settings with no preset key, and settings
+    scoped to another engine. Booleans are written ``true`` / ``false``: llama.cpp turns
+    ``cont-batching = false`` into ``--no-cont-batching`` itself. extra_args is parsed into
+    further pairs; an option named there replaces the registry's value for the same option.
+    Like `build_command`, a manual tensor placement forces ``fit = off`` (see
+    `effective_profile`).
 
     Args:
         prof: Profile to render.
+        engine: Engine dialect the preset is rendered for.
 
     Returns:
         Key/value pairs in registry order, then those from extra_args.
@@ -137,9 +243,10 @@ def preset_items(prof: Profile) -> list[tuple[str, str]]:
         ValueError: When extra_args cannot be expressed as options, or a value holds a
             character the INI format cannot carry.
     """
+    prof = effective_profile(prof)
     items: list[tuple[str, str]] = []
     for s in SETTINGS:
-        if not s.preset_key or s.router_owned:
+        if not s.preset_key or s.router_owned or (s.engines and engine not in s.engines):
             continue
         v = getattr(prof, s.key)
         if v == s.unset:
@@ -153,9 +260,67 @@ def preset_items(prof: Profile) -> list[tuple[str, str]]:
         key = own.get(key, key)
         items = [kv for kv in items if kv[0] != key]
         items.append((key, value))
+    if prof.cpu_only:
+        forced = dict(CPU_ONLY_OPTIONS)
+        items = [(key, value) for key, value in items if key not in forced]
+        items.extend(CPU_ONLY_OPTIONS)
     return items
 
 
 def command_string(argv: list[str]) -> str:
     """Render an argv as a shell-quoted string for the preview pane."""
     return shlex.join(argv)
+
+
+def extra_setting_overrides(prof: Profile) -> dict[str, str]:
+    """Identify extra arguments that replace values visible in the preset editor.
+
+    Args:
+        prof: Profile containing free-form arguments.
+
+    Returns:
+        Setting labels mapped to the overriding argument value.
+
+    Raises:
+        ValueError: If the extra arguments cannot be parsed as gateway options.
+    """
+    names = {name: setting for setting in SETTINGS for name in
+             (setting.flag.lstrip("-"), setting.preset_key, setting.negate_flag.lstrip("-")) if name}
+    names.update({"no-" + setting.preset_key: setting for setting in SETTINGS
+                  if setting.kind == Kind.BOOL and setting.preset_key})
+    by_key = {setting.key: setting for setting in SETTINGS}
+    names.update({alias: by_key[key] for alias, key in {
+        "gpu-layers": "gpu_layers", "np": "parallel", "ncmoe": "n_cpu_moe",
+        "cpu-moe": "n_cpu_moe", "cmoe": "n_cpu_moe", "flash-attention": "flash_attn",
+        "n-gpu-layers": "gpu_layers"}.items()})
+    return {names[key].label: ("Set" if value else "Empty")
+            if names[key].key == "api_key" else value
+            for key, value in extra_args_items(prof.extra_args)
+            if key in names}
+
+
+MODEL_FILE_FLAGS: frozenset[str] = frozenset({"-m", "--model", "-md", "--model-draft",
+                              "--spec-draft-model", "--mmproj"})
+
+
+def model_arguments(argv: list[str] | tuple[str, ...]) -> list[str]:
+    """Read model filenames from captured server arguments without evaluating them.
+
+    Args:
+        argv: Exact launcher argv, including any free-form options.
+
+    Returns:
+        Primary, draft and projector filenames in argument order.
+    """
+    paths: list[str] = []
+    for index, token in enumerate(argv):
+        key, separator, value = token.partition("=")
+        if key in ("--lora", "--lora-scaled"):
+            value = value if separator else (argv[index + 1] if index + 1 < len(argv) else "")
+            paths.extend(item.rsplit(":", 1)[0] if key == "--lora-scaled" else item
+                         for item in value.split(",") if item)
+        elif key in MODEL_FILE_FLAGS:
+            value = value if separator else (argv[index + 1] if index + 1 < len(argv) else "")
+            if value:
+                paths.append(value)
+    return paths

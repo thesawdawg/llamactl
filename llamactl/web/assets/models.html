@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Library · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/models.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to models</a>
+  <div class="app">
+    <!-- shell -->
+    <main id="main" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">Models</p>
+          <h1>Library</h1>
+          <p class="lede">Every GGUF in your model folders, with fit estimates per purpose, saved presets and guided tuning.</p>
+        </div>
+        <div class="page-actions">
+          <a class="btn" href="/discover">Find models</a>
+          <button id="refresh-library" type="button">Rescan</button>
+        </div>
+      </header>
+      <noscript><p class="notice">Enable JavaScript to browse and plan local models.</p></noscript>
+
+      <div class="split">
+        <section class="card" aria-labelledby="library-heading">
+          <div class="card-head"><h2 id="library-heading">Local GGUF library</h2><span id="catalog-count" class="meta"></span></div>
+          <div class="stack">
+            <div class="search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-4-4"/></svg>
+              <label class="sr-only" for="search">Search model name or file</label>
+              <input id="search" type="search" autocomplete="off" placeholder="Search models…">
+            </div>
+            <p id="catalog-status" class="status-line" role="status">Loading models…</p>
+            <ul id="catalog" class="picker" aria-label="Models"></ul>
+          </div>
+        </section>
+
+        <div class="stack">
+          <section class="card" aria-labelledby="plan-heading">
+            <h2 id="plan-heading" class="sr-only">Model workspace</h2>
+            <p id="plan-status" class="status-line" role="status">Choose a model to estimate a plan.</p>
+            <div id="model-detail" class="stack" hidden>
+              <div class="row-between">
+                <div>
+                  <h3 id="model-name" class="hero-title"></h3>
+                  <p id="model-info" class="card-sub"></p>
+                </div>
+                <div id="model-badges" class="chips"></div>
+              </div>
+              <div class="row">
+                <label for="intent">Purpose</label>
+                <select id="intent" class="auto-width"></select>
+              </div>
+              <div id="plan-result" class="stack"></div>
+              <details id="fit-table-wrap" hidden>
+                <summary>Fit across all purposes</summary>
+                <div class="details-body"><div id="fit-table" class="table-wrap"></div></div>
+              </details>
+              <details id="expert-usage" hidden>
+                <summary>Expert usage (MoE)</summary>
+                <div class="details-body">
+                  <p class="small">Open a saved LMT1 calibration trace. This is not live usage or a placement recommendation.
+                    Choose a trace captured from this model; the file does not identify its model.</p>
+                  <div class="field">
+                    <label for="expert-file">Saved trace file (read locally, not uploaded)</label>
+                    <input id="expert-file" type="file">
+                  </div>
+                  <p id="expert-status" class="status-line" role="status">No trace open.</p>
+                  <div class="table-wrap">
+                    <table id="expert-table" hidden>
+                      <caption>Expert selections by layer</caption>
+                      <thead><tr><th scope="col">Layer</th><th scope="col" class="num">Selections</th><th scope="col" class="num">Observed experts</th></tr></thead>
+                      <tbody></tbody>
+                    </table>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </section>
+
+          <section class="card" id="presets-card" aria-labelledby="presets-heading" hidden>
+            <div class="card-head">
+              <div><h2 id="presets-heading">Saved presets</h2>
+                <p class="card-sub">Edits and activation apply on the next load. Running models keep their settings until reloaded.</p></div>
+            </div>
+            <p id="preset-status" class="status-line" role="status"></p>
+            <div id="presets" class="stack"></div>
+          </section>
+
+          <section class="card" aria-labelledby="tune-heading">
+            <div class="card-head">
+              <div><h2 id="tune-heading">Guided tuning</h2>
+                <p class="card-sub">Runs local llama.cpp benchmarks against the goals below. Accepting a candidate saves it together with these goals; nothing is saved otherwise.</p></div>
+            </div>
+            <div class="stack">
+              <p id="tune-target" class="small muted">Choose a model and purpose to tune.</p>
+              <details id="tune-goals" hidden>
+                <summary>Tuning goals <span id="goals-summary" class="small faint grow"></span></summary>
+                <div class="details-body">
+                  <div class="form-grid">
+                    <div class="field"><label for="goal-gen">Output ≥ tok/s</label>
+                      <input id="goal-gen" inputmode="decimal" autocomplete="off" placeholder="off"></div>
+                    <div class="field"><label for="goal-effective">Effective ≥ tok/s</label>
+                      <input id="goal-effective" inputmode="decimal" autocomplete="off" placeholder="off">
+                      <span class="field-hint">Output over the whole request, prompt included.</span></div>
+                    <div class="field"><label for="goal-prompt">Input ≥ tok/s</label>
+                      <input id="goal-prompt" inputmode="decimal" autocomplete="off" placeholder="off"></div>
+                    <div class="field"><label for="goal-latency">Latency ≤ ms</label>
+                      <input id="goal-latency" inputmode="decimal" autocomplete="off" placeholder="off"></div>
+                    <div class="field"><label for="goal-max-context">Maximum context / request</label>
+                      <input id="goal-max-context" inputmode="numeric" autocomplete="off" placeholder="purpose">
+                      <span id="goals-ceiling" class="field-hint"></span></div>
+                    <div class="field"><label for="goal-benchmark">Workload suite</label>
+                      <select id="goal-benchmark"><option value="quick">Quick</option><option value="normal">Normal</option><option value="full">Full (up to 95% of the window)</option></select></div>
+                  </div>
+                  <div class="form-section">
+                    <h4>Stretch tiers</h4>
+                    <p class="small muted">Trade speed for a larger context (up to three tiers). After the normal search the tuner tries each tier's context, largest first. If that context is too slow or too big, it searches down toward the next tier with the same floors and keeps the largest context that passes. The faster normal result is shown beside it. A blank floor keeps the normal floor; 0 turns it off.</p>
+                    <div class="table-wrap mt-sm"><table>
+                      <thead><tr><th scope="col">Context / request</th><th scope="col" class="num">Output ≥</th><th scope="col" class="num">Effective ≥</th><th scope="col" class="num">Input ≥</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+                      <tbody id="stretch-rows"></tbody>
+                    </table></div>
+                    <p id="stretch-empty" class="small faint mt-sm">No stretch tiers. Example: 256k with Output ≥ 8 and Effective 0.</p>
+                  </div>
+                  <p id="goals-error" class="notice" data-tone="danger" role="alert" hidden></p>
+                  <div class="row">
+                    <button id="add-tier" type="button" class="btn-sm">Add stretch tier</button>
+                    <button id="reset-goals" type="button" class="btn-ghost btn-sm">Reset to saved</button>
+                  </div>
+                </div>
+              </details>
+              <div class="row">
+                <button id="start-tune" type="button" class="btn-primary" disabled>Review benchmark…</button>
+                <button id="cancel-tune" type="button" class="btn-danger" hidden>Cancel benchmark</button>
+              </div>
+              <div id="tune-progress" class="progress" hidden><span></span></div>
+              <p id="tune-status" class="status-line" role="status"></p>
+              <p id="tune-error" class="notice" data-tone="danger" role="alert" hidden></p>
+              <div id="tune-comparison" class="compare"></div>
+              <div class="row">
+                <button id="accept-tune" type="button" class="btn-primary" hidden>Accept candidate</button>
+                <button id="keep-tune" type="button" hidden>Keep current preset</button>
+              </div>
+            </div>
+            <dialog id="tune-review" aria-labelledby="tune-review-heading">
+              <form method="dialog">
+                <h2 id="tune-review-heading">Start a benchmark?</h2>
+                <p>Benchmarks compete for RAM and VRAM with served models. Make sure you have enough headroom.
+                  Starting a benchmark does not save a preset.</p>
+                <code id="tune-review-target" class="target"></code>
+                <p id="tune-review-goals" class="small muted" hidden></p>
+                <div class="dialog-actions">
+                  <button value="cancel" autofocus>Back</button>
+                  <button value="start" class="btn-primary">Start benchmark</button>
+                </div>
+              </form>
+            </dialog>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

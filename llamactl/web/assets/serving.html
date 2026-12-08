@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Serving · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/serving.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to serving</a>
+  <div class="app">
+    <!-- shell -->
+    <main id="main" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">Operate</p>
+          <h1>Serving</h1>
+          <p class="lede">Start and stop the gateway, load models into it, and run loopback-only standalone servers from saved presets.</p>
+        </div>
+        <div class="page-actions">
+          <p id="serving-status" class="status-line" role="status">Loading serving status…</p>
+        </div>
+      </header>
+      <noscript><p class="notice">Enable JavaScript to view and manage serving.</p></noscript>
+
+      <div class="stack-lg">
+        <section class="card glow hero" aria-labelledby="gateway-title">
+          <div>
+            <p class="eyebrow">Router-mode gateway</p>
+            <h2 id="gateway-title" class="hero-title"><span id="gateway-state" class="pill" data-tone="muted"><span class="dot"></span><span>Loading…</span></span></h2>
+            <p id="gateway-sub" class="hero-sub">One OpenAI-compatible endpoint for every model.</p>
+            <ul id="endpoints" class="list mt"></ul>
+          </div>
+          <div class="stack">
+            <div class="row">
+              <button id="start-gateway" type="button" class="btn-primary" disabled>Start gateway</button>
+              <button id="stop-gateway" type="button" class="btn-danger" disabled>Stop gateway…</button>
+            </div>
+            <button id="refresh-models" type="button" disabled>Apply saved model definitions</button>
+            <p class="small muted">Applying picks up new or edited presets without restarting; running models keep their settings until reloaded.</p>
+          </div>
+        </section>
+
+        <section class="card flush" aria-labelledby="models-title">
+          <div class="card-head">
+            <div><h2 id="models-title">Gateway models</h2><p id="models-status" class="card-sub"></p></div>
+            <div class="search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-4-4"/></svg>
+              <label class="sr-only" for="model-filter">Filter gateway models</label>
+              <input id="model-filter" type="search" placeholder="Filter…" class="auto-width">
+            </div>
+          </div>
+          <div id="model-table" class="table-wrap"></div>
+        </section>
+
+        <div class="grid grid-2">
+          <section class="card" aria-labelledby="sessions-title">
+            <div class="card-head"><div><h2 id="sessions-title">Standalone sessions</h2>
+              <p class="card-sub">Browser-launched servers listen on 127.0.0.1 only. Attached sessions are read-only.</p></div></div>
+            <div class="stack">
+              <div class="field">
+                <label for="standalone-picker">Saved preset</label>
+                <div class="row">
+                  <select id="standalone-picker" class="auto-width" disabled><option value="">Choose a preset</option></select>
+                  <button id="start-standalone" type="button" class="btn-primary" disabled>Start standalone</button>
+                </div>
+              </div>
+              <div id="sessions"></div>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="diagnostics-heading">
+            <div class="card-head"><div><h2 id="diagnostics-heading">Recent gateway requests</h2>
+              <p id="diagnostics-status" class="card-sub">Loading request activity…</p></div></div>
+            <div id="diagnostics-list"></div>
+            <p class="small faint mt">Timestamps, HTTP statuses and durations only. Use <code>llamactl logs</code> or the TUI for process logs.</p>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

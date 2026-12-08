@@ -4,10 +4,10 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from textual.widgets import DataTable, Label
+from textual.widgets import Button, DataTable, Label
 
 from fakes import FakeGateway, FakeRunner, ok, plain, sparse_copy, wait_for
-from llamactl import hf
+from llamactl import discover, hf
 from llamactl.config import Config
 from llamactl.hardware import Host
 from llamactl.screens.after_download import AfterDownload
@@ -35,7 +35,7 @@ def fake_hf(monkeypatch, ui_env, files=FILES) -> None:
 async def open_files(pilot, app, files_expected: int):
     """Switch to Discover and list the (fake) repo's files."""
     app.screen.set_focus(None)
-    await pilot.press("4")
+    await pilot.press("5")
     await pilot.pause(0.1)
     hv = app.views["discover"]
     hv.repo = "org/repo"
@@ -60,11 +60,11 @@ async def test_file_list_is_sorted_judged_weights_only_and_marks_the_best_fit(
         assert col(t, 0) == ["m-BF16.gguf", "m-Q8_0.gguf", "m-Q6_K.gguf", "m-Q4_K_M.gguf"]
         fits = col(t, 4)
         assert fits[0] == "GPU+CPU (weights only)"
-        assert fits[1] == "GPU (weights only)  ★ best fit"
-        assert fits[2] == "GPU (weights only)" and "best fit" not in fits[3]
+        assert fits[1] == f"GPU (weights only)  ★ {discover.BEST_MARK}"
+        assert fits[2] == "GPU (weights only)" and discover.BEST_MARK not in fits[3]
         assert t.cursor_row == 1                                  # the cursor starts on the best fit
         legend = plain(hv.query_one("#hf_legend", Label))
-        assert "best fit" in legend and "Chat" in legend and "KV cache" in legend
+        assert discover.BEST_MARK in legend and "Chat" in legend and "KV cache" in legend
 
 
 async def test_a_download_starts_for_the_row_you_see_after_sorting(
@@ -106,7 +106,7 @@ async def test_sharded_models_are_one_row_with_parts_and_total_size(
         assert await wait_for(pilot, lambda: app.host.ram_total > 0)
         hv, t = await open_files(pilot, app, 2)
         assert col(t, 3) == ["2", "1"] and col(t, 2) == ["15.00 GB", "6.00 GB"]
-        assert "best fit" in col(t, 4)[1] and "best fit" not in col(t, 4)[0]
+        assert discover.BEST_MARK in col(t, 4)[1] and discover.BEST_MARK not in col(t, 4)[0]
 
 
 async def test_files_are_rejudged_when_the_host_arrives_late(
@@ -123,7 +123,7 @@ async def test_files_are_rejudged_when_the_host_arrives_late(
         assert "Detecting" in plain(hv.query_one("#hf_legend", Label))
         app._host_update(real)
         await pilot.pause(0.1)
-        assert "best fit" in " ".join(col(t, 4))
+        assert discover.BEST_MARK in " ".join(col(t, 4))
 
 
 # ---------------------------------------------------------------------------- after a download
@@ -148,7 +148,7 @@ def fake_download(monkeypatch, gguf_file: Path, name: str = "newone.gguf") -> li
 async def download(pilot, app, name: str = "newone.gguf"):
     """Start the fake download from the Discover view."""
     app.screen.set_focus(None)
-    await pilot.press("4")
+    await pilot.press("5")
     await pilot.pause(0.1)
     hv = app.views["discover"]
     hv.repo = "org/repo"
@@ -226,8 +226,13 @@ async def test_done_keeps_the_preset_and_tune_opens_the_tune_screen(
         assert await wait_for(pilot, lambda: isinstance(app.screen, AfterDownload))
         await pilot.press("t")
         assert await wait_for(pilot, lambda: isinstance(app.screen, TuneScreen))
+        assert app.screen.state == "setup"
+        app.screen.query_one("#start", Button).press()
         assert await wait_for(pilot, lambda: app.screen.state == "done")
-        assert app.cfg.preset(str(ui_env.model_dir / "other.gguf"), "chat").source == "tuned"
+        assert app.cfg.preset(str(ui_env.model_dir / "other.gguf"), "chat").source == "estimated"
+        app.screen.query_one("#use").press()
+        assert await wait_for(pilot, lambda: app.cfg.preset(
+            str(ui_env.model_dir / "other.gguf"), "chat").source == "tuned")
 
 
 async def test_a_download_that_fails_opens_no_picker(
@@ -258,3 +263,28 @@ async def test_an_unreadable_download_is_reported_not_offered(
         await download(pilot, app, "junk.gguf")
         assert await wait_for(pilot, lambda: "cannot read the GGUF header" in app._last_failure)
         assert not isinstance(app.screen, IntentPicker)
+
+
+async def test_whats_new_lists_fitting_repos_and_opens_the_pick_in_discover(
+        ui_env: SimpleNamespace, monkeypatch) -> None:
+    from llamactl.screens.whats_new import WhatsNew
+    fake_hf(monkeypatch, ui_env)
+    monkeypatch.setattr(hf, "latest", lambda sort, token, limit=30, tag="gguf": [
+        {"id": "org/new", "pipeline_tag": "text-generation", "lastModified": "2026-11-20",
+         "gguf": {"total": int(8e9), "architecture": "qwen3"}},
+        {"id": "org/tts", "pipeline_tag": "text-to-speech"}])
+    app = make_app(ui_env)
+    async with app.run_test(size=SIZE) as pilot:
+        assert await wait_for(pilot, lambda: app.host.ram_total > 0)
+        app.screen.set_focus(None)
+        await pilot.press("5")
+        await pilot.click("#hf_new")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, WhatsNew))
+        t = app.screen.query_one("#wn_t_updated", DataTable)
+        assert await wait_for(pilot, lambda: t.row_count == 1)
+        assert "org/new" in str(t.get_row_at(0)[0]) and "Q8_0" in str(t.get_row_at(0)[2])
+        t.focus()
+        await pilot.press("enter")
+        hv = app.views["discover"]
+        assert await wait_for(pilot, lambda: hv.repo == "org/new" and len(hv.fits) == 4)
+        assert not isinstance(app.screen, WhatsNew)

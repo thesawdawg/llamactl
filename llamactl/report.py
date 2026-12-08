@@ -8,25 +8,31 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from . import hf, network, planner
+from . import actions, hardware, hf, metrics, network, planner, stack
 from .calibration import Calibration
 from .command import build_command, command_string
-from .config import Config, ModelEntry
-from .fmt import params_str
+from .config import PRESET_SEP, Config, ModelEntry
+from .fmt import duration_str, params_str
 from .gateway import GatewayModel, GatewayStatus
 from .gguf import ModelInfo
+from .guidance import context_guidance, measurement_guidance
 from .hardware import Host
 from .intents import Intent, applicable
 from .measure import Measurement
 from .planner import Plan
 from .sessions import BASE_PORT, Session
+from .support import ArchSupport
 from .tuner import TrialEvent, TuneResult
 from .usage import Usage
 
+if TYPE_CHECKING:
+    from .engines import EngineStatus
 
-def hw_data(host: Host, calibration: Calibration, bin_dir: str, found: bool, build: str) -> dict:
+
+def hw_data(host: Host, calibration: Calibration, bin_dir: str, found: bool, build: str,
+            windows_ram: int | None = None) -> dict:
     """Hardware summary.
 
     Args:
@@ -35,22 +41,48 @@ def hw_data(host: Host, calibration: Calibration, bin_dir: str, found: bool, bui
         bin_dir: Configured llama.cpp binary folder.
         found: ``llama-server`` exists in `bin_dir`.
         build: llama-server version string, "" when unknown.
+        windows_ram: The Windows machine's RAM in bytes (0/None = unknown); only used under WSL.
 
     Returns:
-        Dict with devices, ram, cpu, unified, calibration and llama_cpp.
+        Dict with devices, ram, cpu, unified, calibration, llama_cpp and wsl (null off WSL).
     """
-    backends = list(dict.fromkeys(g.backend for g in host.gpus))
+    summaries = calibration.summaries(host, build)
     return {
         "devices": [asdict(g) for g in host.gpus],
         "ram": {"total": host.ram_total, "free": host.ram_free},
         "cpu": {"name": host.cpu_name, "threads": host.cpu_threads, "cores": host.cpu_cores},
         "unified": host.unified,
-        "calibration": {b: {"factor": round(calibration.factor(b), 4),
-                            "trials": sum(1 for t in calibration.trials
-                                          if t.backend == b and t.ratio() is not None)}
-                        for b in backends},
+        "calibration": {name: {"factor": round(e.factor, 4), "trials": e.samples,
+                               "models": e.models, "scope": e.scope, "legacy": e.legacy,
+                               "workload": e.workload, "description": e.description()}
+                        for name, e in summaries.items()},
         "llama_cpp": {"bin_dir": bin_dir, "found": found, "build": build},
-    }
+        "wsl": wsl_data(host, windows_ram),
+    } | ({"device_probe": asdict(host.device_probe)} if host.device_probe.status != "unknown" else {}) \
+      | ({"android": {"available_cpus": host.cpu_available,
+                       "performance_cpus": host.cpu_performance or None,
+                       "optimize": host.android_optimized}} if host.android else {})
+
+
+def wsl_data(host: Host, windows_ram: int | None) -> dict | None:
+    """The WSL section of `hw_data`: the mode and the RAM advice, or None off WSL.
+
+    Args:
+        host: Host snapshot (what the WSL VM sees).
+        windows_ram: The Windows machine's RAM in bytes, or None/0 when unknown.
+
+    Returns:
+        ``{"mode", "visible_ram", "windows_ram", "advice"}`` (advice null when unknown), or
+        None when this is not WSL.
+    """
+    mode = network.wsl_mode()
+    if mode is None:
+        return None
+    advice = hardware.wsl_advice(host, windows_ram)
+    return {"mode": mode, "visible_ram": host.ram_total, "windows_ram": windows_ram or 0,
+            "advice": ({"suggested_gib": advice.suggested_gib, "gain": advice.gain,
+                        "worth": advice.worth, "text": advice.text, "snippet": advice.snippet}
+                       if advice else None)}
 
 
 def quant_of(path: Path) -> str:
@@ -80,27 +112,38 @@ def preset_rows(entry: ModelEntry | None, path: Path, calibration: Calibration,
         out.append({"name": name, "intent": p.intent, "source": p.source,
                     "active": name == entry.active,
                     "stale": calibration.is_stale(p, path, build),
-                    "gen_tps": m.gen_tps if m and m.ok else None})
+                    "gen_tps": m.gen_tps if m and m.ok else None,
+                    "effective_tps": m.effective_tps if m and m.ok else None,
+                    "measurement_summary": measurement_guidance(m),
+                    "latency_ms": m.latency_ms if m and m.ok and m.benchmark_kind == "decision" else None,
+                    "goals": p.goals.to_dict()})
     return out
 
 
-def plan_summary(plan: Plan, slots: int) -> dict:
+def plan_summary(plan: Plan, slots: int, info: ModelInfo) -> dict:
     """One intent's plan in compact form (for the ``ls`` column and ``plan --all``).
 
     Args:
         plan: The plan.
         slots: Parallel slots of the intent.
+        info: Model metadata (for the MoE verdict label).
 
     Returns:
-        Dict with intent, verdict, ctx_per_slot, slots, cache type, total bytes and warnings.
+        Dict with intent, verdict (plus its display label), ctx_per_slot, slots, cache type,
+        total bytes, warnings and MoE expert placement bytes.
     """
-    return {"intent": plan.intent, "verdict": plan.verdict, "ctx_per_slot": plan.ctx_per_slot,
+    return {"intent": plan.intent, "verdict": plan.verdict,
+            "verdict_label": planner.verdict_label(plan.verdict, plan.profile, info,
+                                                   plan.support),
+            "ctx_per_slot": plan.ctx_per_slot,
             "slots": slots, "cache_type": plan.profile.cache_type_k,
-            "needs": plan.budget.total(), "warnings": list(plan.warnings)}
+            "needs": plan.budget.total(), "warnings": list(plan.warnings),
+            "expert_ram": plan.expert_ram, "layer_gain": plan.layer_gain}
 
 
 def model_row(path: Path, alias: str, info: ModelInfo | None, error: str, cfg: Config,
-              host: Host, calibration: Calibration, build: str) -> dict:
+              host: Host, calibration: Calibration, build: str,
+              support: ArchSupport | None = None) -> dict:
     """One model of ``llamactl ls``.
 
     Args:
@@ -112,19 +155,23 @@ def model_row(path: Path, alias: str, info: ModelInfo | None, error: str, cfg: C
         host: Host snapshot.
         calibration: Measured data.
         build: Current llama-server build string.
+        support: The architecture support check of the model, or None.
 
     Returns:
         Dict with alias, path, size, quant, params, error, fits (one summary per applicable
-        intent) and presets.
+        intent), support (status/label/reason/arch of a blocking check, else None) and presets.
     """
     size = info.size if info else _size(path)
     fits: list[dict] = []
     if info is not None:
-        for intent, plan in _plans(cfg, info, host, calibration):
-            fits.append(plan_summary(plan, intent.slots))
+        for intent, plan in _plans(cfg, info, host, calibration, support):
+            fits.append(plan_summary(plan, intent.slots, info))
+    sup = ({"status": support.status.value, "label": support.label(),
+            "reason": support.reason(), "arch": support.arch}
+           if support is not None and support.blocks else None)
     return {"alias": alias, "path": str(path), "size": size, "quant": quant_of(path),
             "params": params_str(info.parameter_count) if info else "", "error": error,
-            "fits": fits,
+            "fits": fits, "support": sup,
             "presets": preset_rows(cfg.models.get(str(path)), path, calibration, build)}
 
 
@@ -136,15 +183,15 @@ def _size(path: Path) -> int:
         return 0
 
 
-def _plans(cfg: Config, info: ModelInfo, host: Host,
-           calibration: Calibration) -> list[tuple[Intent, Plan]]:
+def _plans(cfg: Config, info: ModelInfo, host: Host, calibration: Calibration,
+           support: ArchSupport | None = None) -> list[tuple[Intent, Plan]]:
     """Plans for every intent that applies to the model."""
-    return [(i, planner.plan(i, info, host, cfg.default_profile, cfg.headroom_pct, calibration))
+    return [(i, actions.plan_for(cfg, info, host, i, calibration, support))
             for i in applicable(info)]
 
 
 def plan_all_data(cfg: Config, path: Path, alias: str, info: ModelInfo, host: Host,
-                  calibration: Calibration) -> dict:
+                  calibration: Calibration, support: ArchSupport | None = None) -> dict:
     """Every applicable intent's plan side by side.
 
     Args:
@@ -154,18 +201,20 @@ def plan_all_data(cfg: Config, path: Path, alias: str, info: ModelInfo, host: Ho
         info: Model metadata.
         host: Host snapshot.
         calibration: Measured data.
+        support: The architecture support check of the model, or None.
 
     Returns:
         Dict with the model and a list of `plan_summary` dicts under "plans".
     """
     return {"model": _model(path, alias, info),
-            "plans": [plan_summary(p, i.slots) for i, p in _plans(cfg, info, host, calibration)]}
+            "plans": [plan_summary(p, i.slots, info)
+                      for i, p in _plans(cfg, info, host, calibration, support)]}
 
 
 def _model(path: Path, alias: str, info: ModelInfo) -> dict:
     """Identity block of a model."""
     return {"alias": alias, "path": str(path), "size": info.size, "quant": quant_of(path),
-            "params": params_str(info.parameter_count)}
+            "params": params_str(info.parameter_count), "layers": info.n_layer}
 
 
 def plan_data(cfg: Config, path: Path, alias: str, info: ModelInfo, host: Host, plan: Plan,
@@ -188,16 +237,26 @@ def plan_data(cfg: Config, path: Path, alias: str, info: ModelInfo, host: Host, 
     b = plan.budget
     pct = cfg.headroom_pct
     existing = cfg.preset(str(path), plan.intent)
+    host = cfg.planning_host(host).for_android_devices(plan.profile.device)
+    goals = actions.tuning_goals(cfg, str(path), plan.intent, host=host)
+    planned_intent = goals.resolve_intent(intent) if host.android_optimized else intent
     return {
         "model": _model(path, alias, info),
         "intent": {"key": intent.key, "label": intent.label, "description": intent.description,
-                   "ctx_min": planner.ctx_bounds(intent, info)[2], "slots": intent.slots},
+                   "ctx_min": planner.ctx_bounds(planned_intent, info)[2],
+                   "slots": intent.slots},
         "verdict": plan.verdict,
+        "verdict_label": planner.verdict_label(plan.verdict, plan.profile, info, plan.support),
         "ctx_per_slot": plan.ctx_per_slot,
         "slots": intent.slots,
         "ctx_total": plan.profile.ctx_size,
+        "context_guidance": context_guidance(
+            info, intent, goals),
         "budget": {"weights": b.weights, "kv": b.kv, "compute": b.compute,
-                   "overhead": b.overhead, "scale": b.scale, "total": b.total()},
+                   "overhead": b.overhead, "scale": b.scale, "total": b.total(),
+                   "uncalibrated_total": b.raw_total(), "calibration": b.calibration_note,
+                   "cache_description": b.cache_description, "kv_attention": b.kv_attention,
+                   "cpu_only": b.cpu_only},
         "memory": {"vram_total": host.vram_total, "vram_free": host.vram_free,
                    "vram_usable": planner.gpu_limit(host, pct),
                    "ram_total": host.ram_total, "ram_free": host.ram_free,
@@ -205,6 +264,8 @@ def plan_data(cfg: Config, path: Path, alias: str, info: ModelInfo, host: Host, 
                    "devices": len(host.gpus)},
         "reasons": dict(plan.reasons),
         "warnings": list(plan.warnings),
+        "expert_ram": plan.expert_ram,
+        "layer_gain": plan.layer_gain,
         "profile": plan.profile.to_dict(),
         "existing_preset": existing.source if existing else None,
         "command": command_string(build_command(cfg, str(path), plan.profile,
@@ -232,11 +293,24 @@ def tune_data(alias: str, result: TuneResult, reloaded: bool, factor: float) -> 
     best = result.best
     return {
         "model": alias, "intent": result.intent, "ok": result.ok, "cancelled": result.cancelled,
-        "message": result.message,
+        "message": result.message, "why": result.why,
+        "baseline": None if result.baseline is None else {
+            "profile": result.baseline_profile.to_dict() if result.baseline_profile else None,
+            "measurement": measurement_data(result.baseline)},
         "best": None if best is None else {
             "how": best.how, "ctx_per_slot": best.ctx_per_slot, "verdict": best.verdict,
             "cache_type": best.profile.cache_type_k, "profile": best.profile.to_dict(),
             "measurement": measurement_data(result.measurement)},
+        "closest": None if result.closest is None else {
+            "how": result.closest.how, "ctx_per_slot": result.closest.ctx_per_slot,
+            "verdict": result.closest.verdict, "profile": result.closest.profile.to_dict(),
+            "measurement": measurement_data(result.closest_measurement)},
+        "relaxed_goals": None if result.relaxed is None else result.relaxed.to_dict(),
+        "stretch": None if result.stretch is None else asdict(result.stretch),
+        "fallback": None if result.fallback is None else {
+            "how": result.fallback.how, "ctx_per_slot": result.fallback.ctx_per_slot,
+            "verdict": result.fallback.verdict, "profile": result.fallback.profile.to_dict(),
+            "measurement": measurement_data(result.fallback_measurement)},
         "trials": [{"verdict": t.verdict, "ctx_size": t.profile.get("ctx_size"),
                     "cache_type": t.profile.get("cache_type_k"),
                     "measurement": t.measurement.to_dict()} for t in result.trials],
@@ -255,17 +329,21 @@ def event_line(e: TrialEvent) -> str:
     """
     head = f"[{e.index}/{e.total}]"
     if e.phase == "start" or e.measurement is None:
-        return f"{head} trying  {e.summary}"
+        eta = f"  (at most ~{duration_str(e.eta_s)} left)" if e.eta_s else ""
+        return f"{head} trying  {e.summary}{eta}"
     m = e.measurement
     if not m.ok:
         return f"{head} failed  {e.summary}: {m.error}"
     speed = f"{m.gen_tps:.1f} tok/s" if m.gen_tps else f"{m.prompt_tps:.1f} prompt tok/s"
+    if m.benchmark_kind == "decision":
+        speed = f"{m.latency_ms:.1f} ms decision latency"
     return f"{head} ok      {e.summary}: {m.vram_used / 1e9:.1f} GB VRAM, {speed}, load {m.load_s:.0f} s"
 
 
 def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str,
             sessions: list[Session], states: dict[str, str], now: float,
-            started: float = 0.0, usage: dict[str, Usage] | None = None) -> dict:
+            started: float = 0.0, usage: dict[str, Usage] | None = None,
+            residency: dict[str, dict] | None = None) -> dict:
     """Gateway and standalone/attached servers.
 
     Args:
@@ -277,6 +355,8 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
         now: Current Unix time.
         started: Gateway start time (Unix), 0 when unknown.
         usage: Per-process usage by row key ("gw:<model>", "s:<session id>"), or None.
+        residency: The supervisor's resident footprints by served name
+            (``{"vram", "ram", "source"}``), or None when not supervised.
 
     Returns:
         Dict with "gateway" and "sessions"; each has ``url`` (what llamactl connects to) and
@@ -284,6 +364,7 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
         session gets ``usage`` (pid, cpu_pct, rss, vram, vram_source) or None.
     """
     used = usage or {}
+    res = residency or {}
 
     def u_dict(key: str) -> dict | None:
         u = used.get(key)
@@ -291,16 +372,22 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
             "pid": u.pid, "cpu_pct": u.cpu_pct, "rss": u.rss,
             "vram": u.vram, "vram_source": u.vram_source}
 
+    model_rows = None if models is None else [
+        {"name": m.name, "state": m.state, "exit_code": m.exit_code,
+         "usage": u_dict(f"gw:{m.name}"),
+         "residency": res.get(m.name)}
+        for m in models]
+    if model_rows is not None:                  # non-router residents have no router row
+        known = {m["name"] for m in model_rows}
+        model_rows += [{"name": s, "state": "loaded", "exit_code": None, "usage": None,
+                        "residency": res[s]} for s in res if s not in known]
     return {
         "gateway": {"running": status.running, "url": status.url,
                     "urls": network.client_urls_for(status.url, status.host),
                     "healthy": status.healthy,
                     "pid": status.pid, "uptime_s": int(now - started) if started else None,
                     "error": error,
-                    "models": None if models is None else [
-                        {"name": m.name, "state": m.state, "exit_code": m.exit_code,
-                         "usage": u_dict(f"gw:{m.name}")}
-                        for m in models]},
+                    "models": model_rows},
         "sessions": [{"id": s.id, "name": s.name, "url": s.url,
                       "urls": [s.url] if s.external else s.urls, "pid": s.pid,
                       "external": s.external, "log": s.log,
@@ -309,3 +396,105 @@ def ps_data(status: GatewayStatus, models: list[GatewayModel] | None, error: str
                       "usage": u_dict(f"s:{s.id}")}
                      for s in sessions],
     }
+
+
+def engines_data(statuses: "list[EngineStatus]",
+                 cfg: "Config | None" = None) -> dict:
+    """Engine statuses for ``llamactl engines`` (also what ``--json`` prints).
+
+    Args:
+        statuses: Result of `engines.detect_all`.
+        cfg: The config; given, each row gets ``source`` — ``llamactl <version>`` for
+            llamactl's own install, ``user`` for a configured path, ``system`` for PATH.
+
+    Returns:
+        ``{"engines": [...]}`` with name, label, enabled, state (``found`` / ``missing`` /
+        ``disabled`` / ``not supported yet``), version, location, tier, caps,
+        ``key`` (``set``|``unset`` — never the key itself), ``source`` and problems
+        per engine.
+    """
+    from . import installer
+    out = []
+    for s in statuses:
+        state = ("disabled" if not s.enabled else
+                 "not supported yet" if not s.implemented else
+                 "found" if s.info is not None else "missing")
+        info = s.info
+        out.append({
+            "name": s.name, "label": s.label, "enabled": s.enabled,
+            "implemented": s.implemented, "state": state,
+            "version": info.version if info else "",
+            "location": info.location if info else "",
+            "tier": info.tier if info else "",
+            "caps": sorted(info.caps) if info else [],
+            "key": "set" if s.key_set else "unset",
+            "source": installer.engine_source(s.name, cfg) if cfg is not None else "",
+            "problems": list(s.problems),
+        })
+    return {"engines": out}
+
+
+def stats_data(records: list[metrics.RequestRecord], by: str = "user", days: int = 7) -> dict:
+    """Gateway request usage for ``llamactl stats``.
+
+    Args:
+        records: The metrics records (already filtered by time).
+        by: Grouping: "user", "model", "day", "endpoint" or "engine".
+        days: Days of history the records cover (0 = all).
+
+    Returns:
+        ``by``/``days``, plus ``groups`` (one row per key) and ``totals`` — see
+        `metrics.aggregate`.
+    """
+    return {"by": by, "days": days, **metrics.aggregate(records, by)}
+
+
+def stack_data(cfg: Config, rep: "stack.StackReport", host: Host) -> dict:
+    """Everything ``llamactl stack`` prints: the recommendation and the current stack.
+
+    Args:
+        cfg: Config (aliases, existing presets, the stored stack).
+        rep: What `stack.recommend` evaluated.
+        host: Host snapshot the plans were made for.
+
+    Returns:
+        ``choice`` (member rows with verdicts, contexts, needs and existing preset
+        sources, plus the combined footprint), runner-up ``alternatives``, ``notes``,
+        the ``current`` stored stack and the ``memory`` it was compared against.
+    """
+    def member(m: "stack.StackMember", role: str) -> dict:
+        ent = cfg.models.get(m.model)
+        alias = ent.alias if ent and ent.alias else Path(m.model).stem
+        p, existing = m.plan, cfg.preset(m.model, m.intent.key)
+        ctk, ctv = p.profile.cache_type_k, p.profile.cache_type_v
+        return {"role": role, "model": m.model, "alias": alias,
+                "served": f"{alias}{PRESET_SEP}{m.intent.key}",
+                "intent": m.intent.key, "verdict": p.verdict,
+                "verdict_label": planner.verdict_label(p.verdict, p.profile, m.info, p.support),
+                "ctx_per_slot": p.ctx_per_slot, "slots": p.profile.parallel,
+                "cache": ctk if ctk == ctv else f"{ctk}/{ctv}",
+                "needs": p.budget.total(), "size": m.info.size,
+                "warnings": list(p.warnings),
+                "existing_preset": existing.source if existing else None}
+
+    def choice_data(c: "stack.StackChoice") -> dict:
+        return {"llm": member(c.llm, "llm"),
+                "decision": member(c.decision, "decision") if c.decision else None,
+                "combined": c.combined, "note": c.note}
+
+    current = None
+    if cfg.stack is not None:
+        names = cfg.stack.served_names(cfg)
+        current = {"llm": names[0], "decision": names[1] if len(names) > 1 else None,
+                   "models_max": cfg.gateway.models_max}
+    presets = {name: {"members": list(sel.served_names(cfg)),
+                      "active": name == cfg.active_stack}
+               for name, sel in sorted(cfg.stacks.items())}
+    return {"choice": choice_data(rep.choice) if rep.choice else None,
+            "alternatives": [choice_data(c) for c in rep.considered[1:4]],
+            "notes": list(rep.notes), "current": current,
+            "presets": presets, "active_stack": cfg.active_stack,
+            "memory": {"vram_total": host.vram_total, "vram_free": host.vram_free,
+                       "vram_usable": planner.gpu_limit(host, cfg.headroom_pct),
+                       "ram_free": host.ram_free, "devices": len(host.gpus),
+                       "unified": host.unified, "headroom_pct": cfg.headroom_pct}}

@@ -34,7 +34,7 @@ class Harness(App[None]):
 def _rows(cfg: Config):
     info, host = make_info(MODEL), make_host()
     plans = planner.plan_all(info, host, cfg.default_profile, cfg.headroom_pct)
-    return intent_rows(plans, cfg.models.get(MODEL), Path(MODEL), host, cfg.headroom_pct,
+    return intent_rows(plans, info, cfg.models.get(MODEL), Path(MODEL), host, cfg.headroom_pct,
                        Calibration(), ""), plans
 
 
@@ -47,7 +47,7 @@ def test_card_carries_verdict_numbers_reason_and_preset_status() -> None:
     rows = {r.key: r for r in _rows(cfg)[0]}
     text = card(rows["agent"]).plain
     assert "Agent" in text and "GPU" in text and "ctx x 1 slot" in text and "KV" in text
-    assert "tuned, active, 33 tok/s" in text
+    assert "tuned, active, 33.0 generation TPS" in text
     assert "none yet" in card(rows["chat"]).plain
     assert "4 slots" in card(rows["api"]).plain
 
@@ -87,7 +87,7 @@ async def test_plan_screen_shows_the_reasons_table_and_verdict() -> None:
         await pilot.pause()
         t = scr.query_one("#plan_table", DataTable)
         assert t.row_count == len(scr.plan.reasons) > 0
-        assert [str(c.label) for c in t.columns.values()] == ["Setting", "Base", "Planned", "Why"]
+        assert [str(c.label) for c in t.columns.values()] == ["Setting", "Default", "Planned", "Why"]
         assert "GPU" in plain(scr.query_one(".verdict", Label))
 
 

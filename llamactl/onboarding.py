@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import actions, network, planner
+from . import actions, config, network, planner
 from .calibration import Calibration
 from .config import Config
 from .fmt import human
@@ -23,11 +23,18 @@ from .gguf import ModelInfo
 from .hardware import Host
 from .intents import INTENTS, Intent, resolve
 from .library import aliases_for
+from .support import SupportChecker
 
 BINARY = "llama-server"
-SRC_CONFIG, SRC_PATH, SRC_TYPED, SRC_NONE = "config", "PATH", "typed", "none"
+SRC_CONFIG, SRC_PATH, SRC_TYPED, SRC_LLAMACTL, SRC_BUILD, SRC_NONE = (
+    "config", "PATH", "typed", "llamactl", "build", "none")
+WHERE = {SRC_CONFIG: "the configured folder", SRC_TYPED: "the folder you entered",
+         SRC_LLAMACTL: "llamactl's own install", SRC_BUILD: "the llama.cpp source build",
+         SRC_PATH: "PATH"}
+"""How each source of a llama-server folder is named to the user."""
 LLAMA_HINT = ("Get llama.cpp at github.com/ggml-org/llama.cpp (prebuilt releases or a cmake build), "
-              "then enter the folder that holds llama-server.")
+              "then enter the folder that holds llama-server. Or let llamactl install it: "
+              "`llamactl engines install llamacpp`.")
 TYPICAL_KV_PER_TOKEN = 128 * 1024        # f16 K+V of a typical 8B model: 32 layers x 8 kv heads x 128 x 2 x 2 bytes
 TRAINED_CTX_ASSUMED = 32768              # context assumed for an intent that aims for the trained one
 
@@ -50,8 +57,9 @@ class LlamaLocation:
 
     Attributes:
         bin_dir: Folder holding it, "" when not found.
-        source: ``SRC_CONFIG`` (the configured folder), ``SRC_PATH``, ``SRC_TYPED`` (a folder
-            the user entered) or ``SRC_NONE``.
+        source: ``SRC_CONFIG`` (the configured folder), ``SRC_LLAMACTL``, ``SRC_BUILD``
+            (``~/llama.cpp/build/bin``), ``SRC_PATH``, ``SRC_TYPED`` (a folder the user
+            entered) or ``SRC_NONE``.
     """
 
     bin_dir: str = ""
@@ -88,22 +96,57 @@ def check_bin_dir(value: str) -> str:
     return ""
 
 
-def locate_llama(bin_dir: str, which: Which = shutil.which) -> LlamaLocation:
-    """Look for llama-server in the configured folder, then on ``PATH``.
+def llama_dirs(bin_dir: str, which: Which = shutil.which,
+               own_dir: "str | Path | None" = None,
+               source_dir: "str | Path | None" = None) -> list[LlamaLocation]:
+    """Every folder that holds llama-server, each once, in order of preference.
+
+    The order is the configured folder, llamactl's own install, a source build, then
+    ``PATH``. Only file existence is checked; nothing is run.
 
     Args:
         bin_dir: The configured llama.cpp folder.
         which: ``shutil.which`` compatible lookup.
+        own_dir: llamactl's own install folder (``engines/llamacpp/current`` under the data
+            dir when None; "" skips it).
+        source_dir: A llama.cpp source build's binary folder (``config.DEFAULT_BIN_DIR`` when
+            None; "" skips it).
+
+    Returns:
+        The folders found; the same folder reached twice (a symlink, PATH) is listed once.
+    """
+    own = (config.DATA_DIR / "engines" / "llamacpp" / "current") if own_dir is None else own_dir
+    source = config.DEFAULT_BIN_DIR if source_dir is None else source_dir
+    on_path = which(BINARY)
+    candidates = ((bin_dir, SRC_CONFIG), (own, SRC_LLAMACTL), (source, SRC_BUILD),
+                  (str(Path(on_path).parent) if on_path else "", SRC_PATH))
+    out: list[LlamaLocation] = []
+    seen: set[Path] = set()
+    for folder, src in candidates:
+        if not str(folder).strip() or check_bin_dir(str(folder)):
+            continue
+        path = Path(folder).expanduser()
+        if (key := path.resolve()) not in seen:
+            seen.add(key)
+            out.append(LlamaLocation(str(path), src))
+    return out
+
+
+def locate_llama(bin_dir: str, which: Which = shutil.which,
+                 own_dir: "str | Path | None" = None) -> LlamaLocation:
+    """Look for llama-server: configured folder, then llamactl's own install, then ``PATH``.
+
+    Args:
+        bin_dir: The configured llama.cpp folder.
+        which: ``shutil.which`` compatible lookup.
+        own_dir: llamactl's own install folder to check (``engines/llamacpp/current``
+            under the data dir when None; "" skips it).
 
     Returns:
         The first place that has it, or a location with ``found`` False.
     """
-    if bin_dir.strip() and not check_bin_dir(bin_dir):
-        return LlamaLocation(str(Path(bin_dir).expanduser()), SRC_CONFIG)
-    on_path = which(BINARY)
-    if on_path:
-        return LlamaLocation(str(Path(on_path).parent), SRC_PATH)
-    return LlamaLocation()
+    found = llama_dirs(bin_dir, which, own_dir, source_dir="")
+    return found[0] if found else LlamaLocation()
 
 
 def llama_text(loc: LlamaLocation, build: str) -> str:
@@ -118,8 +161,7 @@ def llama_text(loc: LlamaLocation, build: str) -> str:
     """
     if not loc.found:
         return f"llama-server was not found in the configured folder or on PATH.\n{LLAMA_HINT}"
-    where = {SRC_CONFIG: "the configured folder", SRC_TYPED: "the folder you entered"}.get(
-        loc.source, "PATH")
+    where = WHERE.get(loc.source, "PATH")
     return f"Found {loc.binary} (from {where}).\nBuild: {build or 'reading the version...'}"
 
 
@@ -157,8 +199,11 @@ def fit_bytes(host: Host, intent: Intent, headroom_pct: float) -> int:
         Bytes of weights; 0 when even a tiny model would not fit.
     """
     reserve = planner.OVERHEAD + planner.COMPUTE_MIN + TYPICAL_KV_PER_TOKEN * intent_ctx(intent)
-    pool = (planner.gpu_limit(host, headroom_pct) if host.gpus else
-            max(0, host.ram_total - planner.headroom_bytes(host.ram_total, headroom_pct)))
+    if host.gpus:
+        pool = planner.gpu_limit(host, headroom_pct)
+    else:
+        available = host.ram_free if host.android_optimized else host.ram_total
+        pool = planner.usable_ram(host.ram_total, available, headroom_pct)
     return max(0, pool - reserve)
 
 
@@ -204,9 +249,10 @@ def hardware_lines(host: Host) -> list[str]:
     Returns:
         Lines such as ``CUDA0   NVIDIA GeForce RTX 4060 Ti  16.0 GB (15.2 GB free)``.
     """
+    lines = ["Platform Android"] if host.android else []
     if not host.gpus and not host.ram_total:
-        return ["detecting..."]
-    lines = [f"{d.id:<9}{d.name}  {_gb(d.total)} GB ({_gb(d.free)} GB free)" for d in host.gpus]
+        return [*lines, "detecting..."]
+    lines.extend(f"{d.id:<9}{d.name}  {_gb(d.total)} GB ({_gb(d.free)} GB free)" for d in host.gpus)
     if not host.gpus:
         lines.append("no GPU found: models run on the CPU")
     lines.append(f"{'RAM':<9}{_gb(host.ram_total)} GB ({_gb(host.ram_free)} GB free)"
@@ -298,7 +344,8 @@ class ModelChoice:
         path: Model file.
         alias: Name clients will use.
         size: File size in bytes.
-        verdict: Planner verdict ("GPU", "GPU+CPU", "CPU", "NO").
+        verdict: Planner verdict label ("GPU", "GPU+CPU", "GPU+experts", "CPU", "NO",
+            or a support label like "update llama.cpp").
         intent: Key of the intent the verdict is for (the default one, or the first that
             applies when the model is an embedding model).
         ctx: Planned context per slot.
@@ -313,7 +360,8 @@ class ModelChoice:
 
 
 def model_choices(models: list[Path], infos: dict[str, ModelInfo], host: Host, cfg: Config,
-                  calibration: Calibration | None, intent_key: str) -> list[ModelChoice]:
+                  calibration: Calibration | None, intent_key: str,
+                  support: SupportChecker | None = None, build: str = "") -> list[ModelChoice]:
     """Each readable model with its verdict for an intent.
 
     Args:
@@ -323,6 +371,8 @@ def model_choices(models: list[Path], infos: dict[str, ModelInfo], host: Host, c
         cfg: Config supplying the base profile, headroom and aliases.
         calibration: Measured data for the plans, or None.
         intent_key: The intent to judge by.
+        support: Architecture support checker, or None (all models judged normally).
+        build: The llama-server version string for `support`.
 
     Returns:
         Choices in model order.
@@ -334,9 +384,11 @@ def model_choices(models: list[Path], infos: dict[str, ModelInfo], host: Host, c
         if info is None:
             continue
         intent = resolve(intent_key, info)
-        plan = actions.plan_for(cfg, info, host, intent, calibration)
-        out.append(ModelChoice(str(p), aliases[p], info.size, plan.verdict, intent.key,
-                               plan.ctx_per_slot))
+        s = support.check(info.architecture, build) if support is not None else None
+        plan = actions.plan_for(cfg, info, host, intent, calibration, support=s)
+        out.append(ModelChoice(str(p), aliases[p], info.size,
+                               planner.verdict_label(plan.verdict, plan.profile, info, plan.support),
+                               intent.key, plan.ctx_per_slot))
     return out
 
 
@@ -355,6 +407,10 @@ class Draft:
         start_gateway: Start the gateway when the flow ends.
         reachable: Let other machines connect: listen on every interface and make sure an API
             key is set.
+        wsl_seen: The hardware step detected WSL and showed the Windows-RAM question.
+        wsl_windows_ram: The Windows machine's RAM in bytes, None while the field is empty
+            or invalid.
+        android_optimizations: Explicit Android preference, or None to keep the saved value.
     """
 
     bin_dir: str = ""
@@ -364,6 +420,9 @@ class Draft:
     tune: bool = False
     start_gateway: bool = True
     reachable: bool = False
+    wsl_seen: bool = False
+    wsl_windows_ram: int | None = None
+    android_optimizations: bool | None = None
 
 
 class Flow:
@@ -543,6 +602,12 @@ def finish(cfg: Config, draft: Draft, infos: dict[str, ModelInfo], host: Host,
     cfg.model_dirs = list(draft.model_dirs)
     cfg.default_intent = draft.default_intent
     cfg.onboarded = True
+    if draft.wsl_seen:
+        # They saw the Windows-RAM question: an empty or invalid field counts as skipped.
+        cfg.wsl_windows_ram = draft.wsl_windows_ram or 0
+    android_before = cfg.android_optimizations
+    if host.android and draft.android_optimizations is not None:
+        cfg.android_optimizations = draft.android_optimizations
     new_key = _apply_reachable(cfg, draft.reachable)
     wildcard = network.is_wildcard(cfg.gateway.host)
     urls = network.client_urls_for(base_url.rstrip("/"), cfg.gateway.host if wildcard else "")
@@ -559,10 +624,14 @@ def finish(cfg: Config, draft: Draft, infos: dict[str, ModelInfo], host: Host,
             model=draft.model, intent=intent.key, preset=chosen.name, created=chosen.created,
             served=served, url=out.url, urls=out.urls, exposed=out.exposed, new_key=new_key,
             snippet=actions.curl_snippet(url, served, api_key=bool(cfg.gateway.api_key),
-                                         embedding=info.is_embedding),
+                                         embedding=info.is_embedding, decision=info.is_decision),
             start_gateway=draft.start_gateway and runnable, tune=draft.tune and runnable,
             bin_changed=bin_changed, dirs_changed=dirs_changed)
-    cfg.save()
+    try:
+        cfg.save()
+    except OSError:
+        cfg.android_optimizations = android_before
+        raise
     return out
 
 
@@ -578,13 +647,16 @@ def summary_lines(draft: Draft, llama_ok: bool, model_alias: str) -> list[str]:
         One line per setting.
     """
     n = len(draft.model_dirs)
-    return [
+    lines = [
         f"llama.cpp      {draft.bin_dir.strip() or 'not set'}"
         + ("" if llama_ok else "  (llama-server not found: fix it in Settings later)"),
         f"Model folders  {n} folder{'s' * (n != 1)}",
         f"Default intent {INTENT_LABELS.get(draft.default_intent, draft.default_intent)}",
         f"First model    {model_alias or 'none: pick one later in Models'}",
     ]
+    if draft.android_optimizations is not None:
+        lines.append(f"Android        optimizations {'enabled' if draft.android_optimizations else 'off'}")
+    return lines
 
 
 def skip(cfg: Config) -> bool:

@@ -2,21 +2,61 @@
 from __future__ import annotations
 
 from pathlib import Path
+from stat import S_ISREG
+from typing import Literal
 
 from .config import Config, derive_alias
+from .gguf import artifact_identity
 
 MIN_MODEL_BYTES = 50 * 1024 * 1024
 MAX_LISTED = 12      # candidates named in a "not found" message
 
+Artifact = Literal["model", "lora", "adapter", "mmproj"]
+"""What a GGUF file is for (`artifact_kind`)."""
 
-def discover_models(dirs: list[str]) -> list[Path]:
-    """Find GGUF files in the given dirs, skipping vocab stubs and non-first shards.
+
+def is_model_file(name: str, size: int) -> bool:
+    """True for a GGUF that can be a standalone model: not a vocab stub, not a projector.
+
+    Args:
+        name: File name.
+        size: Size in bytes.
+
+    Returns:
+        Whether the file can be a model on its own.
+    """
+    return size >= MIN_MODEL_BYTES and "mmproj" not in name
+
+
+def artifact_kind(general_type: str, adapter_type: str, architecture: str) -> Artifact:
+    """What a GGUF is for, from the identity `gguf.artifact_identity` reads.
+
+    Args:
+        general_type: ``general.type`` ("" when absent).
+        adapter_type: ``adapter.type`` ("" when absent).
+        architecture: ``general.architecture`` ("" when absent).
+
+    Returns:
+        "lora", "adapter" (another adapter type), "mmproj" (multimodal projector; older
+        projectors only declare the "clip" architecture) or "model".
+    """
+    if general_type == "adapter":
+        return "lora" if adapter_type == "lora" else "adapter"
+    if general_type == "mmproj" or architecture == "clip":
+        return "mmproj"
+    return "model"
+
+
+def discover_models(dirs: list[str], *, kind: Artifact = "model") -> list[Path]:
+    """Find GGUF files of one kind in the given dirs, skipping non-first shards.
 
     Args:
         dirs: Directories to scan recursively; missing ones are skipped.
+        kind: "model" lists standalone models (vocab stubs and projectors skipped); "lora"
+            and "mmproj" list LoRA adapters and multimodal projectors of any size.
 
     Returns:
-        Sorted model paths.
+        Sorted paths.
     """
     found: dict[Path, None] = {}
     for d in dirs:
@@ -24,8 +64,16 @@ def discover_models(dirs: list[str]) -> list[Path]:
         if not root.is_dir():
             continue
         for p in root.rglob("*.gguf"):
-            if p.stat().st_size < MIN_MODEL_BYTES or "mmproj" in p.name:
-                continue
+            try:
+                stat = p.stat()
+                if not S_ISREG(stat.st_mode):
+                    continue
+                if kind == "model" and not is_model_file(p.name, stat.st_size):
+                    continue
+                if artifact_kind(*artifact_identity(p, stat.st_size, stat.st_mtime_ns)) != kind:
+                    continue
+            except OSError:
+                continue  # a concurrent deletion or dangling link is not a scan failure
             if "-of-" in p.stem and "-00001-of-" not in p.stem:
                 continue
             found[p] = None

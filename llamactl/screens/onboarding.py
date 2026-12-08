@@ -8,6 +8,7 @@ the draft on the UI thread.
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
@@ -16,12 +17,14 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.widgets import (Button, Checkbox, ContentSwitcher, Footer, Header, Input, Label,
                              OptionList, Static)
 from textual.widgets.option_list import Option
 
-from .. import hardware, library, network, onboarding as ob
+from .. import actions, hardware, library, network, onboarding as ob
+from ..config import Config
 from ..fmt import FITS_STYLE, human
 from ..gguf import ModelInfo
 from ..hardware import Host
@@ -30,6 +33,7 @@ from ..onboarding import Dismissal
 from ..widgets import layout
 from ..widgets.buttonbar import ButtonBar
 from ..widgets.folders import FolderList
+from ..widgets.llamadirs import LlamaDirSelect
 
 ERRORS = (LookupError, OSError, ValueError)
 NO_MODEL = ""                 # option id of "no model for now"
@@ -60,11 +64,16 @@ class OnboardingScreen(Screen[Dismissal]):
     OnboardingScreen .row Label { width: 22; padding: 0 1 0 0; }
     OnboardingScreen.-narrow .row { layout: vertical; }
     OnboardingScreen.-narrow .row Label { width: 1fr; padding: 0; }
-    OnboardingScreen #ob_bin { width: 1fr; max-width: 60; }
+    OnboardingScreen #ob_bin, OnboardingScreen #ob_bin_found { width: 1fr; max-width: 60; }
     OnboardingScreen #ob_bin_msg { height: auto; margin-bottom: 1; }
     OnboardingScreen #ob_hw { height: auto; border: round $primary; padding: 0 1; margin-bottom: 1; }
     OnboardingScreen #ob_hw:focus-within { border: round $accent; }
     OnboardingScreen #ob_sentence { height: auto; }
+    OnboardingScreen #ob_android { display: none; height: auto; margin-top: 1; }
+    OnboardingScreen #ob_android_optimize { width: 1fr; text-wrap: wrap; }
+    OnboardingScreen #ob_wsl_row { display: none; }
+    OnboardingScreen #ob_wsl { width: 1fr; max-width: 12; }
+    OnboardingScreen #ob_wsl_advice { display: none; }
     OnboardingScreen #ob_scan { height: auto; margin-top: 1; text-style: bold; }
     OnboardingScreen #ob_find { margin-top: 1; width: auto; }
     OnboardingScreen #purpose { height: 1fr; }
@@ -83,11 +92,12 @@ class OnboardingScreen(Screen[Dismissal]):
     def __init__(self, which: Callable[[str], str | None] = shutil.which) -> None:
         super().__init__()
         self.which = which
+        self._install_lines: list[str] = []
         self.flow: ob.Flow | None = None
         self.was_onboarded = False
         self.loc = ob.LlamaLocation()
         self.build = ""
-        self.host = Host()
+        self.host = Host(android=hardware.is_android())
         self.models: list[Path] = []
         self.infos: dict[str, ModelInfo] = {}
         self.scanned: tuple | None = None            # folders the shown scan is for
@@ -98,6 +108,8 @@ class OnboardingScreen(Screen[Dismissal]):
         self.bind_note = ""
         self._host_for = ""
         self._choices_for: tuple = ()
+        self._wsl_checked = False
+        self._wsl = False
 
     # -- layout --------------------------------------------------------------------------
 
@@ -112,10 +124,26 @@ class OnboardingScreen(Screen[Dismissal]):
                     with Horizontal(classes="row"):
                         yield Label("llama.cpp folder")
                         yield Input(id="ob_bin", compact=True)
+                    with Horizontal(classes="row"):
+                        yield Label("Detected")
+                        yield LlamaDirSelect("ob_bin", lambda: self.app.cfg.bin_dir,
+                                             which=self.which, id="ob_bin_found")
                     yield Static("", id="ob_bin_msg")
+                    yield Button("Install llama.cpp", id="ob_install", variant="primary")
                 with VerticalScroll(id=ob.STEP_HARDWARE, classes="step"):
                     yield Static("", id="ob_hw")
                     yield Static("", id="ob_sentence")
+                    with Vertical(id="ob_android"):
+                        yield Checkbox("Enable Android optimizations",
+                                       self.app.cfg.android_optimizations, id="ob_android_optimize")
+                        yield Static("Use 4K defaults for new chat and speed presets, test mobile "
+                                     "thread counts when you tune, and check live shared RAM "
+                                     "before serving. Finish setup to save your choice.",
+                                     classes="hint", markup=False)
+                    with Horizontal(id="ob_wsl_row", classes="row"):
+                        yield Label("Windows RAM (GiB)")
+                        yield Input(id="ob_wsl", compact=True)
+                    yield Static("", id="ob_wsl_advice", classes="hint")
                 with VerticalScroll(id=ob.STEP_MODELS, classes="step"):
                     yield Static("Folders llamactl scans for .gguf files (subfolders included).",
                                  classes="lead")
@@ -132,6 +160,11 @@ class OnboardingScreen(Screen[Dismissal]):
                         yield OptionList(id="ob_models")
                 with VerticalScroll(id=ob.STEP_FINISH, classes="step"):
                     yield Static("", id="ob_summary")
+                    yield Static("Tuning defaults to 20 effective output TPS, including new-input "
+                                 "processing. Open the model afterward to choose a streaming-speed "
+                                 "floor or the GGUF context limit. Input plus output must fit the "
+                                 "per-request window; this setup does not benchmark it.",
+                                 classes="hint", markup=False)
                     yield Checkbox("Tune now: measure the best settings (opens the tune screen "
                                    "after this)", id="ob_tune")
                     yield Checkbox("Start the gateway now (nothing else is made permanent)",
@@ -288,12 +321,35 @@ class OnboardingScreen(Screen[Dismissal]):
         loc = ob.LlamaLocation()
         if self.flow_llama_ok():
             folder = str(Path(d.bin_dir.strip()).expanduser())
-            loc = ob.LlamaLocation(folder, self.loc.source if folder == self.loc.bin_dir
-                                   else ob.SRC_TYPED)
+            known = [self.loc, *self.query_one("#ob_bin_found", LlamaDirSelect).found]
+            loc = next((k for k in known if k.bin_dir == folder),
+                       ob.LlamaLocation(folder, ob.SRC_TYPED))
         self.query_one("#ob_llama", Static).update(ob.llama_text(loc, self.build))
         problem = ob.check_bin_dir(d.bin_dir)
         self.query_one("#ob_bin_msg", Static).update(
             Text("folder ok", style="green") if not problem else Text(problem, style="yellow"))
+        self.query_one("#ob_install", Button).display = bool(problem)
+
+    @on(Button.Pressed, "#ob_install")
+    def _install_llama(self) -> None:
+        """Let llamactl install llama.cpp into its own data directory (SPEC 22.12)."""
+        from .engines import RECIPES, install_flow
+        self._install_lines = []
+        install_flow(self.app, RECIPES["llamacpp"], log=self._install_log,
+                     done=self._llama_installed)
+
+    def _install_log(self, line: str) -> None:
+        """Show the installer's progress on the llama step (UI thread)."""
+        self._install_lines = (self._install_lines + [line])[-4:]
+        self.query_one("#ob_bin_msg", Static).update("\n".join(self._install_lines))
+
+    def _llama_installed(self, ok: bool) -> None:
+        """An install finished: re-run the location check so the step turns green."""
+        if ok:
+            d = self.draft
+            self.query_one("#ob_bin_found", LlamaDirSelect).detect()
+            self.app.run_bg(lambda: ob.locate_llama(d.bin_dir, self.which),
+                            label="Looking for llama.cpp", done=self._located, quiet=True)
 
     @on(Input.Changed, "#ob_bin")
     def _bin_typed(self, event: Input.Changed) -> None:
@@ -348,15 +404,64 @@ class OnboardingScreen(Screen[Dismissal]):
     def _enter_hardware(self) -> None:
         """Draw the hardware step."""
         self._ensure_host()
+        self._ensure_wsl()
         self._draw_hardware()
         self.query_one("#ob_next", Button).focus()
+
+    def _ensure_wsl(self) -> None:
+        """Detect WSL once, off the UI thread; the RAM question shows when it is."""
+        if self._wsl_checked:
+            return
+        self._wsl_checked = True
+        self.app.run_bg(network.wsl_mode, label="Checking WSL", group="ob-wsl",
+                        exclusive=True, done=self._wsl_read, quiet=True)
+
+    def _wsl_read(self, mode: str | None) -> None:
+        """WSL detection finished: show the Windows-RAM row when under WSL."""
+        self._wsl = mode is not None
+        self._draw_wsl()
+
+    def _draw_wsl(self) -> None:
+        """Show the Windows-RAM question under WSL only, and mark the draft as asked."""
+        try:
+            row = self.query_one("#ob_wsl_row")
+            advice = self.query_one("#ob_wsl_advice", Static)
+        except NoMatches:
+            return
+        row.display = advice.display = self._wsl
+        if self._wsl:
+            self.draft.wsl_seen = True
+            self._wsl_advice()
+
+    def _wsl_advice(self) -> None:
+        """The suggestion for the entered Windows RAM, or nothing while it is invalid."""
+        advice = hardware.wsl_advice(self.host, self.draft.wsl_windows_ram)
+        self.query_one("#ob_wsl_advice", Static).update(advice.text if advice else "")
+
+    @on(Input.Changed, "#ob_wsl")
+    def _wsl_changed(self, event: Input.Changed) -> None:
+        """A whole GiB of Windows RAM goes into the draft; anything else keeps it unset."""
+        raw = event.value.strip()
+        gib = int(raw) if raw.isdigit() else 0
+        self.draft.wsl_windows_ram = gib * hardware.GiB if gib >= 1 else None
+        self._wsl_advice()
 
     def _draw_hardware(self) -> None:
         """Devices, RAM, CPU and the one-sentence meaning."""
         self.query_one("#ob_hw", Static).update("\n".join(ob.hardware_lines(self.host)))
+        self.query_one("#ob_android", Vertical).display = self.host.android
+        cfg = self._preview_config()
         intent = by_key.get(self.draft.default_intent, by_key["chat"])
+        goals = actions.tuning_goals(cfg, "", intent.key, host=self.host)
+        host = cfg.planning_host(self.host).for_android_devices(cfg.default_profile.device)
         self.query_one("#ob_sentence", Static).update(
-            ob.hardware_sentence(self.host, intent, self.app.cfg.headroom_pct))
+            ob.hardware_sentence(host, goals.resolve_intent(intent), cfg.headroom_pct))
+
+    def _preview_config(self) -> Config:
+        """Use the Android draft choice when previewing the hardware and first model."""
+        cfg = self.app.cfg
+        android = self.draft.android_optimizations
+        return replace(cfg, android_optimizations=android) if android is not None else cfg
 
     # -- step 3: models ------------------------------------------------------------------
 
@@ -448,16 +553,19 @@ class OnboardingScreen(Screen[Dismissal]):
 
     def _refresh_choices(self) -> None:
         """Recompute each model's verdict for the drafted intent in a worker."""
-        key = (self.draft.default_intent, self.host.ram_total, len(self.host.gpus),
+        key = (self.draft.default_intent, self.draft.android_optimizations,
+               self.host.ram_total, len(self.host.gpus),
                tuple(sorted(self.infos)))
         if key == self._choices_for:
             return
         self._choices_for = key
         a, host, infos, models = self.app, self.host, dict(self.infos), list(self.models)
+        cfg = self._preview_config()
         intent = self.draft.default_intent
         if not infos or (not host.gpus and not host.ram_total):
             return self._fill_models([])
-        a.run_bg(lambda: (key, ob.model_choices(models, infos, host, a.cfg, a.calibration, intent)),
+        a.run_bg(lambda: (key, ob.model_choices(models, infos, host, cfg, a.calibration, intent,
+                                              support=a.support, build=a.build)),
                  label="Checking models", group="ob-choices", exclusive=True,
                  done=self._choices_ready, quiet=True)
 
@@ -520,6 +628,9 @@ class OnboardingScreen(Screen[Dismissal]):
     def _box_changed(self, event: Checkbox.Changed) -> None:
         """Remember that the user chose, so a later redraw does not undo it."""
         event.checkbox.add_class("touched")
+        if event.checkbox.id == "ob_android_optimize" and self.host.android and self.flow is not None:
+            self.draft.android_optimizations = event.value
+            self._draw_hardware()
 
     def _finish(self) -> None:
         """Apply the draft and show the endpoint."""
@@ -538,6 +649,7 @@ class OnboardingScreen(Screen[Dismissal]):
         """
         a, d = self.app, self.draft
         d.model = model
+        android_before = a.cfg.android_optimizations
         try:
             res = ob.finish(a.cfg, d, self.infos, self.host, a.calibration, a.gateway.listen_url)
         except ERRORS as e:
@@ -551,6 +663,9 @@ class OnboardingScreen(Screen[Dismissal]):
         if running is not None and running.host and network.is_exposed(running.host) != res.exposed:
             self.bind_note = (f"The gateway already runs on {running.host}: stop it (d) and start "
                               "it (u) in Home to apply the new setting.")
+        if running is not None and a.cfg.android_optimizations != android_before:
+            self.bind_note += ("\nRestart the running gateway to apply the Android memory admission "
+                               "setting.")
         self._draw_result(res)
         if res.start_gateway:
             self.gateway_note = "Starting the gateway..."

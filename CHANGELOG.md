@@ -6,6 +6,108 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+- A4 "Signal" TUI redesign begins (dark ink, green = live, violet = data): the
+  sidebar and header become a top bar with numbered verbose tabs (`1 home` …
+  `6 settings`, clickable), a live gateway pill and compact VRAM/RAM gauges;
+  every button is a flat chip, selections are quiet raised rows, and Home is
+  rebuilt as a hero (gateway state, URL, stack consequence), four KPI tiles
+  (models up, requests, tokens, users today), a NOW SERVING table that also
+  lists models blocked by an active stack preset, NEXT STEPS, TRY IT (the
+  curl card, now named after the picked model), plus right-column HARDWARE,
+  STACK PRESET and ACTIVITY (recent gateway requests) cards. Card key hints
+  live in the border (`h details`, `a open`, `c copies`, `⏎ do it`). On narrow
+  terminals the wordmark and gauges drop and the columns stack; the page
+  scrolls instead of clipping.
+- A "?" button beside the complicated preset fields (KV cache types, offload, tensor
+  overrides, fit, batching, threads, slots, cache reuse, draft model, mmproj and more)
+  opens the existing help panel, which now carries a "what this affects" section for
+  those settings: what each level does, performance trade-offs and incompatible
+  combinations (e.g. quantised V cache needing flash attention, micro batch above
+  batch size, -ot taking precedence over --n-cpu-moe). F1 still opens the panel for
+  any focused field.
+- `llamactl stack --max-latency-ms MS` overrides the System One member's latency
+  limit for the tune and persists it into the saved preset goals (defaults: 500 ms
+  decision / 2000 ms decision-context); the tune note shows the effective limit.
+- Stack presets and a selection-first stack flow: `llamactl stack` on a TTY now
+  lists the LLM candidates then the System One candidates (`c` compares the
+  viable pairs; a pair that cannot stay resident explains each member's solo
+  verdict). A picked pair can be saved under `stacks` as a named preset
+  (`--save NAME`), listed with `--presets`, and run with `--use NAME` — while a
+  preset runs, the gateway's preset file lists only the stack's models, so the
+  API serves nothing else until `--off`. The TUI stack screen mirrors the flow:
+  saved presets and model pickers first, a compare list, then Tune & save /
+  Save estimates / Save preset / Run. An existing `stack` config entry migrates
+  into `stacks` as "default".
+- Add an optional tuning guide (`advisor.py`): `guide.model` names a gateway-served
+  model that is asked once, before a measured tune, to propose starting profile,
+  goal and llamactl settings. It receives the model metadata, hardware digest,
+  draft and the model's past tuning trials, and can look up llamactl docs and
+  `llama-server --help` while deciding; proposals are validated per key through
+  the existing schema/goals/config validators and only pre-fill the reviewed
+  draft (global config changes always ask). `llamactl tune --guide|--no-guide`
+  prints what was sent and streams the transcript; the tune screen's "Ask tuning
+  guide" button opens an in-setup panel showing the sent context, the live
+  transcript and the proposal; Settings gains "Tuning guide model". A missing
+  gateway or model degrades to a note, never an error.
+- Bound tuning benchmark time on slow prompt paths: a workload's cached-prefix
+  prime is capped at ~60 s of prompt processing at the previously measured speed
+  (the 25k harness no longer primes tens of thousands of tokens on a MoE model
+  with experts in RAM), and near-floor retesting is skipped when one extra turn
+  would exceed ~30 s. Tune setup and `llamactl tune`/`stack` note the quick suite
+  when a MoE model's prompt work will run from RAM.
+- Add the agent stack: `llamactl stack` picks an LLM and a System One (decision) model
+  that stay loaded together, planned and tuned with each member's memory reserved from
+  the other (`Device.reserved`). Saving activates both presets, stores `stack` in the
+  config and raises `gateway.models_max`; `--model`/`--decision`/`--intent`/
+  `--decision-intent` force members and intents, `--run`/`--yes` tune without or with
+  saving. In the TUI the Home gateway card shows the stack and `a` opens the
+  recommendation screen — "Tune & save" chains a tune screen per member (the tune
+  screen reserves the partner's memory through setup, preflight and search), "Save
+  estimates" stores both plans without benchmarking.
+- Record per-request gateway usage to `requests.jsonl`: caller identity from Open-WebUI
+  `X-OpenWebUI-User-*` headers, generic proxy user headers, the OpenAI `user` field or
+  the peer address, plus endpoint, resolved model, status, TTFT/duration and llama.cpp's
+  `usage`/`timings` token counts. New `llamactl stats [--since DAYS] [--by
+  user|model|day|endpoint]` reports it; Home's gateway card shows today's totals.
+  `gateway.metrics` turns recording off, `gateway.metrics_users` off keeps counts
+  without identity, and `gateway.metrics_exclude` skips endpoint names or
+  `/path-prefixes` (default `health`); all three apply live without a restart and are
+  settable via `llamactl config` or the Settings view. New Usage view (key `4` —
+  Discover and Settings move to `5`/`6`): summary cards, a requests-per-day chart and
+  a breakdown table grouped by user, model, endpoint or day over a chosen period.
+- Simplify Home's hardware card and add a Details modal with Resources, Memory estimates
+  and Runtime tabs, readable calibration evidence, wrapped text and optional WSL copy action.
+- Refine memory calibration with comparable model/architecture/backend fallbacks, hardware
+  and build matching, separate CPU/workload groups, model-balanced evidence, and logged KV
+  and working-buffer corrections. Show usable tuning measurements and provenance in the
+  hardware panel, budgets and CLI; retain labelled legacy history.
+- Fix decision tuning stopping after warmup when repeated text merges tokenizer boundaries;
+  expand input until its measured token count fills the workload and retain benchmark errors
+  in the trial log.
+- Add native Decision / System One and Decision context profiles with editable request-latency
+  limits, `/v1/systemone` benchmarks, probability validation, latency reports and whole-request
+  batch sizing for Clef. Keep CPU-only mode, reviewed settings and explicit acceptance.
+- Wrap preset editor help, warnings, budget details and command previews within their
+  containers; let tensor-placement example buttons reflow on narrow forms.
+- Add CPU-only tuning and saved execution profiles, off by default on GPU hosts. Use RAM-only
+  planning, explicit offload isolation, CPU-labelled results and matching CLI `--cpu-only`.
+- Add confirmed model-file deletion from Models and the model workspace, with exact shard
+  manifests, symlink handling, known-server/dependency checks and recovery before unlinking.
+
+- Require a tuning setup review before launch, with editable goals, all model parameters and
+  controls to keep cache, placement or threads fixed. Benchmark the reviewed profile first,
+  preserve slot count and unrelated edits, and compare fresh baseline/candidate results.
+  CLI adds draft `--set` overrides and requires `--run` or `--yes` for headless benchmarks.
+
+- Explain speed metrics, resolved per-request context goals, benchmark coverage and setting
+  scope across the TUI and CLI. Advanced planning honors unsaved workspace goals. Discovery
+  qualifies its largest weights-only fit. Running and saved allocations remain distinct.
+- Retain GGUF cache-layout metadata; estimate hybrid/recurrent, windowed, shared and explicit
+  MLA caches. Record logged KV bytes and warn about architecture estimate discrepancies.
+- Guided model workspace: selecting a model opens its controls without loading it. Per-preset
+  tuning goals and Quick, Normal and Full benchmarks compare a candidate with the saved preset
+  before acceptance; saving applies on the next load and leaves running settings intact. CLI
+  `tune` accepts goal and benchmark overrides and requires `--yes` to save noninteractively.
 - Responsive TUI layout: button bars wrap instead of clipping, screens scroll and stack on
   narrow terminals, and controls stay reachable down to small sizes.
 - Per-model resource usage (`ps` and the Serving view): CPU, RAM and VRAM per gateway model

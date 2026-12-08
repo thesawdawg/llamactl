@@ -17,7 +17,8 @@ import pytest
 SESSION_HOME = Path(tempfile.mkdtemp(prefix="llamactl-test-home-"))
 os.environ["LLAMACTL_HOME"] = str(SESSION_HOME)
 
-from llamactl import calibration, config, gateway, gguf, hardware, network, sessions, tuner  # noqa: E402
+from llamactl import (budget, calibration, config, credentials, gateway, gguf, hardware,  # noqa: E402
+                      metrics, network, sessions, tuner)
 from llamactl.hardware import Device, Host  # noqa: E402
 
 _U32, _F32, _STR, _ARR, _I32 = 4, 6, 8, 9, 5
@@ -53,9 +54,24 @@ def kv_arr_str(key: str, vals: list[str]) -> bytes:
     return out
 
 
-def gguf_blob(kvs: list[bytes]) -> bytes:
-    """A minimal GGUF v3 blob with no tensors."""
-    return b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", 0) + struct.pack("<Q", len(kvs)) + b"".join(kvs)
+def gguf_blob(kvs: list[bytes], tensors: list[tuple[str, int]] = (),
+              align: int = 32) -> bytes:
+    """A minimal GGUF v3 blob; `tensors` are (name, data bytes) laid out back to back.
+
+    The data section starts at the position after the tensor infos rounded up to `align`
+    (the ``general.alignment`` value the kvs declare); each tensor's offset is the
+    cumulative size.
+    """
+    infos, offset = [], 0
+    for name, size in tensors:
+        n = name.encode()
+        infos.append(struct.pack("<Q", len(n)) + n + struct.pack("<I", 1) +
+                     struct.pack("<Q", size) + struct.pack("<I", 0) +
+                     struct.pack("<Q", offset))
+        offset += size
+    head = (b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", len(tensors)) +
+            struct.pack("<Q", len(kvs)) + b"".join(kvs) + b"".join(infos))
+    return head + b"\0" * (-len(head) % align) + b"\0" * offset
 
 
 MINI_KVS = [
@@ -105,6 +121,17 @@ def fake_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def no_real_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the default Ollama URL at a closed port so a daemon on the dev host is never probed.
+
+    Detection looks for Ollama without any config block; a real one would count as a second
+    usable engine and open the engine picker in unrelated UI tests.
+    """
+    from llamactl.engines import ollama
+    monkeypatch.setattr(ollama, "DEFAULT_URL", "http://127.0.0.1:9")
+
+
+@pytest.fixture(autouse=True)
 def quick_pilot(monkeypatch: pytest.MonkeyPatch) -> None:
     """Shorter waits where the tests would only sit through real time.
 
@@ -145,7 +172,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
     model_dir.mkdir()
     for mod, attrs in (
         (config, {"CONFIG_DIR": cfg_dir, "CONFIG_FILE": cfg_dir / "config.json",
-                  "LOG_DIR": cfg_dir / "logs",
+                  "LOG_DIR": cfg_dir / "logs", "DATA_DIR": tmp_path / "data",
                   "DEFAULT_MODEL_DIRS": [str(model_dir)]}),
         (sessions, {"CONFIG_DIR": cfg_dir, "STATE_FILE": cfg_dir / "sessions.json",
                     "LOG_DIR": cfg_dir / "logs"}),
@@ -153,6 +180,9 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
         (calibration, {"CONFIG_DIR": cfg_dir, "TUNING_FILE": cfg_dir / "tuning.json"}),
         (gateway, {"CONFIG_DIR": cfg_dir, "STATE_FILE": cfg_dir / "gateway.json",
                    "PRESETS_FILE": cfg_dir / "gateway.ini", "LOG_DIR": cfg_dir / "logs"}),
+        (metrics, {"REQUESTS_FILE": cfg_dir / "requests.jsonl"}),
+        (credentials, {"SECRETS_FILE": cfg_dir / "secrets.json"}),
+        (budget, {"RESIDENCY_FILE": cfg_dir / "residency.json"}),
         (tuner, {"LOG_DIR": cfg_dir / "logs"}),
     ):
         for name, val in attrs.items():

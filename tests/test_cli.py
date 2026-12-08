@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -13,7 +14,8 @@ from typing import Any
 
 import pytest
 
-from conftest import MINI_KVS, gguf_blob, kv_u32
+from conftest import MINI_KVS, gguf_blob, kv_str, kv_u32
+from fakes import FakeSupport
 from llamactl import cli, gateway, render, sessions
 from llamactl.calibration import Calibration
 from llamactl.config import Config, Preset, Profile
@@ -209,6 +211,8 @@ class FakeRunner:
 
 def good(vram: float = 4.0, gen: float = 60.0) -> Measurement:
     return Measurement(ok=True, vram_used=int(vram * GB), gen_tps=gen, prompt_tps=900.0,
+                       effective_tps=128 / (120 / 900 + 128 / gen),
+                       request_s=120 / 900 + 128 / gen, prompt_tokens=120, generated_tokens=128,
                        load_s=4.0, at="2026-11-09T10:00:00+00:00", build=BUILD)
 
 
@@ -266,19 +270,21 @@ def world(isolated: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyP
     w = SimpleNamespace(cfg=cfg, gw=gw, store=store, clock=clock, alive=alive, qwen=qwen,
                         llama=llama, bin_dir=bin_dir, cfg_dir=isolated.cfg_dir,
                         model_dir=isolated.model_dir, host=isolated.host, runner=FakeRunner(good()),
-                        health="ready", build=BUILD, probe=FakeProbe())
+                        health="ready", build=BUILD, probe=FakeProbe(), support=FakeSupport())
 
     def services(**kw: Any) -> cli.Services:
         opts: dict[str, Any] = dict(
             colour=False, detect=lambda: w.host, refresh=lambda h: w.host,
             cache=None, calibration=Calibration(), gateway=w.gw, store=w.store,
             runner_factory=lambda: w.runner, build=lambda: w.build,
-            health=lambda url: w.health, probe=w.probe,
+            health=lambda url: w.health, probe=w.probe, support=w.support,
             sleep=clock.sleep, clock=clock, now=lambda: 1060.0)
         opts.update(kw)
         return cli.Services(w.cfg, **opts)
 
     def run(capsys: pytest.CaptureFixture[str], *argv: str, **kw: Any) -> SimpleNamespace:
+        if argv and argv[0] == "tune":
+            argv = (*argv, "--run")
         try:
             read_only = cli.is_read_only(cli.build_parser().parse_args(list(argv)))
         except SystemExit:
@@ -311,6 +317,44 @@ def test_no_command_launches_the_tui(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cli.main([]) == 0 and calls == ["tui"]
 
 
+@pytest.mark.parametrize("previous", [None, "0"])
+def test_termux_launch_uses_android_for_the_tui_and_restores_environment(
+        monkeypatch: pytest.MonkeyPatch, isolated: SimpleNamespace, tmp_path: Path,
+        previous: str | None) -> None:
+    """Force Android handling and use the Termux binary default for one TUI run.
+
+    Args:
+        monkeypatch: Isolates the process environment and substitutes the TUI entry point.
+        isolated: Scratch configuration directory.
+        tmp_path: Holds a fake llama-server on PATH.
+        previous: Existing value of the Termux override, if one was set.
+    """
+    from llamactl import app, hardware
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    if previous is None:
+        monkeypatch.delenv(hardware.TERMUX_ENV, raising=False)
+    else:
+        monkeypatch.setenv(hardware.TERMUX_ENV, previous)
+    server = tmp_path / "llama-server"
+    server.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    seen: list[Config] = []
+
+    def run() -> None:
+        """Capture config inside the launch and check that Android handling is active."""
+        assert os.environ[hardware.TERMUX_ENV] == "1"
+        assert hardware.is_android()
+        seen.append(Config.load())
+
+    monkeypatch.setattr(app, "main", run)
+    assert cli.main(["--termux"]) == cli.EXIT_OK
+    assert len(seen) == 1 and seen[0].bin_dir == str(tmp_path)
+    assert not seen[0].android_optimizations
+    assert os.environ.get(hardware.TERMUX_ENV) == previous
+    assert not (isolated.cfg_dir / "config.json").exists()
+
+
 def test_version_and_usage_errors(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["--version"]) == 0
     assert capsys.readouterr().out.startswith("llamactl ")
@@ -318,6 +362,8 @@ def test_version_and_usage_errors(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["plan"]) == 2                       # MODEL is required
     assert cli.main(["tune", "m", "--for", "bogus"]) == 2
     assert cli.main(["tune", "m", "--trials", "0"]) == 2
+    assert cli.main(["--termux", "hw"]) == 2
+    assert "--termux opens the TUI" in capsys.readouterr().err
     capsys.readouterr()
 
 
@@ -339,8 +385,8 @@ def test_help_for_every_command(capsys: pytest.CaptureFixture[str]) -> None:
 def test_hw_text(world, capsys) -> None:
     r = world.run(capsys, "hw")
     assert r.code == 0 and "\x1b" not in r.out
-    for want in ("CUDA0", "cuda", "GPU", "16.0 GB", "Test CPU", "8 cores", "x1.00",
-                 "nothing measured", BUILD, str(world.bin_dir)):
+    for want in ("CUDA0", "cuda", "GPU", "16.0 GB", "Test CPU", "8 cores", "Memory calibration",
+                 "uncalibrated", "not whole tuning runs", BUILD, str(world.bin_dir)):
         assert want in r.out
 
 
@@ -349,7 +395,7 @@ def test_hw_json_is_one_document(world, capsys) -> None:
     d = json.loads(r.out)                                # whole stdout parses: nothing else there
     assert r.code == 0 and r.err == ""
     assert d["devices"][0] == {"id": "CUDA0", "backend": "cuda", "name": "GPU",
-                               "total": int(16e9), "free": int(16e9)}
+                               "total": int(16e9), "free": int(16e9), "reserved": 0}
     assert d["ram"]["total"] == int(24e9) and d["unified"] is False
     assert d["cpu"] == {"name": "Test CPU", "threads": 16, "cores": 8}
     assert d["calibration"]["cuda"]["factor"] == 1.0
@@ -360,6 +406,48 @@ def test_hw_without_llama_cpp_still_works(world, capsys) -> None:
     world.cfg.bin_dir = str(world.bin_dir / "nowhere")
     r = world.run(capsys, "hw")
     assert r.code == 0 and "llama-server not found" in r.out
+
+
+def test_android_optimization_requires_explicit_config(world: SimpleNamespace,
+                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    """Keep diagnostics read-only and enable mobile plans only from an explicit setting.
+
+    Args:
+        world: Isolated configuration, models and runner.
+        capsys: CLI output capture.
+    """
+    from llamactl.hardware import Device
+
+    host = world.host
+    host.android, host.unified = True, True
+    host.cpu_available, host.cpu_performance = 6, 2
+    host.gpus = [Device.of("Vulkan0", "Adreno 830", 8 << 30, 7 << 30),
+                 Device.of("GPUOpenCL", "QUALCOMM Adreno (TM) 830", 8 << 30, 7 << 30)]
+    path = str(world.llama)
+    world.cfg.set_preset(path, Preset("chat", Profile(ctx_size=12345, threads=3), "edited"))
+    world.cfg.save()
+    before = saved_config(world)
+    report_before = json.loads(world.run(capsys, "hw", "--json").out)
+    assert report_before["android"] == {"optimize": False, "available_cpus": 6, "performance_cpus": 2}
+    legacy = json.loads(world.run(capsys, "plan", "qwen3", "--for", "chat", "--json").out)
+    assert legacy["ctx_total"] > 4096 and legacy["profile"]["device"] == ""
+    assert saved_config(world) == before and world.runner.profiles == []
+
+    enabled = world.run(capsys, "config", "android.optimize=true", "--json")
+    assert enabled.code == 0 and json.loads(enabled.out)["android"]["optimize"]
+    after = saved_config(world)
+    assert after.pop("android_optimizations") is True and after == before
+    assert Config.load().android_optimizations and world.runner.profiles == []
+    mobile = json.loads(world.run(capsys, "plan", "qwen3", "--for", "chat", "--save", "--json").out)
+    profile = mobile["profile"]
+    assert (mobile["ctx_total"], profile["parallel"], profile["ubatch_size"]) == (4096, 1, 128)
+    assert (profile["threads"], profile["threads_batch"], profile["device"]) == (2, 6, "Vulkan0")
+    assert mobile["memory"]["devices"] == 1
+    assert world.cfg.preset(str(world.qwen), "chat").goals.max_context == 4096
+    host.ram_free = 1 << 30
+    assert json.loads(world.run(capsys, "plan", "qwen3", "--json").out)["verdict"] == "NO"
+    assert world.run(capsys, "config", "android.optimize=false").code == 0
+    assert not Config.load().android_optimizations
 
 
 # --------------------------------------------------------------------------- ls
@@ -373,8 +461,9 @@ def test_ls_rows_fits_presets_and_errors(world, capsys) -> None:
     world.cfg.set_preset(q, Preset("agent", Profile(), "estimated"), activate=False)
     r = world.run(capsys, "ls")
     assert r.code == 0
-    lines = {ln.split()[0]: ln for ln in r.out.splitlines()[1:]}
+    lines = {ln.split()[0]: ln for ln in r.out.splitlines()[1:] if not ln.startswith(" ")}
     assert set(lines) == {"broken", "junk", "llama-3-q8_0", "qwen3-8b-q4_k_m"}
+    assert "same file content" in r.out        # qwen and llama are byte-identical fixtures
     assert "chat GPU 8k" in lines["qwen3-8b-q4_k_m"] and "speed GPU" in lines["qwen3-8b-q4_k_m"]
     assert "Q4_K_M" in lines["qwen3-8b-q4_k_m"]
     assert "*chat (tuned, stale)" in lines["qwen3-8b-q4_k_m"]      # build differs from BUILD
@@ -455,8 +544,10 @@ def test_plan_json_shape(world, capsys) -> None:
     r = world.run(capsys, "plan", "qwen3", "--for", "agent", "--json")
     d = json.loads(r.out)
     assert r.err == ""
-    assert set(d) == {"model", "intent", "verdict", "ctx_per_slot", "slots", "ctx_total", "budget",
-                      "memory", "reasons", "warnings", "profile", "existing_preset", "command"}
+    assert set(d) == {"model", "intent", "verdict", "verdict_label", "ctx_per_slot", "slots",
+                      "ctx_total", "budget", "memory", "reasons", "warnings", "expert_ram",
+                      "layer_gain", "profile", "existing_preset", "command",
+                      "context_guidance"}
     assert d["budget"]["total"] == sum(d["budget"][k] for k in ("weights", "kv", "compute", "overhead"))
     assert d["memory"]["vram_usable"] < d["memory"]["vram_total"]
     assert d["profile"]["cache_reuse"] == 256 and "cache_reuse" in d["reasons"]
@@ -552,11 +643,12 @@ def test_use_colour_rules() -> None:
 def test_tune_saves_the_tuned_preset_and_records_trials(world, capsys) -> None:
     world.gw.is_running = True
     world.gw.write_presets()
-    r = world.run(capsys, "tune", "qwen3", "--for", "chat")
+    r = world.run(capsys, "tune", "qwen3", "--for", "chat", "--yes")
     assert r.code == 0
-    assert "tuned: qwen3-8b-q4_k_m for chat" in r.out and "saved as the 'chat' preset" in r.out
-    assert "gateway reloaded" in r.out and "reload" in world.gw.calls
-    assert "[1/6] trying" in r.err and "[1/6] ok" in r.err and "60.0 tok/s" in r.err
+    assert "tuned: qwen3-8b-q4_k_m for chat" in r.out
+    assert "candidate only; saved preset unchanged" in r.out and "Candidate saved" in r.err
+    assert "applies on next load" in r.err and "reload" in world.gw.calls
+    assert "[1/10] trying" in r.err and "[1/10] ok" in r.err and "60.0 tok/s" in r.err
     assert preset_names(world, world.qwen) == {"chat": "tuned"}
     trials = json.loads((world.cfg_dir / "tuning.json").read_text())["trials"]
     assert len(trials) == 1 and trials[0]["measurement"]["ok"] and trials[0]["intent"] == "chat"
@@ -568,7 +660,8 @@ def test_tune_json_is_pure(world, capsys) -> None:
     d = json.loads(r.out)
     assert r.code == 0 and d["ok"] and d["intent"] == "chat" and not d["cancelled"]
     assert d["best"]["measurement"]["gen_tps"] == 60.0 and len(d["trials"]) == 1
-    assert d["gateway_reloaded"] is False and "[1/6]" in r.err
+    assert d["gateway_reloaded"] is False and "[1/10]" in r.err
+    assert d["saved"] is False and not (world.cfg_dir / "config.json").exists()
 
 
 def test_tune_without_a_running_gateway_does_not_reload(world, capsys) -> None:
@@ -576,11 +669,49 @@ def test_tune_without_a_running_gateway_does_not_reload(world, capsys) -> None:
     assert "reload" not in world.gw.calls
 
 
+def test_tune_goals_only_persist_after_explicit_acceptance(world, capsys) -> None:
+    """Comparing a candidate preserves the existing profile and its task goals."""
+    old = Preset("chat", Profile(ctx_size=777, temp=0.3), "edited")
+    world.cfg.set_preset(str(world.qwen), old)
+    world.cfg.save()
+    args = ("tune", "qwen3", "--json", "--max-context", "4096",
+            "--min-effective-tps", "25", "--benchmark", "quick")
+    candidate = world.run(capsys, *args)
+    assert candidate.code == 0
+    assert json.loads(candidate.out)["saved"] is False
+    assert world.cfg.preset(str(world.qwen), "chat") is old
+    accepted = world.run(capsys, *args, "--yes")
+    assert accepted.code == 0 and json.loads(accepted.out)["saved"] is True
+    saved = Config.load().preset(str(world.qwen), "chat")
+    assert saved.goals.max_context == 4096 and saved.goals.min_effective_tps == 25
+    assert saved.goals.benchmark == "quick"
+    assert saved.profile.ctx_size <= 4096 and saved.profile.temp == 0.3
+    planned = json.loads(world.run(capsys, "plan", "qwen3", "--all", "--json").out)
+    chat = next(p for p in planned["plans"] if p["intent"] == "chat")
+    assert chat["ctx_per_slot"] <= 4096
+
+
+def test_tune_text_comparison_masks_inherited_api_key(world, capsys) -> None:
+    """Showing a new candidate must not print the standalone API credential."""
+    world.cfg.default_profile.api_key = "private-test-credential"
+    result = world.run(capsys, "tune", "qwen3")
+    assert result.code == 0
+    assert "private-test-credential" not in result.out
+    assert "api_key: Empty -> Set" in result.out
+
+
+@pytest.mark.parametrize("speed", ["nan", "inf", "-1"])
+def test_tune_invalid_goal_does_not_launch(world, capsys, speed: str) -> None:
+    """Reject malformed throughput constraints before starting a benchmark."""
+    result = world.run(capsys, "tune", "qwen3", "--min-effective-tps", speed)
+    assert result.code == 2 and world.runner.profiles == []
+
+
 def test_tune_steps_down_and_respects_trials(world, capsys) -> None:
     world.runner = FakeRunner(oom(), oom(), good())
     r = world.run(capsys, "tune", "qwen3", "--trials", "2")
     assert len(world.runner.profiles) == 2 and r.code == 1
-    assert "nothing loaded after 2 trials" in r.out and "out of memory" in r.err
+    assert "trial budget reached; goals unmet" in r.out and "out of memory" in r.err
     trials = json.loads((world.cfg_dir / "tuning.json").read_text())["trials"]
     assert len(trials) == 2                                  # failed trials are recorded too
     assert not (world.cfg_dir / "config.json").exists()      # no winner, no preset
@@ -596,7 +727,7 @@ def test_tune_preflight_refuses_and_force_overrides(world, capsys) -> None:
     assert world.runner.profiles == []
     assert world.run(capsys, "tune", "qwen3", "--force").code == 0
     # the full GPU fails the headroom guard: the tune steps down to a GPU+CPU plan
-    assert len(world.runner.profiles) == 4
+    assert world.runner.profiles[-1].gpu_layers == "auto"
 
 
 def test_tune_ctrl_c_stops_cleanly_and_records_the_trials_so_far(world, capsys) -> None:
@@ -855,8 +986,10 @@ def test_ps_lists_gateway_models_and_sessions(world, capsys) -> None:
     assert "attached" in r.out
     d = json.loads(world.run(capsys, "ps", "--json").out)
     assert d["gateway"]["models"] == [
-        {"name": "qwen3-8b-q4_k_m", "state": "loaded", "exit_code": None, "usage": None},
-        {"name": "qwen3-8b-q4_k_m@agent", "state": "unloaded", "exit_code": None, "usage": None}]
+        {"name": "qwen3-8b-q4_k_m", "state": "loaded", "exit_code": None, "usage": None,
+         "residency": None},
+        {"name": "qwen3-8b-q4_k_m@agent", "state": "unloaded", "exit_code": None,
+         "usage": None, "residency": None}]
     assert [s["state"] for s in d["sessions"]] == ["ready", "ready"]
     assert d["sessions"][0]["uptime_s"] == 7560 and d["sessions"][1]["uptime_s"] is None
 
@@ -1233,7 +1366,8 @@ def test_config_json_masks_the_key_too(world, capsys) -> None:
     assert "super-secret-key" not in json.dumps(d)
     assert d["gateway"] == {"host": "127.0.0.1", "mode": "local", "port": 8080,
                             "api_key": "********", "models_max": 1, "sleep_idle": 600,
-                            "autostart": False}
+                            "autostart": False, "metrics": True, "metrics_users": True,
+                            "metrics_exclude": "health", "evict": "owned"}
     assert d["urls"] == ["http://127.0.0.1:8080"] and d["exposed"] is False
     assert d["warnings"] == [] and d["notes"] == [] and d["default_intent"] == "chat"
 
@@ -1351,3 +1485,158 @@ def test_config_show_is_read_only() -> None:
     assert cli.is_read_only(parse(["config"])) and cli.is_read_only(parse(["config", "--json"]))
     assert not cli.is_read_only(parse(["config", "gateway.port=1"]))
     assert not cli.is_read_only(parse(["config", "--new-api-key"]))
+
+
+def test_ls_blocked_cell_and_no_fetch_when_all_ok(world, capsys) -> None:
+    """ls collapses a blocked model's fits into one reason cell; all-ok runs never fetch."""
+    from llamactl.support import ArchSupport, Support
+
+    sup = FakeSupport({"testarch": ArchSupport("testarch", Support.UPDATE, BUILD, upstream=True)})
+    r = world.run(capsys, "ls", support=sup)
+    assert r.code == 0
+    assert sup.refreshed == [False]                             # a blocked check fetches once
+    assert r.out.count("update llama.cpp (architecture 'testarch')") == 2   # one cell per model
+    assert "chat update llama.cpp" not in r.out                 # not one cell per intent
+
+    sup = FakeSupport()
+    r = world.run(capsys, "ls", support=sup)
+    assert r.code == 0 and sup.refreshed == []                  # every model OK: stays offline
+
+
+def test_tune_requires_launch_confirmation_before_measuring(world, capsys) -> None:
+    """Headless invocations need explicit launch authorization, independent of saving.
+
+    Args:
+        world: Isolated CLI services.
+        capsys: Captured command output.
+
+    Returns:
+        None.
+    """
+    code = cli.main(["tune", "qwen3", "--json"], world.services())
+    captured = capsys.readouterr()
+    assert code == 2 and "--run" in captured.err
+    assert world.runner.profiles == []
+
+
+def test_tune_cli_parameter_overrides_and_fixed_groups(world, capsys) -> None:
+    """CLI draft settings reach baseline and candidate without replacing saved values.
+
+    Args:
+        world: Isolated CLI services.
+        capsys: Captured command output.
+
+    Returns:
+        None.
+    """
+    result = world.run(capsys, "tune", "qwen3", "--json", "--max-context", "8192",
+                       "--set", "threads=3", "--set", "batch_size=256", "--keep-threads")
+    assert result.code == 0, result.err
+    data = json.loads(result.out)
+    assert data["baseline"]["profile"]["threads"] == 3
+    assert data["best"]["profile"]["batch_size"] == 256
+    assert all(p.threads == 3 for p in world.runner.profiles)
+    assert not data["saved"] and world.cfg.preset(str(world.qwen), "chat") is None
+
+
+def test_cpu_only_tune_overrides_gpu_profile_and_reports_cpu(world, capsys) -> None:
+    """The CPU switch changes baseline and every candidate while keeping drafts unsaved.
+
+    Args:
+        world: Isolated CLI services.
+        capsys: Captured command output.
+
+    Returns:
+        None.
+    """
+    result = world.run(capsys, "tune", "qwen3", "--cpu-only", "--json", "--max-context", "4096")
+    assert result.code == 0, result.err
+    data = json.loads(result.out)
+    assert data["baseline"]["profile"]["cpu_only"]
+    assert data["best"]["verdict"] == "CPU" and data["best"]["profile"]["device"] == "none"
+    assert all(profile.gpu_layers == "0" for profile in world.runner.profiles)
+    assert not data["saved"]
+
+
+def test_decision_tune_cli_uses_latency_goals(world, capsys) -> None:
+    """Select native profiles and persist only explicitly accepted latency goals.
+
+    Args:
+        world: Isolated CLI services.
+        capsys: Captured output.
+
+    Returns:
+        None.
+    """
+    from conftest import kv_str
+    from llamactl.measure import WorkloadMeasurement
+
+    _model_file(world.qwen, [*MINI_KVS, kv_str("testarch.decision.type", "clef")])
+    m = Measurement(ok=True, benchmark_kind="decision", prompt_tps=10000,
+                    workloads=(WorkloadMeasurement("Decision short", 256, 0, 0.1, 2560),))
+    world.runner.answers = [m]
+    result = world.run(capsys, "tune", "qwen3", "--for", "decision", "--json",
+                       "--max-context", "2048", "--max-latency-ms", "200", "--keep-batches")
+    assert result.code == 0, result.err
+    data = json.loads(result.out)
+    assert data["best"]["measurement"]["benchmark_kind"] == "decision"
+    assert "latency" in data["message"] and not data["saved"]
+    assert all(profile.ubatch_size == 2048 for profile in world.runner.profiles)
+    assert "max_latency_ms" in result.err and "System One" in result.err
+    text = render.render_tune(data, render.Style())
+    assert "100.0 ms decision latency" in text and "0.0 generation TPS" not in text
+
+
+# --------------------------------------------------------------------------- docs
+
+def test_docs_serves_the_bundled_site() -> None:
+    """The docs server binds a free port and serves the packaged index."""
+    import threading
+    import httpx
+    httpd = cli._docs_server("127.0.0.1", 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        page = httpx.get(f"http://127.0.0.1:{port}/index.html", timeout=5)
+        assert page.status_code == 200 and "llamactl" in page.text
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_docs_missing_site_is_a_cli_error(tmp_path: Path,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stripped install refuses with a message instead of a bare 404."""
+    monkeypatch.setattr(cli, "_docs_root", lambda: tmp_path)
+    with pytest.raises(cli.CliError, match="missing"):
+        cli._docs_server("127.0.0.1", 0)
+
+def test_adapters_workflow(world: SimpleNamespace, capsys: pytest.CaptureFixture[str]) -> None:
+    """Attach two local GGUFs to one preset, inspect the launch, then detach them."""
+    from llamactl.command import build_command, model_arguments
+
+    first = world.model_dir / "specialist one.gguf"
+    second = world.model_dir / "another.gguf"
+    for path in (first, second):
+        path.write_bytes(gguf_blob([kv_str("general.type", "adapter"), kv_str("adapter.type", "lora"),
+                                    kv_str("general.architecture", "testarch")]))
+    listed = world.run(capsys, "adapters", "qwen3")
+    assert listed.code == 0 and str(first) in listed.out and not world.cfg.models
+    assert world.run(capsys, "plan", "qwen3", "--save").code == 0
+    changed = world.run(capsys, "adapters", "qwen3", "--for", "speed",
+                        "--set", str(first), f"{second}:0.5")
+    assert changed.code == 0, changed.err
+    cfg = Config.load()
+    profile = cfg.preset(str(world.qwen), "speed").profile
+    assert not cfg.preset(str(world.qwen)).profile.lora_scaled
+    expected = f"{first}:1.0,{second}:0.5"
+    argv = build_command(cfg, str(world.qwen), profile, 8080)
+    assert argv[argv.index("--lora-scaled") + 1] == expected
+    assert model_arguments(argv) == [str(world.qwen), str(first), str(second)]
+    assert f"lora-scaled = {expected}" in gateway.render_presets(cfg)
+    for invalid in (str(world.qwen), f"{second}:nan", str(first) + "," + str(first)):
+        assert world.run(capsys, "adapters", "qwen3", "--for", "speed", "--set", invalid).code == 2
+        assert Config.load().preset(str(world.qwen), "speed").profile == profile
+    assert world.run(capsys, "adapters", "qwen3", "--for", "speed", "--clear").code == 0
+    assert "--lora-scaled" not in build_command(cfg, str(world.qwen),
+            Config.load().preset(str(world.qwen), "speed").profile, 8080)

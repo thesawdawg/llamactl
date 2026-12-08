@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from textual.widgets import Button, Input, ListView, Select, Static, Switch
 
 from conftest import FAKE_LAN
@@ -10,13 +11,14 @@ from fakes import FakeGateway, plain, wait_for
 from llamactl import hf, network
 from llamactl.config import Config
 from llamactl.gateway import GatewayError
+from llamactl.views import settings
 from test_ui_shell import SIZE, add_preset, make_app
 
 
 async def open_settings(pilot, app):
     """Show the Settings view (focus is cleared first: Discover's box would eat the digit)."""
     app.screen.set_focus(None)
-    await pilot.press("5")
+    await pilot.press("6")
     await pilot.pause(0.1)
     return app.views["settings"]
 
@@ -24,6 +26,26 @@ async def open_settings(pilot, app):
 def setv(view, wid: str, value: str) -> None:
     """Type a value into an input."""
     view.query_one(f"#{wid}", Input).value = value
+
+
+async def test_android_opt_in_requires_saving_settings(ui_env: SimpleNamespace,
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Android switch remains a draft until the user saves it.
+
+    Args:
+        ui_env: Isolated app and config.
+        monkeypatch: Shows Android settings in the terminal test.
+    """
+    monkeypatch.setattr(settings, "is_android", lambda: True)
+    app = make_app(ui_env)
+    async with app.run_test(size=SIZE) as pilot:
+        view = await open_settings(pilot, app)
+        switch = view.query_one("#android_optimize", Switch)
+        assert not switch.value and not Config.load().android_optimizations
+        switch.value = True
+        assert not app.cfg.android_optimizations and not Config.load().android_optimizations
+        view.action_save()
+        assert await wait_for(pilot, lambda: Config.load().android_optimizations)
 
 
 async def test_save_writes_gateway_settings_default_intent_and_reloads(
@@ -43,6 +65,9 @@ async def test_save_writes_gateway_settings_default_intent_and_reloads(
         setv(sv, "headroom_pct", "15")
         sv.query_one("#gw_autostart", Switch).value = True
         sv.query_one("#default_intent", Select).value = "agent"
+        alias = app.cfg.models[str(m)].alias
+        sv.query_one("#guide_model", Select).value = alias     # the model's chat preset
+        sv.query_one("#theme", Select).value = "soft"
         assert sv.query_one("#gw_api_key", Input).password
         assert await wait_for(pilot, sv._fields_valid)
         await pilot.press("ctrl+s")
@@ -52,6 +77,8 @@ async def test_save_writes_gateway_settings_default_intent_and_reloads(
         assert (g.host, g.api_key, g.models_max, g.sleep_idle, g.autostart) == (
             "0.0.0.0", "s3cret", 2, 0, True)
         assert saved.default_intent == "agent" and saved.headroom_pct == 15
+        assert saved.guide.model == alias
+        assert saved.theme == "soft" and app.theme == "a4-soft"
         assert await wait_for(pilot, lambda: gw.called("reload"))        # presets rewritten + reloaded
         msg = plain(sv.query_one("#set_msg", Static))
         assert "restarted" in msg and "host" in msg and "port" in msg and "API key" in msg

@@ -10,19 +10,22 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.timer import Timer
-from textual.widgets import DataTable, Static
+from textual.widgets import Button, DataTable, Static
 
-from .. import hf, planner
+from .. import actions, engines as engines_mod, hf, planner, support
 from ..command import build_command, command_string
-from ..config import Preset
+from ..config import Preset, Profile
 from ..fmt import FITS_STYLE, human, params_str
 from ..gguf import ModelInfo
+from ..goals import TuningGoals
+from ..guidance import launch_guidance, measurement_guidance
 from ..hardware import Host
-from ..intents import by_key
+from ..intents import applicable, by_key
 from ..modelrows import (IntentRow, PresetState, best_for, default_intent_key, intent_rows,
-                         preset_state)
+                         preset_state, speed_label)
 from ..planner import Plan
 from ..screens.confirm import ConfirmScreen
+from ..screens.help import GuideScreen
 from ..screens.intent_picker import IntentPicker
 from ..screens.plan import EDIT, SAVED, SERVE, TUNE, PlanScreen
 from ..screens.preset_editor import PresetEditor
@@ -30,23 +33,29 @@ from ..widgets.budget import BudgetPanel
 from .base import BaseView
 
 COLUMNS = (("Model (alias)", "model"), ("Size", "size"), ("Quant", "quant"),
-           ("Best for", "best"), ("Preset", "preset"), ("Measured", "measured"))
+           ("Fits purposes", "best"), ("Preset", "preset"), ("Measured speed", "measured"))
 INTENT_COLUMNS = (("Intent", "intent"), ("Verdict", "verdict"), ("Ctx", "ctx"), ("KV", "kv"),
-                  ("Needs / usable", "mem"), ("tok/s", "tps"), ("Preset", "preset"))
+                  ("Needs / usable", "mem"), ("Measured speed / latency", "tps"), ("Preset", "preset"))
 SOURCE_STYLE = {"tuned": "green", "estimated": "dim", "edited": "cyan"}
 DEBOUNCE = 0.1          # seconds: detail pane waits for the cursor to settle; plans for the scan
 GB = 1e9
 EDITED = "edited"     # Preset.source of a hand-edited preset
 
 
-def best_text(plans: dict[str, Plan] | None, readable: bool) -> Text:
+def best_text(plans: dict[str, Plan] | None, readable: bool,
+              info: ModelInfo | None = None) -> Text:
     """The "Best for" cell: the intents with the best verdict, in that verdict's colour."""
     if not readable:
         return Text("unreadable", style="red")
     if plans is None:
         return Text("...", style="dim")
     b = best_for(plans)
-    return Text(b.text() if b.keys else "-", style=FITS_STYLE.get(b.verdict, ""))
+    first = plans[b.keys[0]] if b.keys else None
+    v = (planner.verdict_label(b.verdict, first.profile, info, first.support)
+         if first is not None and info else b.verdict)
+    if b.verdict == planner.VERDICT_UNSUPPORTED:
+        return Text(v, style=FITS_STYLE.get(v, "red"))
+    return Text(b.text() if b.keys else "-", style=FITS_STYLE.get(v, ""))
 
 
 def preset_text(st: PresetState) -> Text:
@@ -72,32 +81,38 @@ def intent_cells(r: IntentRow) -> tuple:
     return (Text(r.label, style="bold" if r.active else ""),
             Text(r.verdict, style=FITS_STYLE.get(r.verdict, "")),
             f"{r.ctx_per_slot} x{r.slots}", r.kv, f"{r.needs / GB:.1f} / {r.usable / GB:.1f} GB",
-            f"{r.tps:.1f}" if r.tps else "-", source)
+            r.measured_label or "-", source)
 
 
 class ModelTable(DataTable):
-    """The model table; Enter serves (the footer says so, which a bare DataTable would hide)."""
+    """Model selection opens controls; serving has a separate explicit action."""
 
-    BINDINGS = [Binding("enter", "select_cursor", "Serve")]
+    BINDINGS = [Binding("enter", "select_cursor", "Open model")]
 
 
 class IntentTable(DataTable):
-    """The per-intent table; Enter serves that intent."""
+    """Preset selection opens its controls without serving."""
 
-    BINDINGS = [Binding("enter", "select_cursor", "Serve intent")]
+    BINDINGS = [Binding("enter", "select_cursor", "Open preset")]
 
 
 class ModelsView(BaseView):
     """Model table (left); metadata, per-intent rows, budget and command (right)."""
 
     BINDINGS = [
+        Binding("v", "serve", "Serve preset"),
         Binding("s", "serve_standalone", "Standalone"),
         Binding("t", "tune", "Tune"),
         Binding("p", "plan", "Plan"),
         Binding("e", "edit", "Edit preset"),
         Binding("a", "activate", "Set active"),
+        Binding("E", "pick_engine", "Engine"),
         Binding("delete", "delete_preset", "Delete preset"),
+        Binding("ctrl+delete", "delete_model", "Delete model files"),
         Binding("D", "edit_default", "Defaults"),
+        Binding("g", "guide", "MoE guide"),
+        Binding("c", "copy_rebuild", "Copy rebuild cmds", show=False),
+        Binding("w", "load_guide", "Won't load?"),
     ]
     # The -narrow rules key off a class of the screen (an ancestor), so this CSS has to
     # stay unscoped.
@@ -127,6 +142,7 @@ class ModelsView(BaseView):
         self._unreadable: set[str] = set()
         self._detail_timer: Timer | None = None
         self._plan_timer: Timer | None = None
+        self._engines: dict[str, tuple[str, ...]] = {}   # model path -> engines that can serve it
 
     def compose(self) -> ComposeResult:
         """Model table on top; metadata, intent table and command below; budget on the side."""
@@ -140,6 +156,7 @@ class ModelsView(BaseView):
                     yield IntentTable(id="intent_table", cursor_type="row")
                     yield Static("", id="m_warnings")
                     yield Static("", id="m_command")
+                    yield Button("Delete selected model files…", id="m_delete_model", variant="error")
                 with VerticalScroll(id="m_side"):
                     yield BudgetPanel()
 
@@ -153,6 +170,35 @@ class ModelsView(BaseView):
             self._row(p)
         self._empty_state()
         self.plan_async()
+        self.detect_engines()
+
+    def detect_engines(self) -> None:
+        """Map each model path to the engines that can serve it, in a worker."""
+        cfg = self.app.cfg
+
+        def work() -> dict[str, tuple[str, ...]]:
+            out: dict[str, tuple[str, ...]] = {}
+            for s in engines_mod.detect_all(cfg):
+                if s.engine is None:
+                    continue
+                try:
+                    for m in s.engine.models(cfg):
+                        for f in m.files:
+                            key = str(f)
+                            out[key] = tuple(
+                                dict.fromkeys((*out.get(key, ()), s.engine.name)))
+                except Exception:
+                    continue                # a broken engine hides its candidates
+            return out
+
+        self.app.run_bg(work, label="Detecting engines", group="engines", exclusive=True,
+                        done=self._engines_ready, quiet=True)
+
+    def _engines_ready(self, engines: dict[str, tuple[str, ...]]) -> None:
+        """Engine candidates arrived: re-filter rows and show the picker hint."""
+        self._engines = engines
+        self._refilter()
+        self.update_detail()
 
     # -- accessors ---------------------------------------------------------------------
 
@@ -210,18 +256,43 @@ class ModelsView(BaseView):
         st = self._state(path)
         size = info.size if info else _size(Path(path))
         return (a.alias_of(path), human(size) if size else "-", hf.quant_of(Path(path).name),
-                best_text(self.plans.get(path), path not in self._unreadable or info is not None),
-                preset_text(st), f"{st.measured:.1f} t/s" if st.measured else "-")
+                best_text(self.plans.get(path),
+                          path not in self._unreadable or info is not None, info),
+                preset_text(st), speed_label(self.app.cfg.preset(path, st.name)))
+
+    def _visible(self, path: str) -> bool:
+        """True when the session engine can serve this model file.
+
+        llama.cpp serves every GGUF in the library (its candidates fill lazily, so it is
+        always shown); for any other engine the path must appear in its detected
+        candidates. Engines whose models are not files never list a file here.
+        """
+        eng = self.app.engine
+        return eng == "llamacpp" or eng in self._engines.get(path, ())
 
     def _row(self, p: Path) -> None:
-        """Insert or update one row, in place by key."""
+        """Insert or update one row, in place by key; hidden when the engine can't serve it."""
         key, t = str(p), self.model_table
+        if not self._visible(key):
+            if key in t.rows:
+                t.remove_row(key)
+            return
         cells = self._cells(key)
         if key in t.rows:
             for col, v in zip([c for _, c in COLUMNS], cells):
                 t.update_cell(key, col, v, update_width=True)
         else:
             t.add_row(*cells, key=key)
+
+    def _refilter(self) -> None:
+        """Re-render every known row against the current engine, keeping scan state.
+
+        Unlike `on_models` this does not clear `_unreadable`: the file list did not
+        change, so no header will be re-read to repopulate it.
+        """
+        for p in self.app.models:
+            self._row(p)
+        self._empty_state()
 
     def _empty_state(self) -> None:
         """Show a one-line hint when there are no models."""
@@ -232,6 +303,10 @@ class ModelsView(BaseView):
                    f"No models found in {', '.join(a.cfg.model_dirs) or '(no folders set)'}. "
                    "Add a folder in Settings (5) or download one in Discover (4).")
         w = self.query_one("#m_empty", Static)
+        if not msg and not self.model_table.row_count and self.app.engine != "llamacpp":
+            label = engines_mod.KNOWN.get(self.app.engine, self.app.engine)
+            msg = (f"No models {label} can serve. Switch engines on the Engines "
+                   "screen (home, e).")
         w.update(msg)
         w.display = bool(msg)
 
@@ -276,6 +351,11 @@ class ModelsView(BaseView):
                 self._row(Path(k))
         self.update_detail()
 
+    def on_engine_changed(self, name: str) -> None:
+        """The session engine changed: re-filter the rows and replan."""
+        self._refilter()
+        self.plan_async()
+
     def on_config_changed(self) -> None:
         """Headroom or the default profile changed: replan."""
         self.plan_async()
@@ -291,13 +371,16 @@ class ModelsView(BaseView):
     def plan_async(self) -> None:
         """Plan every readable model for every applicable intent in a worker."""
         a = self.app
-        infos, host, base = dict(a.infos), a.host, a.cfg.default_profile
-        pct, cal = a.cfg.headroom_pct, a.calibration
+        infos, host = dict(a.infos), a.host
+        cal = a.calibration
         if not infos or (not host.gpus and not host.ram_total):
             return
 
         def work() -> dict[str, dict[str, Plan]]:
-            return {p: planner.plan_all(i, host, base, pct, cal) for p, i in infos.items()}
+            return {p: {intent.key: actions.plan_for(
+                        a.cfg, i, host, intent, cal,
+                        support=a.support.check(i.architecture, a.build))
+                        for intent in applicable(i)} for p, i in infos.items()}
 
         a.run_bg(work, label="Planning models", group="plan", exclusive=True,
                  done=self._plans_ready, quiet=True)
@@ -333,10 +416,10 @@ class ModelsView(BaseView):
     def rows_for(self, model: str) -> list[IntentRow]:
         """Per-intent rows of a model from the cached plans (empty while planning)."""
         a = self.app
-        plans = self.plans.get(model)
-        if not plans:
+        plans, info = self.plans.get(model), a.infos.get(model)
+        if not plans or info is None:
             return []
-        return intent_rows(plans, a.cfg.models.get(model), Path(model), a.host,
+        return intent_rows(plans, info, a.cfg.models.get(model), Path(model), a.host,
                            a.cfg.headroom_pct, a.calibration, a.build)
 
     def update_detail(self) -> None:
@@ -392,8 +475,21 @@ class ModelsView(BaseView):
                                             else "") + (f", {info.sharded} shards"
                                                         if info.sharded > 1 else "")
                  + ("  |  embedding model" if info.is_embedding else ""))
-        if ent is None or not ent.presets:
-            t.append("\nNo preset yet: Enter picks what it is for and serves it; t tunes it.",
+        if info.expert_count:
+            used = f", {info.expert_used} per token" if info.expert_used else ""
+            ram = (f"; experts {human(sum(info.expert_bytes))} of {human(info.size)} "
+                   "can live in RAM" if info.expert_bytes else "")
+            t.append(f"\nMoE: {info.expert_count} experts{used}{ram}")
+        if self.app.engine != "llamacpp":
+            t.append(f"\nserve via {engines_mod.KNOWN.get(self.app.engine, self.app.engine)} "
+                     "(session engine; switch on the Engines screen)", style="cyan")
+        s = a.support.check(info.architecture, a.build)
+        if s.blocks:
+            t.append(f"\n{s.reason()}", style="red")
+            if s.status == support.Support.UPDATE:
+                t.append(f"\n{support.rebuild_commands(a.cfg.bin_dir)}  (c copies)", style="dim")
+        elif ent is None or not ent.presets:
+            t.append("\nNo preset yet: Enter opens setup; serving is a separate action; t tunes it.",
                      style="yellow")
         return t
 
@@ -407,12 +503,29 @@ class ModelsView(BaseView):
             panel.display = False
             return
         plan = plans[key]
+        info = a.infos.get(model)
         panel.display = True
-        panel.update_budget(plan.budget, a.host, a.cfg.headroom_pct)
-        self.query_one("#m_warnings", Static).update(
-            Text("\n".join(f"! {w}" for w in plan.warnings), style="yellow"))
         existing = a.cfg.preset(model, key)
         prof = existing.profile if existing else plan.profile
+        budget = (planner.estimate_budget(info, prof, a.host, a.calibration)
+                  if existing and info else plan.budget)
+        expert_ram = planner.expert_ram_bytes(info, prof) if existing and info else plan.expert_ram
+        current_verdict = (planner.verdict(budget, a.host, a.cfg.headroom_pct)
+                           if existing and not (plan.support and plan.support.blocks) else plan.verdict)
+        panel.update_budget(budget, a.host, a.cfg.headroom_pct, expert_ram=expert_ram,
+                            verdict_text=(planner.verdict_label(current_verdict, prof, info,
+                                                                plan.support)
+                                          if info else plan.verdict))
+        self.query_one("#m_warnings", Static).update(
+            Text("\n".join(f"! {w}" for w in plan.warnings) if not existing else
+                 "Saved preset settings; memory is estimated. Enter opens model setup." +
+                 ("\n" + "\n".join(plan.warnings) if plan.support and plan.support.blocks else ""),
+                 style="yellow" if not existing else "dim"))
+        if info is not None:
+            guidance = launch_guidance(prof, info) + "\n" + measurement_guidance(
+                existing.measured if existing else None, detailed=False)
+            self.query_one("#m_warnings", Static).update(
+                guidance + "\n" + "\n".join(plan.warnings))
         argv = build_command(a.cfg, model, prof, prof.port or 0)
         cmd = command_string(argv).replace("--port 0", "--port <auto>")
         self.query_one("#m_command", Static).update(
@@ -446,15 +559,25 @@ class ModelsView(BaseView):
 
     @on(DataTable.RowSelected, "#model_table")
     def _row_selected(self) -> None:
-        """Enter on a model: serve it."""
-        self.action_serve()
+        """Open model controls without launching a server."""
+        self.action_open_workspace()
 
     @on(DataTable.RowSelected, "#intent_table")
     def _intent_selected(self) -> None:
-        """Enter on an intent row: serve that intent."""
+        """Open the selected preset without launching a server."""
+        self.action_open_workspace()
+
+    def action_open_workspace(self) -> None:
+        """Open the guided controls for the selected model and preset.
+
+        Returns:
+            None.
+        """
+        from ..screens.model_workspace import ModelWorkspace
+
         got = self._need_intent()
         if got:
-            self.app.serve_model(got[0], got[2])
+            self.app.push_screen(ModelWorkspace(got[0], got[1], got[2]))
 
     def _pick_intent(self, model: str, then) -> None:
         """Ask what the model is for, then call `then(intent_key)`."""
@@ -472,27 +595,36 @@ class ModelsView(BaseView):
                                           else (ent.active or self.selected_intent())), done)
 
     def action_serve(self) -> None:
-        """Serve the model: the active preset, or an intent picker when it has none or several."""
-        got = self._need_model()
-        if got is None:
-            return
-        model = got[0]
-        ent = self.app.cfg.models.get(model)
-        if ent is None or len(ent.presets) != 1:
-            return self._pick_intent(model, lambda key: self.app.serve_model(model, key))
-        self.app.serve_model(model)
+        """Explicitly serve the selected preset.
+
+        Returns:
+            None.
+        """
+        got = self._need_intent()
+        if got:
+            self.app.serve_model(got[0], got[2])
 
     def action_serve_standalone(self) -> None:
-        """Serve the model on a llama-server of its own (picker when it has no preset)."""
-        got = self._need_model()
-        if got is None:
-            return
-        model = got[0]
-        ent = self.app.cfg.models.get(model)
-        if ent is None or not ent.presets:
-            return self._pick_intent(model, lambda key: self.app.serve_model(
-                model, key, standalone=True))
-        self.app.serve_model(model, standalone=True)
+        """Explicitly serve the highlighted preset as a standalone server.
+
+        Returns:
+            None.
+        """
+        got = self._need_intent()
+        if got:
+            self.app.serve_model(got[0], got[2], standalone=True)
+
+    @on(Button.Pressed, "#m_delete_model")
+    def action_delete_model(self) -> None:
+        """Review deletion of the selected model file independently of preset removal.
+
+        Returns:
+            None.
+        """
+        model = self.selected_model()
+        if model is None:
+            return self.say("No model selected.")
+        self.app.delete_model(model)
 
     def action_tune(self) -> None:
         """Tune the highlighted intent."""
@@ -503,12 +635,13 @@ class ModelsView(BaseView):
     def action_plan(self) -> None:
         """Show the plan of the highlighted intent."""
         got = self._need_intent()
-        if got is None:
+        if got is None or not self._family_ok("Planning"):
             return
         model, info, key = got
         a = self.app
         screen = PlanScreen(a.cfg, model, a.alias_of(model), info, a.host, by_key[key],
-                            a.calibration)
+                            a.calibration,
+                            support=a.support.check(info.architecture, a.build))
 
         def done(result: str | None) -> None:
             if result == SAVED:
@@ -522,11 +655,54 @@ class ModelsView(BaseView):
 
         a.push_screen(screen, done)
 
+    def _family_ok(self, what: str) -> bool:
+        """Refuse actions that only make sense for the llama.cpp profile dialect.
+
+        Args:
+            what: Verb for the message ("tuning", "planning", "profile editing").
+
+        Returns:
+            Whether the session engine is a llama.cpp-family engine.
+        """
+        eng = self.app.engine
+        if eng in engines_mod.LLAMA_FAMILY:
+            return True
+        self.say(f"{what} is a llama.cpp-family feature, not available for "
+                 f"{engines_mod.KNOWN.get(eng, eng)}")
+        return False
+
     def action_edit(self) -> None:
         """Edit the highlighted intent's preset (a missing one starts from the plan)."""
         got = self._need_intent()
-        if got:
+        if got and self._family_ok("Profile editing"):
             self.edit(got[0], got[2])
+
+    def action_pick_engine(self) -> None:
+        """Open the Engines screen: the session engine is picked there."""
+        from ..screens.engines import EnginesScreen
+        self.app.push_screen(EnginesScreen())
+
+    def action_guide(self) -> None:
+        """Open the MoE guide."""
+        self.app.push_screen(GuideScreen())
+
+    def action_load_guide(self) -> None:
+        """Open the "When a model will not load" help page."""
+        from ..guide import noload_guide
+        self.app.push_screen(GuideScreen(noload_guide(
+            support.rebuild_commands(self.app.cfg.bin_dir))))
+
+    def action_copy_rebuild(self) -> None:
+        """Copy the llama.cpp rebuild commands of the highlighted model (update llama.cpp)."""
+        model = self.selected_model()
+        info = self.app.infos.get(model or "")
+        s = (self.app.support.check(info.architecture, self.app.build)
+             if info is not None else None)
+        if s is None or s.status != support.Support.UPDATE:
+            return self.say("No rebuild commands for this model.")
+        cmds = support.rebuild_commands(self.app.cfg.bin_dir)
+        self.app.copy_to_clipboard(cmds)
+        self.say(f"Copied: {cmds}")
 
     def edit(self, model: str, key: str) -> None:
         """Open the preset editor for a model's preset named `key`.
@@ -545,20 +721,52 @@ class ModelsView(BaseView):
         old = a.cfg.preset(model, key)
         prof = old.profile if old else a.cfg.default_profile
 
-        def done(new) -> None:
+        def done(new: Profile | None) -> None:
+            """Review an advanced edit before replacing the saved preset.
+
+            Args:
+                new: Proposed launch profile, or None on cancel.
+
+            Returns:
+                None.
+            """
             if new is None or (old is not None and new == old.profile):
                 return
-            a.cfg.set_preset(model, Preset(key, new, EDITED, old.measured if old else None),
-                             activate=False)
-            a.presets_changed(model)
-            self.say(f"Saved the '{key}' preset of {a.alias_of(model)} (edited)")
+            from ..screens.model_workspace import ProfileReview
+
+            def accepted(yes: bool) -> None:
+                """Persist the explicitly accepted draft for its next load.
+
+                Args:
+                    yes: Whether the user accepted the comparison.
+
+                Returns:
+                    None.
+                """
+                if yes:
+                    try:
+                        actions.save_preset(a.cfg, model, Preset(key, new, EDITED, None,
+                                                               old.goals if old else TuningGoals.for_intent(
+                                                                   key, actions.profile_placement(new, a.host))))
+                    except OSError as error:
+                        a.fail(f"Cannot save candidate: {error}")
+                        return
+                    a.presets_changed(model, save=False)
+                    self.say(f"Saved {a.alias_of(model)} / {key}; applies on next load.")
+
+            a.push_screen(ProfileReview(f"{a.alias_of(model)} / {key}",
+                                        old.profile if old else None, new,
+                                        "Advanced settings draft."), accepted)
 
         a.push_screen(PresetEditor(a.cfg, prof, a.host, info, f"{a.alias_of(model)} - {key}",
                                    intent=by_key[key], apply_plan=old is None,
-                                   calibration=a.calibration), done)
+                                   calibration=a.calibration,
+                                   engine=a.engine), done)
 
     def action_edit_default(self) -> None:
         """Edit the default profile every plan starts from."""
+        if not self._family_ok("Profile editing"):
+            return
         a = self.app
 
         def done(new) -> None:
@@ -582,7 +790,7 @@ class ModelsView(BaseView):
         model, _, key = got
         a = self.app
         if a.cfg.preset(model, key) is None:
-            return self.say(f"No '{key}' preset yet: p plans it, t tunes it, Enter serves it.")
+            return self.say(f"No '{key}' preset yet: p plans it, t tunes it, v serves it.")
         if a.cfg.models[model].active == key:
             return self.say(f"'{key}' is already the active preset.")
         if a.activate_preset(model, key):

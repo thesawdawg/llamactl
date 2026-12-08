@@ -73,4 +73,4 @@ def test_before_the_host_is_known_nothing_is_marked() -> None:
 
 def test_legend_names_the_marker_and_the_intent() -> None:
     text = discover.legend(make_host(16e9), "Agent")
-    assert "best fit" in text and "Agent" in text and "KV cache" in text
+    assert discover.BEST_MARK in text and "Agent" in text and "KV cache" in text

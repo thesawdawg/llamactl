@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from llamactl import config
-from llamactl.config import (Config, GatewaySettings, ModelEntry, Preset, Profile,
-                             derive_alias)
+from llamactl import cfgedit, config
+from llamactl.config import (Config, EngineSettings, GatewaySettings, ModelEntry, Preset,
+                             Profile, derive_alias)
 from llamactl.measure import Measurement
 
 LEGACY = {
@@ -27,6 +27,41 @@ def cfg_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
     monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
     return tmp_path
+
+
+def test_failed_atomic_save_preserves_previous_config(
+        cfg_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serving readers retain a complete prior config if replacement fails.
+
+    Args:
+        cfg_dir: Scratch configuration directory.
+        monkeypatch: Isolated filesystem failure injection.
+
+    Returns:
+        None.
+    """
+    cfg = Config(default_intent="chat")
+    cfg.save()
+    previous = (cfg_dir / "config.json").read_bytes()
+    cfg.default_intent = "agent"
+
+    def fail_replace(self: Path, target: Path) -> Path:
+        """Simulate a failed atomic replacement.
+
+        Args:
+            self: Temporary file path.
+            target: Destination file path.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("replacement failed")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError, match="replacement failed"):
+        cfg.save()
+    assert (cfg_dir / "config.json").read_bytes() == previous
+    assert not list(cfg_dir.glob(".config-*.tmp"))
 
 
 def _v2(cfg_dir: Path, **extra: object) -> str:
@@ -54,6 +89,24 @@ def test_defaults() -> None:
     assert cfg.gateway == GatewaySettings("127.0.0.1", 8080, "", 1, 600, False)
 
 
+def test_android_default_bin_dir(monkeypatch: pytest.MonkeyPatch, cfg_dir: Path) -> None:
+    """Use the Termux package on PATH as the default while honoring saved settings.
+
+    Args:
+        monkeypatch: Replaces platform and PATH lookups.
+        cfg_dir: Scratch configuration directory.
+    """
+    monkeypatch.setattr(config, "is_android", lambda: True)
+    monkeypatch.setattr(config.shutil, "which", lambda name: f"/termux/bin/{name}")
+    default = config._default_bin_dir()
+    assert default == Path("/termux/bin")
+    assert Config.load().bin_dir == str(default)
+    (cfg_dir / "config.json").write_text(json.dumps({"version": 3}))
+    assert Config.load().bin_dir == str(default)
+    Config(bin_dir="/custom/bin").save()
+    assert Config.load().bin_dir == "/custom/bin"
+
+
 def test_v3_round_trip(cfg_dir: Path) -> None:
     cfg = Config(bin_dir="/b", default_intent="agent", onboarded=True,
                  gateway=GatewaySettings(host="0.0.0.0", port=9000, api_key="k", models_max=2,
@@ -67,7 +120,8 @@ def test_v3_round_trip(cfg_dir: Path) -> None:
     raw = json.loads((cfg_dir / "config.json").read_text())
     assert raw["version"] == 3
     assert list(raw) == ["version", "bin_dir", "model_dirs", "headroom_pct", "gauge_interval",
-                         "default_profile", "default_intent", "models", "gateway", "onboarded"]
+                         "default_profile", "default_intent", "models", "gateway", "onboarded",
+                         "wsl_windows_ram", "guide", "agent"]
     assert raw["models"]["/m/a.gguf"]["active"] == "agent"
     assert raw["models"]["/m/a.gguf"]["presets"]["agent"]["measured"]["gen_tps"] == 41.5
     assert not (cfg_dir / "config.v2.bak.json").exists()   # nothing to back up
@@ -145,6 +199,49 @@ def test_roundtrip_of_migrated_config_is_stable(cfg_dir: Path) -> None:
     first = Config.load()
     first.save()
     assert Config.load() == first
+
+
+def test_engines_round_trip(cfg_dir: Path) -> None:
+    """``engines`` blocks parse tolerantly and generic entries come back verbatim."""
+    generic = [{"name": "hipfire", "command": ["hipfire", "serve", "{model}", "--port", "{port}"],
+                "health": "/v1/models", "caps": ["chat"], "models_dir": "~/.hipfire/models"}]
+    cfg = Config(engines={"ollama": EngineSettings(enabled=False, url="http://x:11434")},
+                 generic_engines=generic)
+    cfg.save()
+    raw = json.loads((cfg_dir / "config.json").read_text())
+    assert raw["engines"]["generic"] == generic
+    assert raw["engines"]["ollama"]["enabled"] is False
+    back = Config.load()
+    assert back == cfg
+    assert back.engines["ollama"].url == "http://x:11434" and back.generic_engines == generic
+
+
+def test_engines_parsing_tolerates_junk() -> None:
+    cfg = Config.from_dict({"version": 3, "engines": {
+        "ollama": {"enabled": "false", "url": "u", "extra": 1},
+        "bad": "not a dict", 3: {},
+        "generic": [{"name": "g"}, "not a dict", {"name": "h"}]}})
+    assert cfg.engines["ollama"].enabled is False and cfg.engines["ollama"].url == "u"
+    assert "bad" not in cfg.engines and 3 not in cfg.engines
+    assert cfg.generic_engines == [{"name": "g"}, {"name": "h"}]
+
+
+def test_config_without_engines_omits_the_key(cfg_dir: Path) -> None:
+    """Existing configs serialise byte-identically: no ``engines`` key when unused."""
+    Config().save()
+    assert "engines" not in json.loads((cfg_dir / "config.json").read_text())
+
+
+def test_gateway_evict(cfg_dir: Path) -> None:
+    """``gateway.evict`` accepts owned|any|never and falls back to ``owned``."""
+    assert GatewaySettings().evict == "owned"
+    assert GatewaySettings.from_dict({"evict": "any"}).evict == "any"
+    assert GatewaySettings.from_dict({"evict": "bogus"}).evict == "owned"
+    cfg = Config()
+    cfgedit.apply(cfg, [("gateway.evict", "never")])
+    assert cfg.gateway.evict == "never"
+    with pytest.raises(cfgedit.ConfigError):
+        cfgedit.apply(cfg, [("gateway.evict", "everything")])
 
 
 def test_is_set_and_merged() -> None:
@@ -252,9 +349,10 @@ def test_session_default_state_dir_is_a_temp_dir_not_the_real_one() -> None:
     """The conftest session fixture keeps un-isolated tests away from ~/.config/llamactl."""
     assert config.CONFIG_DIR != Path.home() / ".config" / "llamactl"
     assert config.CONFIG_DIR.name.startswith("llamactl-test-home-")
-    from llamactl import calibration, gateway, gguf, hf, sessions
+    from llamactl import calibration, credentials, gateway, gguf, hf, sessions
     for mod, name in ((gguf, "CACHE_FILE"), (calibration, "TUNING_FILE"), (gateway, "STATE_FILE"),
-                      (gateway, "PRESETS_FILE"), (sessions, "STATE_FILE"), (hf, "TOKEN_FILE")):
+                      (gateway, "PRESETS_FILE"), (sessions, "STATE_FILE"), (hf, "TOKEN_FILE"),
+                      (credentials, "SECRETS_FILE")):
         assert getattr(mod, name).parent == config.CONFIG_DIR, f"{mod.__name__}.{name}"
     assert config.LOG_DIR.parent == config.CONFIG_DIR
 

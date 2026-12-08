@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Usage · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/usage.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to usage</a>
+  <div class="app">
+    <!-- shell -->
+    <main id="main" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">Operate</p>
+          <h1>Usage</h1>
+          <p class="lede">What the gateway served, from its recorded request metrics — the same numbers as <code>llamactl stats</code>.</p>
+        </div>
+        <div class="page-actions">
+          <div class="segmented" role="group" aria-label="Period" id="period">
+            <button type="button" data-days="1" aria-pressed="false">24 h</button>
+            <button type="button" data-days="7" aria-pressed="true">7 days</button>
+            <button type="button" data-days="30" aria-pressed="false">30 days</button>
+            <button type="button" data-days="0" aria-pressed="false">All</button>
+          </div>
+        </div>
+      </header>
+      <noscript><p class="notice">Enable JavaScript to view usage.</p></noscript>
+      <div id="usage-notice" class="mb"></div>
+      <p id="usage-status" class="status-line" role="status">Loading usage…</p>
+
+      <div class="stack-lg">
+        <div class="stats" id="usage-kpis"></div>
+        <div class="grid grid-2">
+          <section class="card" aria-labelledby="daily-requests"><div class="card-head"><h2 id="daily-requests">Requests per day</h2>
+            <div class="legend"><span>requests</span><span class="err">HTTP errors</span></div></div>
+            <div id="chart-requests"></div></section>
+          <section class="card" aria-labelledby="daily-tokens"><div class="card-head"><h2 id="daily-tokens">Tokens per day</h2>
+            <div class="legend"><span class="alt">total tokens</span></div></div>
+            <div id="chart-tokens"></div></section>
+        </div>
+        <section class="card flush" aria-labelledby="groups-heading">
+          <div class="card-head">
+            <h2 id="groups-heading">Breakdown</h2>
+            <div class="segmented" role="group" aria-label="Group by" id="group-by">
+              <button type="button" data-by="model" aria-pressed="true">Model</button>
+              <button type="button" data-by="user" aria-pressed="false">User</button>
+              <button type="button" data-by="day" aria-pressed="false">Day</button>
+              <button type="button" data-by="endpoint" aria-pressed="false">Endpoint</button>
+              <button type="button" data-by="engine" aria-pressed="false">Engine</button>
+            </div>
+          </div>
+          <div id="groups" class="table-wrap"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

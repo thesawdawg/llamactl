@@ -1,13 +1,16 @@
 """Pilot tests: the shell, the Home view and the Serving view (fake gateway, sessions and runner)."""
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from textual.widgets import DataTable, Input, OptionList, Static
 
-from fakes import FakeGateway, FakeRunner, FakeStore, plain, runner_factory, wait_for
+from fakes import (FakeGateway, FakeRunner, FakeStore, FakeSupport, plain, runner_factory,
+                   wait_for)
 from llamactl.app import LlamaCtl, ServingChanged
 from llamactl.config import Config, Preset, Profile
 from llamactl.gateway import FAILED, LOADED, UNLOADED, GatewayError
@@ -18,7 +21,8 @@ from llamactl.serving import gather
 from llamactl.sessions import Session
 
 SIZE = (140, 45)
-VIEW_KEYS = {"1": "home", "2": "models", "3": "serving", "4": "discover", "5": "settings"}
+VIEW_KEYS = {"1": "home", "2": "models", "3": "serving", "4": "usage", "5": "discover",
+             "6": "settings"}
 
 
 def make_app(env: SimpleNamespace, *, running: bool = False, store: FakeStore | None = None,
@@ -28,6 +32,7 @@ def make_app(env: SimpleNamespace, *, running: bool = False, store: FakeStore | 
     config is the environment's."""
     gw = gateway or FakeGateway(env.cfg, running=running)
     kw.setdefault("health", lambda url: "ready")
+    kw.setdefault("support", FakeSupport())
     return LlamaCtl(cfg=env.cfg, gateway=gw, store=store or FakeStore(),
                     runner_factory=runner_factory(runner or FakeRunner()),
                     build=lambda: "b1", **kw)
@@ -36,6 +41,23 @@ def make_app(env: SimpleNamespace, *, running: bool = False, store: FakeStore | 
 def current(app: LlamaCtl) -> str:
     """Id of the visible view."""
     return app.current_view
+
+
+def test_app_constructs_with_real_gateway_while_one_runs(ui_env: SimpleNamespace) -> None:
+    """The app's blocked callback must answer while the real Gateway initializes.
+
+    Regression: `Gateway.__init__` runs `pending_changes()` -> `_saved_presets()` ->
+    `blocked_map`, which reads `self.infos` — it must be set before the gateway is built.
+
+    Args:
+        ui_env: Isolated config/model environment fixture.
+    """
+    from llamactl.gateway import Gateway, GatewayState
+    GatewayState(os.getpid(), "http://127.0.0.1:1", "/tmp/gw.log", 1.0).save()
+    app = LlamaCtl(cfg=ui_env.cfg, health=lambda url: "ready",
+                   support=FakeSupport(), build=lambda: "b1")
+    assert isinstance(app.gateway, Gateway)
+    assert app.gateway.running
 
 
 def add_preset(env: SimpleNamespace, path: Path, source: str = "edited", name: str = "chat",
@@ -112,6 +134,98 @@ async def test_home_empty_states(ui_env: SimpleNamespace) -> None:
         assert steps.option_count == 1                       # no models found
         assert "No models found" in str(steps.get_option_at_index(0).prompt)
         assert "CUDA0" in plain(home.query_one("#hw_card", Static))
+
+
+async def test_hardware_details_toggle_tabs_and_wrapping(
+        ui_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep advanced facts reachable at 60 columns with close and WSL copy actions.
+
+    Args:
+        ui_env: Isolated fake application environment.
+        monkeypatch: Scoped WSL detection replacement.
+
+    Returns:
+        None.
+    """
+    from textual.containers import VerticalScroll
+    from textual.app import ComposeResult
+    from textual.events import Mount
+    from textual.widgets import Button, Label, TabbedContent
+
+    from llamactl import network
+    from llamactl.hardware import GiB
+    from llamactl.screens.hardware import HardwareDetails
+    from llamactl.views.home import HomeView
+
+    class SnapshotApp(LlamaCtl):
+        """Mount Home without background detection or unrelated views."""
+
+        def compose(self) -> ComposeResult:
+            """Compose only the view and its status targets.
+
+            Returns:
+                Widgets needed for the Home details interaction.
+            """
+            self.views["home"] = HomeView()
+            yield self.views["home"]
+            yield Label("", id="status")
+            yield Label("", id="gwstate")
+
+        def on_mount(self, event: Mount) -> None:
+            """Initialize status widgets without starting services.
+
+            Args:
+                event: Mount event whose inherited service handler is suppressed.
+
+            Returns:
+                None.
+            """
+            event.prevent_default()
+            self._status = self.query_one("#status", Label)
+            self._gwstate = self.query_one("#gwstate", Label)
+
+    app = SnapshotApp(cfg=ui_env.cfg, gateway=FakeGateway(ui_env.cfg),
+                      store=FakeStore(), support=FakeSupport(), build=lambda: "b1")
+    app.host = ui_env.host
+    async with app.run_test(size=(60, 20)) as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(network, "wsl_mode", lambda: "wsl2")
+        app.cfg.wsl_windows_ram = 32 * GiB
+        app.build = "build-" + "x" * 180
+        copied: list[str] = []
+        monkeypatch.setattr(app, "copy_to_clipboard", copied.append)
+        home = app.views["home"]
+        home.render_hardware()
+        assert "How a plan selects" not in plain(home.query_one("#hw_card", Static))
+        home.query_one("#hardware_details").scroll_visible(animate=False)
+        await pilot.pause()
+        await pilot.click("#hardware_details")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, HardwareDetails))
+        tabs = app.screen.query_one(TabbedContent)
+        assert tabs.active == "hardware_resources"
+        assert app.screen.query_one("#hardware_resources VerticalScroll").max_scroll_x == 0
+        tabs.active = "hardware_estimates"
+        await pilot.pause()
+        assert app.screen.query_one("#hardware_estimates VerticalScroll").max_scroll_x == 0
+        assert "not whole tuning runs" in " ".join(
+            plain(w) for w in app.screen.query("#hardware_estimates Static"))
+        tabs.active = "hardware_runtime"
+        await pilot.pause()
+        assert app.build in " ".join(
+            plain(w) for w in app.screen.query("#hardware_runtime Static"))
+        assert app.screen.query_one("#hardware_runtime VerticalScroll").max_scroll_x == 0
+        close = app.screen.query_one("#hardware_close", Button)
+        assert close.region.bottom <= app.size.height
+        await pilot.click("#hardware_copy_wsl")
+        assert copied and "[wsl2]" in copied[0]
+        await pilot.press("h")
+        assert not isinstance(app.screen, HardwareDetails)
+        await pilot.press("h")
+        assert isinstance(app.screen, HardwareDetails)
+        await pilot.press("escape")
+        await pilot.click("#hardware_details")
+        await pilot.click("#hardware_close")
+        assert not isinstance(app.screen, HardwareDetails)
 
 
 async def test_enter_on_no_models_suggestion_opens_discover(ui_env: SimpleNamespace) -> None:
@@ -256,7 +370,7 @@ async def test_serving_view_shows_gateway_models_and_sessions(ui_env: SimpleName
         assert rows["gw:alpha@agent"][1] == "failed (exit 1)"
         assert rows["s:beta-9001"][:3] == ["beta", "crashed", "standalone"]   # pid 0 is not alive
         assert rows["s:beta-9001"][3:6] == ["-", "-", "-"]                   # no usage sampled
-        assert rows["s:beta-9001"][7] == "1m"
+        assert rows["s:beta-9001"][8] == "1m"
 
 
 async def test_serving_state_changes_update_rows_in_place(ui_env: SimpleNamespace) -> None:
@@ -457,3 +571,41 @@ async def test_ini_rendering_error_while_reloading_is_a_message(ui_env: SimpleNa
         assert await wait_for(pilot, lambda: app.snapshot is not None)
         app.presets_changed()
         assert await wait_for(pilot, lambda: "bare token" in plain(app._status))
+
+
+async def test_engines_screen_install_flow(ui_env: SimpleNamespace,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """`e` on Home opens Engines; `i` plans and asks to confirm — all faked."""
+    from llamactl import engines as engines_mod, installer
+    from llamactl.engines import EngineStatus
+    from llamactl.engines.recipes import RECIPES
+    from llamactl.screens.engines import EnginesScreen
+
+    st = EngineStatus("llamacpp", "llama.cpp", True, True,
+                      SimpleNamespace(version="b12443"), False, ())
+    monkeypatch.setattr(engines_mod, "detect_all", lambda cfg: [st])
+    monkeypatch.setattr(installer, "installed_versions", lambda name: [])
+    monkeypatch.setattr(installer, "engine_source", lambda name, cfg: "user")
+    monkeypatch.setattr(installer, "newest_version", lambda *a: "b12444")
+    monkeypatch.setattr(installer, "default_backend", lambda *a: "cpu")
+    plan = installer.InstallPlan(RECIPES["llamacpp"], "b12444", "release", "cpu")
+    monkeypatch.setattr(installer, "plan_install",
+                        lambda *a, **kw: plan)
+    ran: list[bool] = []
+    monkeypatch.setattr(installer, "execute",
+                        lambda *a, **kw: ran.append(True))
+
+    app = make_app(ui_env)
+    async with app.run_test(size=SIZE) as pilot:
+        assert await wait_for(pilot, lambda: app.snapshot is not None)
+        app.views["home"].focus()
+        await pilot.press("e")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, EnginesScreen))
+        assert await wait_for(
+            pilot, lambda: "llama.cpp" in str(
+                app.screen.query_one(DataTable).get_row_at(0)[0]))
+        await pilot.press("i")
+        assert await wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert "b12444" in app.screen.prompt
+        await pilot.press("y")
+        assert await wait_for(pilot, lambda: ran == [True])

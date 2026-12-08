@@ -97,6 +97,46 @@ def test_backend_of() -> None:
     assert hardware.backend_of("CUDA12") == "cuda" and hardware.backend_of("Metal") == "metal"
 
 
+def test_snapdragon_device_sessions_keep_distinct_ids() -> None:
+    """Preserve Hexagon virtual and grouped device IDs exactly as llama-server emits them."""
+    listed = hardware.parse_devices(
+        "Available devices:\n  HTP0:0: Hexagon (2048 MiB, 2048 MiB free)\n"
+        "  HTP0:1: Hexagon (2048 MiB, 2048 MiB free)\n"
+        "  HTP1[0,1]: Hexagon group (2048 MiB, 2048 MiB free)\n")
+    assert [(d.id, d.name, d.backend) for d in listed] == [
+        ("HTP0:0", "Hexagon", "htp"), ("HTP0:1", "Hexagon", "htp"),
+        ("HTP1[0,1]", "Hexagon group", "htp"),
+    ]
+    host = Host(gpus=listed, android=True, android_optimized=True)
+    assert host.for_android_devices("HTP1[0,1],HTP0:0").gpus == [listed[2], listed[0]]
+
+
+def test_device_probe_distinguishes_empty_list_from_backend_failure() -> None:
+    """Show successful CPU-only probes, timeouts and backend failures separately."""
+    clock = Clock()
+    empty = hardware.detect("/cpu", FakeRunner(server="Available devices:\n  (none)"), clock)
+    assert not empty.gpus and empty.device_probe.status == "empty"
+    timeout = hardware.detect("/slow", FakeRunner(server=subprocess.TimeoutExpired("llama", 20)), clock)
+    assert timeout.device_probe.status == "timeout"
+
+    def run(argv: list[str], **kwargs: object) -> SimpleNamespace:
+        """Simulate a failed backend start with its diagnostic on stderr.
+
+        Args:
+            argv: Command line.
+            **kwargs: Subprocess options.
+
+        Returns:
+            The fake result.
+        """
+        if argv[0] == "nvidia-smi":
+            return proc()
+        return SimpleNamespace(returncode=1, stdout="", stderr="OpenCL driver failed to load\n")
+
+    failed = hardware.detect("/bad", run, clock)
+    assert failed.device_probe == hardware.DeviceProbe("error", "--list-devices exited 1 (OpenCL driver failed to load)")
+
+
 def test_list_devices_reads_stderr_too() -> None:
     run = lambda argv, **kw: proc("", REAL)
     assert hardware.list_devices("/b", run)[0].id == "CUDA0"
@@ -260,3 +300,118 @@ def test_macos_readings() -> None:
     assert (name, cores) == ("Apple M2", 8)
     assert hardware.read_memory(run, "win32") == (0, 0)
     assert hardware.read_cpu(run, "win32")[0] == ""
+
+
+@pytest.mark.parametrize("platform", ["android", "linux"])
+def test_termux_detects_arm_hardware(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    """Detect RAM, ARM cores and a shared Adreno GPU on current and older Termux Python.
+
+    Args:
+        monkeypatch: Replaces platform, procfs and CPU queries with Android readings.
+        platform: Platform name reported by the Android Python build.
+    """
+    monkeypatch.setattr(hardware.sys, "platform", platform)
+    if platform == "linux":
+        monkeypatch.setattr(hardware.sys, "getandroidapilevel", lambda: 24, raising=False)
+    monkeypatch.setattr(hardware.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(hardware.os, "uname", lambda: SimpleNamespace(machine="aarch64"))
+    monkeypatch.setattr(hardware.os, "sched_getaffinity", lambda _: {2, 3, 4, 5})
+    procfs = {"/proc/cpuinfo": "processor: 0\nCPU implementer: 0x51\n",
+              "/proc/meminfo": "MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n",
+              **{f"/sys/devices/system/cpu/cpu{cpu}/cpu_capacity": str(capacity)
+                 for cpu, capacity in ((2, 350), (3, 350), (4, 1024), (5, 1024))}}
+    monkeypatch.setattr(hardware.Path, "read_text", lambda path: procfs[str(path)])
+
+    def run(argv: list[str], **kw: object) -> SimpleNamespace:
+        """Return an Android SoC property or llama-server's offload listing.
+
+        Args:
+            argv: Command line.
+            **kw: Subprocess options.
+
+        Returns:
+            The corresponding fake completed process.
+        """
+        if argv == ["/system/bin/getprop", "ro.soc.model"]:
+            return proc("SM8750\n")
+        assert argv == ["/termux/bin/llama-server", "--list-devices"]
+        return proc("Available devices:\n  GPUOpenCL: Adreno (TM) 830 (8192 MiB, 4096 MiB free)\n")
+
+    clock = Clock()
+    host = hardware.detect("/termux/bin", run, clock)
+    assert (host.cpu_name, host.cpu_threads, host.cpu_cores) == ("SM8750", 8, 8)
+    assert (host.ram_total, host.ram_free) == (8192 * MiB, 4096 * MiB)
+    assert host.gpus == [Device.of("GPUOpenCL", "Adreno (TM) 830", 8192 * MiB, 4096 * MiB)]
+    assert host.unified and host.android and not host.android_optimized
+    assert (host.cpu_available, host.cpu_performance) == (4, 2)
+    procfs["/proc/meminfo"] = "MemTotal: 8388608 kB\nMemAvailable: 0 kB\n"
+    refreshed = hardware.refresh(host, "/termux/bin", run, clock)
+    assert refreshed.unified and refreshed.ram_free == 0
+
+
+@pytest.mark.parametrize(("termux_var", "release", "getprop", "expected"), [
+    ("TERMUX_VERSION", "6.1.90", False, True),
+    ("TERMUX_APP__APP_VERSION_NAME", "6.1.90", False, True),
+    ("", "6.1.90-android14-12-g1234567", False, True),
+    ("", "6.1.90", True, True),
+    ("", "6.1.90-generic", False, False),
+])
+def test_android_platform_from_linux_runtime(monkeypatch: pytest.MonkeyPatch, termux_var: str,
+                                             release: str, getprop: bool, expected: bool) -> None:
+    """Recognize Android signals when Python reports Linux and has no Android API hook.
+
+    Args:
+        monkeypatch: Controls Python, Termux, kernel and filesystem signals.
+        termux_var: Termux version environment variable, when present.
+        release: Simulated kernel release string.
+        getprop: Whether Android's system executable is visible to the process.
+        expected: Expected Android detection result.
+    """
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
+    monkeypatch.delattr(hardware.sys, "getandroidapilevel", raising=False)
+    for name in ("TERMUX_VERSION", "TERMUX_APP__APP_VERSION_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    if termux_var:
+        monkeypatch.setenv(termux_var, "0.118.3")
+    monkeypatch.setattr(hardware.os, "uname", lambda: SimpleNamespace(release=release))
+    monkeypatch.setattr(hardware.Path, "is_file", lambda path: getprop and str(path) == "/system/bin/getprop")
+    assert hardware.is_android() is expected
+
+
+def test_android_without_procfs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fall back to libc RAM and the architecture when Android probes are restricted.
+
+    Args:
+        monkeypatch: Replaces procfs and system calls with restricted Android readings.
+    """
+    def denied(*args: object, **kwargs: object) -> str:
+        """Raise a permission error for an unavailable Android probe.
+
+        Args:
+            *args: Ignored positional arguments.
+            **kwargs: Ignored keyword arguments.
+
+        Raises:
+            PermissionError: Always.
+        """
+        raise PermissionError
+
+    values = {"SC_PAGESIZE": 16384, "SC_PHYS_PAGES": 524288, "SC_AVPHYS_PAGES": 65536}
+    monkeypatch.setattr(hardware.Path, "read_text", denied)
+    monkeypatch.setattr(hardware.os, "sysconf", values.__getitem__)
+    monkeypatch.setattr(hardware.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(hardware.os, "uname", lambda: SimpleNamespace(machine="aarch64"))
+    assert hardware.read_memory(platform="android") == (8192 * MiB, 1024 * MiB)
+    assert hardware.read_cpu(denied, "android") == ("aarch64", 4, 4)
+    values["SC_PHYS_PAGES"] = -1
+    assert hardware.read_memory(platform="android") == (0, 0)
+
+
+def test_wsl_advice_suggests_leaving_room_for_windows() -> None:
+    """WSL sees 23.5 GiB of a 32 GiB machine: suggest 28 GiB (Windows keeps 4)."""
+    host = Host(ram_total=int(23.5 * hardware.GiB), cpu_threads=8)
+    advice = hardware.wsl_advice(host, 32 * hardware.GiB)
+    assert advice is not None and advice.suggested_gib == 28 and advice.worth
+    assert "memory=28GB" in advice.snippet
+    assert hardware.wsl_advice(host, None) is None
+    assert hardware.wsl_advice(host, 0) is None

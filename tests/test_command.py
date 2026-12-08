@@ -9,8 +9,8 @@ from llamactl.config import Config, Profile
 MODEL = "/models/m.gguf"
 
 
-def argv(prof: Profile, port: int = 8080) -> list[str]:
-    return build_command(Config(bin_dir="/bin"), MODEL, prof, port)
+def argv(prof: Profile, port: int = 8080, engine: str = "llamacpp") -> list[str]:
+    return build_command(Config(bin_dir="/bin"), MODEL, prof, port, engine=engine)
 
 
 def test_default_server_shape() -> None:
@@ -84,10 +84,11 @@ def test_bool_handling_is_generic() -> None:
     """Default-off BOOLs emit their flag when True; default-on BOOLs emit the negation when False."""
     from llamactl import schema
     for s in schema.SETTINGS:
-        if s.kind != schema.Kind.BOOL:
+        if s.kind != schema.Kind.BOOL or not s.flag:
             continue
         flipped = not s.default
-        cmd = argv(Profile(**{s.key: flipped}))
+        engine = next(iter(s.engines)) if s.engines else "llamacpp"
+        cmd = argv(Profile(**{s.key: flipped}), engine=engine)
         want = s.negate_flag if s.default else s.flag
         assert want and want in cmd
         assert (s.flag if s.default else s.negate_flag) not in cmd
@@ -142,9 +143,10 @@ def test_preset_items_keys_come_from_the_registry() -> None:
     every = Profile(**{s.key: (not s.default if s.kind == schema.Kind.BOOL else
                                (s.choices[-1] if s.choices else
                                 ("x" if s.kind in (schema.Kind.STR, schema.Kind.PATH) else 7)))
-                       for s in schema.SETTINGS if s.key != "extra_args"})
+                       for s in schema.SETTINGS if s.key not in ("extra_args", "cpu_only")})
     keys = [k for k, _ in preset_items(every)]
-    want = [s.preset_key for s in schema.SETTINGS if s.preset_key and not s.router_owned]
+    want = [s.preset_key for s in schema.SETTINGS if s.preset_key and not s.router_owned
+            and (not s.engines or "llamacpp" in s.engines)]
     assert keys == want and len(set(keys)) == len(keys)
 
 
@@ -183,3 +185,18 @@ def test_extra_args_unmappable(extra: str, needle: str) -> None:
 def test_value_with_comment_character_is_refused() -> None:
     with pytest.raises(ValueError, match="mmproj"):
         preset_items(Profile(mmproj="/m/a#1.gguf"))
+
+
+def test_manual_expert_placement_forces_fit_off() -> None:
+    """n_cpu_moe places tensors by hand; llama.cpp's fit cannot adjust around it."""
+    cmd = argv(Profile(n_cpu_moe=5))
+    assert cmd[cmd.index("-fit") + 1] == "off" and ("fit", "off") in preset_items(
+        Profile(n_cpu_moe=5))
+
+
+def test_override_tensor_comes_before_n_cpu_moe() -> None:
+    """The first matching override wins in llama.cpp, so -ot must precede --n-cpu-moe."""
+    cmd = argv(Profile(override_tensor="ffn_down_exps=CPU", n_cpu_moe=3))
+    assert cmd.index("-ot") < cmd.index("--n-cpu-moe")
+    assert cmd[cmd.index("-ot") + 1] == "ffn_down_exps=CPU"
+    assert cmd[cmd.index("-fit") + 1] == "off"

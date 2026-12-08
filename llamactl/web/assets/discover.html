@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Discover · llamactl</title>
+  <link rel="stylesheet" href="/assets/shell.css">
+  <script src="/assets/discover.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to Discover</a>
+  <div class="app">
+    <!-- shell -->
+    <main id="main" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">Models</p>
+          <h1>Discover</h1>
+          <p class="lede">Search Hugging Face for GGUF models, see which files fit this machine, and download into your library.</p>
+        </div>
+        <div class="page-actions" id="discover-meta"></div>
+      </header>
+      <noscript><p class="notice">Enable JavaScript to search and download models.</p></noscript>
+
+      <div class="stack-lg">
+        <section class="card" aria-label="Search">
+          <form id="search-form" class="row">
+            <div class="search grow">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-4-4"/></svg>
+              <label class="sr-only" for="query">Search GGUF models on Hugging Face</label>
+              <input id="query" type="search" maxlength="100" autocomplete="off" placeholder="Search GGUF models, e.g. qwen3 8b">
+            </div>
+            <button type="submit" class="btn-primary">Search</button>
+            <div class="segmented" role="group" aria-label="Browse feeds" id="feeds">
+              <button type="button" data-feed="trending" aria-pressed="false">Trending</button>
+              <button type="button" data-feed="updated" aria-pressed="false">Updated</button>
+              <button type="button" data-feed="new" aria-pressed="false">New</button>
+            </div>
+          </form>
+        </section>
+
+        <section id="download-card" class="card glow" aria-labelledby="download-heading" hidden>
+          <div class="row-between">
+            <div><h2 id="download-heading">Download</h2><p id="download-file" class="card-sub mono"></p></div>
+            <div class="row" id="download-actions"></div>
+          </div>
+          <div id="download-progress" class="progress mt"><span></span></div>
+          <p id="download-status" class="status-line mt-sm" role="status"></p>
+        </section>
+
+        <div class="split">
+          <section class="card" aria-labelledby="repos-heading">
+            <div class="card-head"><h2 id="repos-heading">Repositories</h2><span id="repos-count" class="meta"></span></div>
+            <p id="repos-status" class="status-line" role="status">Search or pick a feed to begin.</p>
+            <ul id="repos" class="picker" aria-label="Repositories"></ul>
+          </section>
+          <section class="card flush" aria-labelledby="files-heading">
+            <div class="card-head"><div><h2 id="files-heading">Files</h2><p id="files-repo" class="card-sub">Choose a repository.</p></div></div>
+            <div id="files-legend" class="pad-x stack"></div>
+            <div id="files" class="table-wrap"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

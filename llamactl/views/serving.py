@@ -9,15 +9,17 @@ from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.widgets import DataTable, RichLog, Static
 
 from .. import actions, network
 from ..cli import tail_lines
 from ..gateway import FAILED, LOADED, LOADING, SLEEPING, UNLOADED, GatewayModel
+from ..guidance import launch_guidance, measurement_guidance, named_preset, runtime_allocation
 from ..screens.confirm import ConfirmScreen
 from ..screens.log import LogScreen
 from ..screens.prompt import PromptScreen
+from ..render import gb
 from ..serving import GW_STOPPED, ServingSnapshot, uptime
 from ..sessions import Session, probe
 from ..usage import Usage, format_cpu, format_mem
@@ -25,7 +27,8 @@ from .base import BaseView
 from .home import MODEL_STYLE
 
 COLUMNS = (("Name", "name"), ("State", "state"), ("Kind", "kind"), ("CPU", "cpu"),
-           ("RAM", "ram"), ("VRAM", "vram"), ("URL", "url"), ("Uptime", "uptime"))
+           ("RAM", "ram"), ("VRAM", "vram"), ("Footprint", "footprint"),
+           ("URL", "url"), ("Uptime", "uptime"))
 KIND_GATEWAY, KIND_STANDALONE, KIND_ATTACHED = "gateway", "standalone", "attached"
 TAIL_LINES = 80
 DETAIL_INTERVAL = 1.0           # seconds between log tail checks while the view is shown
@@ -45,6 +48,11 @@ def _usage_cells(u: Usage | None) -> tuple[str, str, str]:
     if u is None:
         return "-", "-", "-"
     return format_cpu(u.cpu_pct), format_mem(u.rss), format_mem(u.vram, u.vram_source)
+
+
+def _residency_cell(r: dict | None) -> str:
+    """``9.1 GB measured`` for a resident model's footprint, ``-`` when unknown."""
+    return f"{gb(r['vram'])} {r['source']}" if r else "-"
 
 
 class ServingView(BaseView):
@@ -70,6 +78,7 @@ class ServingView(BaseView):
         border-title-style: bold; }
     #sv_detail_box:focus-within { border: round $accent; }
     #sv_detail { height: 1fr; }
+    #sv_configuration_box { height: auto; max-height: 7; }
     """
 
     def __init__(self) -> None:
@@ -86,6 +95,8 @@ class ServingView(BaseView):
             yield DataTable(id="sv_table", cursor_type="row")
             yield Static("", id="sv_empty")
             with Vertical(id="sv_detail_box"):
+                with VerticalScroll(id="sv_configuration_box"):
+                    yield Static("", id="sv_configuration", markup=False)
                 yield RichLog(id="sv_detail", wrap=True, markup=False, highlight=False,
                               max_lines=2000)
 
@@ -124,18 +135,19 @@ class ServingView(BaseView):
             snap: Gateway and sessions now.
 
         Returns:
-            Key -> cells (name, state, kind, cpu, ram, vram, url, uptime).
+            Key -> cells (name, state, kind, cpu, ram, vram, footprint, url, uptime).
         """
         out: dict[str, tuple] = {}
         for m in snap.models or ():
             out[f"gw:{m.name}"] = (m.name, model_state_text(m), KIND_GATEWAY,
                                    *_usage_cells(snap.usage.get(f"gw:{m.name}")),
+                                   _residency_cell(snap.residency.get(m.name)),
                                    self.app.gateway_url(), "-")
         for s in snap.sessions:
             state = snap.health.get(s.id, "down")
             out[f"s:{s.id}"] = (s.name, Text(state, style=MODEL_STYLE.get(state, "")),
                                 KIND_ATTACHED if s.external else KIND_STANDALONE,
-                                *_usage_cells(snap.usage.get(f"s:{s.id}")),
+                                *_usage_cells(snap.usage.get(f"s:{s.id}")), "-",
                                 network.primary_url(s.urls) if not s.external else s.url,
                                 uptime(s.started, snap.at))
         return out
@@ -200,8 +212,8 @@ class ServingView(BaseView):
             elif snap.status.running:
                 msg = "The gateway does not answer its model list; see its log below."
             else:
-                msg = ("The gateway is stopped. Press u to start it, or Enter on a model in "
-                       "Models (2) to serve it. Press a to attach a running server.")
+                msg = ("The gateway is stopped. Press u to start it, or open a model in "
+                       "Models (2) and choose Serve saved preset. Press a to attach a running server.")
         lbl = self.query_one("#sv_empty", Static)
         lbl.update(msg)
         lbl.display = bool(msg)
@@ -292,6 +304,24 @@ class ServingView(BaseView):
     def refresh_detail(self, force: bool = False) -> None:
         """Redraw the log pane, but only when the text or the selected row changed."""
         key = self.selected_key()
+        text = "Live TPS is not sampled; displayed benchmark speeds are saved measurements."
+        if key.startswith("gw:"):
+            name = key[3:]
+            selected = named_preset(self.app.cfg, name)
+            state = self.app.gateway.state
+            section = state.effective.get(name, "") if state else ""
+            model = self.selected_model()
+            text = ((runtime_allocation(section) if model and model.state in
+                     (LOADED, LOADING, SLEEPING) else "Model is not loaded.") + "\n" + text)
+            if selected:
+                path, preset = selected
+                text += "\nSaved " + launch_guidance(preset.profile, self.app.infos.get(path))
+                text += "\n" + measurement_guidance(preset.measured)
+            if name in getattr(self.app.gateway, "pending_names", ()):
+                text += "\nSaved changes pending next load; running settings unchanged."
+        elif key.startswith("s:"):
+            text += " Standalone processes keep the settings captured at launch."
+        self.query_one("#sv_configuration", Static).update(text)
         text = self.detail_text()
         if not force and text == self._detail_text and key == self._detail_key:
             return
@@ -383,20 +413,21 @@ class ServingView(BaseView):
             return self.app.push_screen(LogScreen(snap.log, "gateway"))
         self.say("The gateway is not running; it has no log to show.")
 
-    def _target(self) -> tuple[str, str | None, bool]:
-        """(base URL, model id or None, embedding) of the highlighted row, else the gateway."""
+    def _target(self) -> tuple[str, str | None, bool, bool]:
+        """Return URL, optional model ID, embedding and decision modes for the selection."""
         s = self.selected_session()
         if s is not None:
-            return (s.url if s.external else network.primary_url(s.urls)), None, False
+            info = self.app.infos.get(s.model_files[0]) if s.model_files else None
+            return ((s.url if s.external else network.primary_url(s.urls)), None,
+                    bool(info and info.is_embedding), bool(info and info.is_decision))
         m = self.selected_model()
         url = self.app.gateway_url()
         if m is None:
-            return url, None, False
+            return url, None, False, False
         alias = m.name.split("@", 1)[0]
-        embedding = any(ent.alias == alias and p in self.app.infos
-                        and self.app.infos[p].is_embedding
-                        for p, ent in self.app.cfg.models.items())
-        return url, m.name, embedding
+        info = next((self.app.infos[p] for p, ent in self.app.cfg.models.items()
+                     if ent.alias == alias and p in self.app.infos), None)
+        return url, m.name, bool(info and info.is_embedding), bool(info and info.is_decision)
 
     def action_copy_url(self) -> None:
         """Copy the OpenAI-style base URL of the highlighted server (the gateway's for models)."""
@@ -406,10 +437,10 @@ class ServingView(BaseView):
 
     def action_copy_snippet(self) -> None:
         """Copy a curl command for the highlighted model or server."""
-        url, model, embedding = self._target()
+        url, model, embedding, decision = self._target()
         if model is None and self.selected_session() is None:
             return self.say("Select a model or server first.")
         self.app.copy_to_clipboard(actions.curl_snippet(
             url, model, api_key=bool(self.app.cfg.gateway.api_key) and model is not None,
-            embedding=embedding))
+            embedding=embedding, decision=decision))
         self.say("Copied the curl command")

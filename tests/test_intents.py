@@ -25,10 +25,15 @@ TABLE = {
     "speed": (4096, 8192, 16384, 1, "never", "avoid", {}),
     "api": (4096, 8192, 16384, 4, "if_needed", "avoid", {"metrics": True}),
     "embed": (0, 0, 0, 4, "never", "avoid", {"embedding": True}),
+    "decision": (512, 2048, 4096, 1, "never", "avoid", {}),
+    "decision-context": (1024, 8192, 16384, 1, "never", "avoid", {}),
+    "image": (0, 0, 0, 1, "never", "avoid", {}),
+    "speech": (0, 0, 0, 1, "never", "avoid", {}),
+    "transcribe": (0, 0, 0, 1, "never", "avoid", {}),
 }
 
 
-def test_six_intents_in_order() -> None:
+def test_intents_in_order() -> None:
     assert [i.key for i in intents.INTENTS] == list(TABLE)
     assert set(intents.by_key) == set(TABLE)
 

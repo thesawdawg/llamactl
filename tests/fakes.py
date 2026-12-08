@@ -14,6 +14,7 @@ from llamactl.gguf import ModelInfo
 from llamactl.hardware import Device, Host
 from llamactl.measure import Measurement
 from llamactl.sessions import Session
+from llamactl.support import ArchSupport, Support, unknown_arch
 
 URL = "http://127.0.0.1:8080"
 
@@ -76,6 +77,7 @@ class FakeGateway:
         self.calls: list[tuple] = []
         self.errors: dict[str, Exception] = {}
         self.states: dict[str, GatewayModel] = {}
+        self.chat_replies: list[dict] = []        # assistant messages `chat_message` returns
         self._running = running
         self.host_override: str | None = None
         self.bound_host = self.cfg.gateway.host      # the listen address of the running router
@@ -155,6 +157,14 @@ class FakeGateway:
         return GatewayStatus(self._running, self.listen_url, self._running and self.healthy,
                              4242 if self._running else 0,
                              self.bound_host if self._running else self.cfg.gateway.host)
+
+    def chat_message(self, model: str, messages: list[dict], *, tools: list[dict] | None = None,
+                     max_tokens: int = 4096) -> dict:
+        """The next scripted assistant message (`chat_replies`), recording the call."""
+        self.calls.append(("chat_message", model, len(messages), bool(tools)))
+        if "chat_message" in self.errors:
+            raise self.errors["chat_message"]
+        return self.chat_replies.pop(0) if self.chat_replies else {"content": "ok"}
 
     def models(self) -> list[GatewayModel]:
         """The router's models."""
@@ -249,6 +259,9 @@ class FakeStore:
 def ok(gen_tps: float = 40.0, vram: int = int(7e9)) -> Measurement:
     """A successful measurement."""
     return Measurement(ok=True, load_s=3.0, vram_used=vram, prompt_tps=900.0, gen_tps=gen_tps,
+                       effective_tps=128 / (120 / 900 + 128 / gen_tps),
+                       request_s=120 / 900 + 128 / gen_tps,
+                       prompt_tokens=120, generated_tokens=128,
                        at="2026-11-09T12:00:00+00:00", build="b1")
 
 
@@ -328,3 +341,46 @@ async def wait_for(pilot, cond: Callable[[], bool], timeout: float = 10.0,
 def plain(widget) -> str:
     """The text a Static/Label currently shows."""
     return str(widget.render())
+
+
+class FakeSupport:
+    """Stands in for `SupportChecker` in tests: every architecture is OK unless scripted.
+
+    Args:
+        statuses: Architecture name -> `ArchSupport` to return for it (others check OK).
+    """
+
+    def __init__(self, statuses: dict[str, ArchSupport] | None = None) -> None:
+        self.statuses = statuses or {}
+        self.recorded: list[tuple[str, str]] = []
+        self.refreshed: list[bool] = []
+
+    def check(self, arch: str, build: str = "") -> ArchSupport:
+        """The scripted verdict of `arch`, or `ArchSupport(arch, OK, build)`."""
+        return self.statuses.get(arch, ArchSupport(arch, Support.OK, build))
+
+    def learned(self, build: str) -> frozenset[str]:
+        """No learned failures."""
+        return frozenset()
+
+    def record_failure(self, arch: str, build: str) -> None:
+        """Remember the call (no state file)."""
+        self.recorded.append((arch, build))
+
+    def learn(self, text: str, build: str) -> None:
+        """Record the architecture `text` names as unknown, like `SupportChecker.learn`."""
+        if arch := unknown_arch(text):
+            self.record_failure(arch, build)
+
+    def upstream_names(self) -> frozenset[str] | None:
+        """No upstream list."""
+        return None
+
+    def upstream_stale(self) -> bool:
+        """Always stale, so a refresh is tried when a check blocks."""
+        return True
+
+    def refresh_upstream(self, force: bool = False) -> bool:
+        """Pretend the upstream list is fresh (no network)."""
+        self.refreshed.append(force)
+        return True
