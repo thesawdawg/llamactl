@@ -1,0 +1,3 @@
+# Wheels are built per checkout (build-wheel.sh); only this file is committed.
+*
+!.gitignore

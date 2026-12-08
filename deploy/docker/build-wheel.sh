@@ -10,4 +10,7 @@ if command -v uv >/dev/null; then
 else
     python3 -m pip wheel --no-deps --wheel-dir "$here/wheels" "$repo"
 fi
+# uv leaves its own .gitignore ("*") here; keep ours, which keeps the folder in git.
+printf '# Wheels are built per checkout (build-wheel.sh); only this file is committed.\n*\n!.gitignore\n' \
+    > "$here/wheels/.gitignore"
 ls -1 "$here"/wheels/*.whl
