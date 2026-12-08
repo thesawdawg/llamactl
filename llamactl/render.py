@@ -603,8 +603,8 @@ def render_apply(d: dict, style: Style) -> str:
     for m in d["models"]:
         ctx = f"{format_ctx(m['ctx_per_slot'])} ctx/slot" if m["ctx_per_slot"] else ""
         what = "  ".join(x for x in (m["intent"], ctx, m["verdict"], m["detail"]) if x)
-        lines.append(f"{style.paint(f'{m['status']:<8}', colour.get(m['status'], 'red'))} "
-                     f"{m['alias']:<24} {what}")
+        status = style.paint(f"{m['status']:<8}", colour.get(m["status"], "red"))
+        lines.append(f"{status} {m['alias']:<24} {what}")
     if d["pruned"]:
         lines.append(f"no longer served: {', '.join(d['pruned'])}")
     lines += [style.paint(f"! {p}", "yellow") for p in d.get("problems", [])]
