@@ -1,0 +1,6 @@
+# Host-specific: copied from the *.example files on each host.
+.env
+models.toml
+models/
+llamactl-data/
+wheels/*.whl

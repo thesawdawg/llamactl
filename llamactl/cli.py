@@ -15,8 +15,10 @@ import argparse
 import getpass
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
 from contextlib import suppress
@@ -28,8 +30,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence, TextIO
 
 from . import (actions, advisor, cfgedit, engines as engines_mod,
-               gateway as gateway_mod, hardware, hub as hub_mod, installer, intents,
-               library, metrics as metrics_mod, network, planner, render, report,
+               gateway as gateway_mod, hardware, hf, hub as hub_mod, installer, intents,
+               library, manifest as manifest_mod, metrics as metrics_mod, network, planner,
+               render, report,
                schema, credentials, stack, support as support_mod, tuner,
                update as update_mod, usage as usage_mod)
 from .engines import recipes
@@ -38,14 +41,14 @@ from .actions import ActionError
 from .calibration import Calibration
 from .command import effective_profile
 from .config import CONFIG_FILE, PRESET_SEP, Config, EngineSettings, ModelEntry, Preset, Profile
-from .gateway import Gateway, GatewayError
+from .gateway import Gateway, GatewayError, GatewayState, looks_like_gateway
 from .adapters import resolve_loras
 from .gguf import GGUFError, ModelInfo, ModelInfoCache, read_model_info
 from .goals import TuningGoals, TuningPolicy, parse_tiers
 from .hardware import Host
 from .render import Style
 from .serving import http_health
-from .sessions import Session, SessionStore
+from .sessions import Session, SessionStore, pid_alive
 from .tuner import Runner, ServerRunner, slow_prompt_note
 
 EXIT_OK, EXIT_FAILURE, EXIT_USAGE = 0, 1, 2
@@ -1115,7 +1118,17 @@ def _serve_standalone(args: argparse.Namespace, sv: Services, path: Path, preset
 
 
 def cmd_up(args: argparse.Namespace, sv: Services) -> int:
-    """``llamactl up``: start the gateway (nothing happens when it already runs)."""
+    """``llamactl up``: start the gateway (nothing happens when it already runs).
+
+    With ``--foreground`` the command owns the gateway: it forgets a stale state file, starts
+    the router, copies its log to stdout, stops it on SIGTERM or SIGINT, and returns when the
+    router exits (for a container's main process or a service manager).
+
+    Raises:
+        UsageError: With ``--foreground`` when another live gateway is running.
+    """
+    if args.foreground:
+        return _up_foreground(args, sv)
     host = _requested_host(args)
     sv.require_binary()
     gw = sv.gateway
@@ -1133,6 +1146,148 @@ def cmd_up(args: argparse.Namespace, sv: Services) -> int:
         sv.note(f"warning: {problem}")
     _warn_exposed(sv, _gateway_host(sv), sv.cfg.gateway.api_key)
     return EXIT_OK
+
+
+def _forget_stale_gateway(sv: Services) -> None:
+    """Drop a ``gateway.json`` whose process is gone or is not a gateway any more.
+
+    Args:
+        sv: Services.
+
+    Raises:
+        UsageError: When a live gateway is recorded.
+    """
+    st = GatewayState.load()
+    if st is None:
+        return
+    mine = st.pid in (os.getpid(), os.getppid())
+    if not mine and pid_alive(st.pid) and looks_like_gateway(st.pid):
+        raise UsageError(f"a gateway already runs (pid {st.pid}); `llamactl down` stops it")
+    GatewayState.clear()
+
+
+def _copy_log(path: Path, pos: int, out: TextIO) -> int:
+    """Write what a log gained since `pos` to `out`.
+
+    Args:
+        path: The log file.
+        pos: Byte offset already copied.
+        out: Destination stream.
+
+    Returns:
+        The new offset (0 when the file shrank, so it is read again from the start).
+    """
+    try:
+        size = path.stat().st_size
+        if size < pos:
+            pos = 0
+        if size > pos:
+            with path.open("rb") as fh:
+                fh.seek(pos)
+                chunk = fh.read(size - pos)
+            out.write(chunk.decode(errors="replace"))
+            out.flush()
+            pos += len(chunk)
+    except OSError:
+        pass
+    return pos
+
+
+def _up_foreground(args: argparse.Namespace, sv: Services,
+                   stop: threading.Event | None = None) -> int:
+    """``up --foreground``: run the gateway as this process's job until a signal or its exit.
+
+    Args:
+        args: Parsed arguments (``--lan`` / ``--host``).
+        sv: Services.
+        stop: Set to stop the gateway; None installs SIGTERM / SIGINT handlers that set it.
+
+    Returns:
+        `EXIT_OK` after a requested stop, `EXIT_FAILURE` when the router exits on its own.
+
+    Raises:
+        UsageError: When another gateway is running.
+    """
+    host = _requested_host(args)
+    sv.require_binary()
+    _forget_stale_gateway(sv)
+    if stop is None:
+        stop = threading.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: stop.set())
+    gw = sv.gateway
+    st, _ = actions.ensure_gateway(gw, clock=sv.clock, sleep=sv.sleep, host=host,
+                                   learn=sv.learn_log)
+    urls = ", ".join(actions.gateway_urls(gw, host))
+    sv.note(f"gateway running at {urls} (pid {st.pid}); stops on SIGTERM or Ctrl-C")
+    for problem in gw.problems:
+        sv.note(f"warning: {problem}")
+    _warn_exposed(sv, _gateway_host(sv), sv.cfg.gateway.api_key)
+    log, pos = Path(st.log), st.log_offset
+    while not stop.is_set():
+        pos = _copy_log(log, pos, sv.out)
+        if not gw.running:
+            sv.note("error: the gateway exited; the end of its log is above")
+            return EXIT_FAILURE
+        stop.wait(FOLLOW_INTERVAL)
+    sv.note("stopping the gateway and its models")
+    gw.stop()
+    _copy_log(log, pos, sv.out)
+    return EXIT_OK
+
+
+def cmd_apply(args: argparse.Namespace, sv: Services) -> int:
+    """``llamactl apply MANIFEST``: serve exactly the models a TOML manifest lists.
+
+    Downloads missing files with ``--pull``, gives each model its alias and a planned preset
+    for its intent, saves the config, and reloads a running gateway.
+
+    Returns:
+        `EXIT_OK` when every entry was planned or kept, else `EXIT_FAILURE` (the other entries
+        are still applied).
+
+    Raises:
+        UsageError: For an invalid manifest or no models folder (nothing is changed).
+    """
+    try:
+        man = manifest_mod.load(Path(args.manifest))
+    except manifest_mod.ManifestError as e:
+        raise UsageError(str(e)) from None
+    cfg = sv.cfg
+    folder = args.dir or (cfg.model_dirs[0] if cfg.model_dirs else "")
+    if not folder:
+        raise UsageError("no models folder: set model_dirs with `llamactl config` or pass --dir")
+    models_dir = Path(folder).expanduser()
+    problems: list[str] = []
+    if args.pull:
+        shown: dict[str, int] = {}
+
+        def progress(done: int, total: int, name: str) -> None:
+            """Print each tenth of the download once."""
+            step = done * 10 // total if total else 0
+            if shown.get(name, -1) < step:
+                shown[name] = step
+                sv.note(f"  {name}: {done / 1e9:.1f} / {total / 1e9:.1f} GB")
+
+        problems = manifest_mod.pull(man, models_dir, token=hf.load_token(),
+                                     progress=progress, say=sv.note)
+    host = sv.host()
+
+    def plan(info: ModelInfo, intent: intents.Intent) -> planner.Plan:
+        """Plan an intent for a model on this host."""
+        return actions.plan_for(cfg, info, host, intent, sv.calibration,
+                                support=_support_check(sv, info))
+
+    result = manifest_mod.apply(cfg, man, models_dir, info=sv.info, plan=plan,
+                                prune=args.prune, force=args.force)
+    cfg.save()
+    if sv.gateway.running:
+        try:
+            sv.gateway.reload()
+        except GatewayError as e:
+            problems.append(f"the running gateway did not reload its presets: {e}")
+    sv.emit(args.json, result.to_dict() | {"problems": problems}, render.render_apply)
+    return EXIT_OK if result.ok and not problems else EXIT_FAILURE
 
 
 def cmd_down(args: argparse.Namespace, sv: Services) -> int:
@@ -2294,6 +2449,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_bind(sp)
     sp = add("up", cmd_up, "start the gateway")
     _add_bind(sp)
+    sp.add_argument("--foreground", action="store_true",
+                    help="run in the foreground: print the gateway log, stop it on SIGTERM or "
+                         "Ctrl-C, exit when it exits (containers and service managers)")
+    sp = add("apply", cmd_apply, "serve the models a TOML manifest lists, planned for this host",
+             json_out=True)
+    sp.add_argument("manifest", metavar="MANIFEST", help="TOML file of [[model]] entries")
+    sp.add_argument("--pull", action="store_true",
+                    help="download missing files of entries that name a Hugging Face repo")
+    sp.add_argument("--prune", action="store_true",
+                    help="serve only the manifest: other models and presets lose their presets")
+    sp.add_argument("--force", action="store_true",
+                    help="replace tuned or hand-edited presets with fresh estimates")
+    sp.add_argument("--dir", metavar="FOLDER",
+                    help="folder of the model files (default: the first of model_dirs)")
     add("down", cmd_down, "stop the gateway")
     sp = add("config", cmd_config, "show or change gateway and planning settings", json_out=True)
     sp.add_argument("pairs", nargs="*", metavar="KEY=VALUE",

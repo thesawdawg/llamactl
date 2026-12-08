@@ -417,6 +417,26 @@ def parse_models(payload: Any) -> list[GatewayModel]:
 
 # --------------------------------------------------------------------------- process control
 
+def looks_like_gateway(pid: int) -> bool:
+    """Whether a live process id still belongs to a llamactl gateway.
+
+    A state file can outlive its gateway (a container restart, a reboot) and its pid can be
+    reused by an unrelated process. On Linux the command line tells them apart; elsewhere
+    the pid is trusted.
+
+    Args:
+        pid: Process id from ``gateway.json``.
+
+    Returns:
+        False when the process's command line names neither llamactl nor llama.cpp.
+    """
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return True
+    return b"llama" in cmdline
+
+
 def terminate_group(pid: int, timeout: float = STOP_TIMEOUT,
                sleep: Callable[[float], None] = time.sleep) -> None:
     """Stop a process group: SIGTERM, then SIGKILL after `timeout` seconds.

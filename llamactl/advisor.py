@@ -174,7 +174,7 @@ def build_messages(cfg: Config, info: ModelInfo, host: Host, intent: intents.Int
         "editable": {
             "profile_keys": sorted(schema.by_key),
             "goals_keys": sorted(GOALS_KINDS),
-            "config_keys": sorted(cfgedit.names()),
+            "config_keys": sorted(set(cfgedit.names()) - {"bin_dir", "model_dirs"}),
         },
         "current_config": {k: v for k, v in cfgedit.show(cfg).items() if k != "urls"},
     }
@@ -386,7 +386,7 @@ def validate(data: dict, cfg: Config, *, tool_log: tuple[str, ...] = (),
         except (ValueError, TypeError, OverflowError) as e:
             rejected.append(f"goals.{key}={value!r}: {e}")
     for key, value in (data.get("config") or {}).items():
-        entry = cfgedit.KEYS.get(key)
+        entry = cfgedit.KEYS.get(key) if key not in ("bin_dir", "model_dirs") else None
         if entry is None:
             rejected.append(f"config.{key}={value!r}: unknown setting")
             continue

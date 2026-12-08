@@ -588,6 +588,29 @@ def render_stack_presets(d: dict, style: Style) -> str:
     return "\n".join(lines)
 
 
+def render_apply(d: dict, style: Style) -> str:
+    """Text for ``llamactl apply``: one line per manifest model, then pruned models and problems.
+
+    Args:
+        d: `manifest.Report.to_dict` plus ``problems``.
+        style: Colour settings.
+
+    Returns:
+        The lines.
+    """
+    colour = {"ok": "green", "kept": "green", "warning": "yellow"}
+    lines = []
+    for m in d["models"]:
+        ctx = f"{format_ctx(m['ctx_per_slot'])} ctx/slot" if m["ctx_per_slot"] else ""
+        what = "  ".join(x for x in (m["intent"], ctx, m["verdict"], m["detail"]) if x)
+        lines.append(f"{style.paint(f'{m['status']:<8}', colour.get(m['status'], 'red'))} "
+                     f"{m['alias']:<24} {what}")
+    if d["pruned"]:
+        lines.append(f"no longer served: {', '.join(d['pruned'])}")
+    lines += [style.paint(f"! {p}", "yellow") for p in d.get("problems", [])]
+    return "\n".join(lines) if lines else "the manifest lists no models"
+
+
 def render_config(d: dict, style: Style) -> str:
     """Text for ``llamactl config``: the settings, where clients connect, and any warning.
 
@@ -608,6 +631,8 @@ def render_config(d: dict, style: Style) -> str:
             ("gateway.metrics_users", "true" if g["metrics_users"] else "false"),
             ("gateway.metrics_exclude", g["metrics_exclude"] or "(none)"),
             ("gateway.evict", g["evict"]),
+            ("bin_dir", d.get("bin_dir", "")),
+            ("model_dirs", ", ".join(d.get("model_dirs", [])) or "(none)"),
             ("default_intent", d["default_intent"]), ("headroom_pct", str(d["headroom_pct"])),
             ("android.optimize", "true" if d.get("android", {}).get("optimize") else "false"),
             ("guide.model", d.get("guide", {}).get("model") or "(off)")]

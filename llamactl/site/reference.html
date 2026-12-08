@@ -184,11 +184,27 @@
 
       <h3 id="cmd-up"><code>up</code> / <code>down</code> — the gateway</h3>
       <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
-<pre><code><span class="p">$ </span>llamactl up [--lan | --host ADDR]
+<pre><code><span class="p">$ </span>llamactl up [--lan | --host ADDR] [--foreground]
 <span class="p">$ </span>llamactl down</code></pre></div>
       <p><code>up</code> writes <code>gateway.ini</code> and launches the router-mode gateway
       detached; <code>down</code> stops it and its loaded models — standalone servers keep
-      running. Both are idempotent.</p>
+      running. Both are idempotent. <code>--foreground</code> makes <code>up</code> the
+      gateway's owner for containers and service managers: it drops a stale
+      <code>gateway.json</code>, copies the gateway log to stdout, stops the gateway on SIGTERM
+      or Ctrl-C and exits non-zero if the gateway dies. <code>/health</code> answers without the
+      API key.</p>
+
+      <h3 id="cmd-apply"><code>apply</code> — serve a manifest</h3>
+      <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
+<pre><code><span class="p">$ </span>llamactl apply MANIFEST [--pull] [--prune] [--force] [--dir FOLDER] [--json]</code></pre></div>
+      <p>Reads a TOML file of <code>[[model]]</code> tables (<code>alias</code>, <code>file</code>,
+      optional <code>repo</code>, <code>intent</code>, <code>mmproj</code>, <code>settings</code>),
+      validates all of it first, then gives each model its alias and an active preset planned
+      for this host. <code>--pull</code> downloads missing files (and the other parts of a split
+      model) from the entry's Hugging Face <code>repo</code>; <code>--prune</code> removes the
+      presets of everything the manifest does not list; tuned or edited presets are kept unless
+      <code>--force</code>. A running gateway reloads. Exit status 1 when an entry is missing,
+      failed or does not fit.</p>
 
       <h3 id="cmd-config"><code>config</code> — show/change settings</h3>
       <div class="term"><div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="term-title">synopsis</span></div>
@@ -303,6 +319,8 @@
       <div class="table-wrap"><table>
         <thead><tr><th>Key</th><th>Type / values</th><th>Default</th><th>Gateway restart?</th></tr></thead>
         <tbody>
+          <tr><td><code>bin_dir</code></td><td>folder holding <code>llama-server</code></td><td><code>~/llama.cpp/build/bin</code></td><td>yes</td></tr>
+          <tr><td><code>model_dirs</code></td><td>absolute folders, comma-separated</td><td><code>~/models</code></td><td>—</td></tr>
           <tr><td><code>gateway.host</code></td><td><code>local</code> (127.0.0.1), <code>lan</code> (0.0.0.0), or an address</td><td><code>127.0.0.1</code></td><td>yes</td></tr>
           <tr><td><code>gateway.port</code></td><td>int 1–65535</td><td><code>8080</code></td><td>yes</td></tr>
           <tr><td><code>gateway.api_key</code></td><td>string (empty = no key)</td><td><code>""</code></td><td>yes</td></tr>
@@ -332,8 +350,7 @@
           <tr><td><code>generic_engines</code></td><td>list</td><td><code>[]</code></td><td>Verbatim extra engine entries (config.json only)</td></tr>
         </tbody></table></div>
       <p>Other <code>Config</code> fields (not <code>config</code>-settable):
-      <code>bin_dir</code> (default <code>~/llama.cpp/build/bin</code>),
-      <code>model_dirs</code> (default <code>~/models</code>), <code>default_profile</code>,
+      <code>default_profile</code>,
       per-model <code>models</code>, <code>gauge_interval</code>, <code>onboarded</code>,
       <code>wsl_windows_ram</code>, <code>stack</code>, <code>stacks</code>,
       <code>active_stack</code>, <code>tui_engine</code> (<code>""</code> = ask) and per-engine

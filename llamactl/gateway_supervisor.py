@@ -32,6 +32,8 @@ from .gateway import FAILED, LOADED, LOADING, SLEEPING, UNLOADED, Gateway, Gatew
 from .gguf import ModelInfoCache, read_model_info
 from .metrics import MetricsLog, RequestRecord, UsageSniffer, excluded, new_record
 
+# Answered without the API key, like llama-server does, so health checks need no secret.
+PUBLIC_PATHS = frozenset({"/health", "/v1/health"})
 HOP_HEADERS = frozenset({"connection", "keep-alive", "proxy-authenticate",
                          "proxy-authorization", "te", "trailer", "transfer-encoding",
                          "upgrade", "host", "x-llamactl-control"})
@@ -470,7 +472,8 @@ class SupervisorHandler(BaseHTTPRequestHandler):
             None.
         """
         self.response_started = False
-        if not self._authorized():
+        if not self._authorized() and not (self.command in ("GET", "HEAD")
+                                           and urlsplit(self.path).path in PUBLIC_PATHS):
             return self._json(401, {"error": "invalid API key"})
         rec: RequestRecord | None = None
         started = time.monotonic()
