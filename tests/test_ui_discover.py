@@ -278,6 +278,9 @@ async def test_whats_new_lists_fitting_repos_and_opens_the_pick_in_discover(
         assert await wait_for(pilot, lambda: app.host.ram_total > 0)
         app.screen.set_focus(None)
         await pilot.press("5")
+        # The click lands on whatever is at the button's spot, so wait until Discover is laid out.
+        new = app.views["discover"].query_one("#hf_new", Button)
+        assert await wait_for(pilot, lambda: new.region.area > 0)
         await pilot.click("#hf_new")
         assert await wait_for(pilot, lambda: isinstance(app.screen, WhatsNew))
         t = app.screen.query_one("#wn_t_updated", DataTable)

@@ -18,11 +18,35 @@ modules are not a stable library API.
 - Documentation and test changes alone do not require a release. Packaging-only
   fixes that need republication receive a new PATCH version; never reuse a PyPI version.
 
-The last published-name fix was 0.1.3; 0.2.0 is prepared and unreleased. PyPI rejected the 0.1.0, 0.1.1 and 0.1.2
+The last published-name fix was 0.1.3; 0.2.0 is dated and goes out with the first push to
+`main` that carries it (see Automatic releases). PyPI rejected the 0.1.0, 0.1.1 and 0.1.2
 wheel filenames because they had previously been used and deleted; the original
 tags remain intact. Deleted filenames cannot be reused, so rerunning those tags
 will fail again. The 0.1.0 changelog covers all 24 initial source commits and the
 packaging implementation.
+
+## Automatic releases
+
+Every push to `main` runs `.github/workflows/publish.yml`, which calls
+`python scripts/bump_version.py auto`:
+
+- If `pyproject.toml` holds a version with no tag yet (a `chore(release)` bump commit made by
+  hand), that version is released as it stands. Its changelog heading must be dated.
+- Otherwise the commits since the current version's tag choose the increment, following the
+  version policy above: a breaking change (`type!:`) is MAJOR from 1.0 and MINOR before it,
+  `feat` is MINOR and `fix` is PATCH. The workflow then runs `bump` and `tag` as below.
+- Any other commit type (`docs`, `test`, `chore`, `refactor`, …) releases nothing, so the
+  workflow's own release commit never starts another release.
+
+The workflow then validates the tag, runs the tests, builds and checks the distributions, and
+only then pushes the release commit and tag to `main` in one atomic push; if `main` moved
+meanwhile, nothing is pushed and the next push to `main` tries again. The same run publishes
+to PyPI. Pushes made with the workflow token start no other workflow, so the pushed tag does
+not publish a second time, and CI does not run on the release commit itself.
+
+To hold a release back, keep `feat` and `fix` commits off `main` (merge them together
+later). To choose the version yourself, bump it locally (below) and push the bump commit;
+pushing a `vX.Y.Z` tag by hand still publishes that tag.
 
 ## Local release helper
 
@@ -110,7 +134,8 @@ receives validated distributions via a GitHub artifact.
    contains only the intended version; stale artifacts must not be published.
 5. Commit the release changes using Conventional Commits, then create an annotated
    `vX.Y.Z` tag on that commit. The maintainer pushes the commit and tag manually;
-   the agent never pushes. No automated bump workflow writes back to the repository.
+   the agent never pushes. (Pushing to `main` without a tag also releases; see
+   Automatic releases.)
 6. The tag triggers tests, version checks, a wheel/source build and metadata checks.
    Approve deployment in the `pypi` environment if reviewers are configured.
 7. Verify PyPI installation in a fresh environment and create GitHub release notes
@@ -118,7 +143,8 @@ receives validated distributions via a GitHub artifact.
 
 The workflow is adapted from `thesawdawg/dev-setup-py`, whose PyPI project is named
 `devstuff`. Its `uv build` → artifact → Trusted Publishing structure is retained;
-its automatic push/bump and PEP 440 `.postN` tracks are intentionally not copied.
+its PEP 440 `.postN` tracks are intentionally not copied, and the automatic bump on `main`
+follows Conventional Commit types instead.
 
 ## Reproducibility and coverage
 

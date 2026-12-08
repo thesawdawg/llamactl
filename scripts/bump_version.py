@@ -1,4 +1,4 @@
-"""Prepare Semantic Version releases and create local annotated tags; never push."""
+"""Prepare Semantic Version releases and create annotated tags; never push."""
 from __future__ import annotations
 
 import argparse
@@ -12,6 +12,9 @@ try:
     from .check_release import STABLE_VERSION, check_release
 except ImportError:
     from check_release import STABLE_VERSION, check_release
+
+CONVENTIONAL = re.compile(r"([a-z]+)(?:\([^)]*\))?(!)?:\s+")
+"""A Conventional Commit subject: its type, then `!` when it breaks an interface."""
 
 
 class ReleaseHelper:
@@ -105,13 +108,64 @@ class ReleaseHelper:
                       "chore": "Maintenance", "style": "Maintenance", "revert": "Reverted"}
         for line in history.splitlines():
             sha, subject = line.split("\t", 1)
-            match = re.match(r"([a-z]+)(?:\([^)]*\))?(!)?:\s+", subject)
+            match = CONVENTIONAL.match(subject)
             category = categories.get(match.group(1), "Other") if match else "Other"
             if match and match.group(2):
                 category = "Breaking changes"
             groups.setdefault(category, []).append(f"- {subject} (`{sha}`).")
         return "\n\n".join(f"### {category}\n\n" + "\n".join(entries)
                             for category, entries in groups.items())
+
+    def release_part(self, version: str) -> str | None:
+        """Choose the increment that the commits since a release call for.
+
+        A breaking change (`!`) is major, or minor before 1.0; `feat` is minor and `fix` is
+        patch. Other types, release commits included, call for no release.
+
+        Args:
+            version: Released version whose tag is the baseline.
+
+        Returns:
+            major, minor or patch, or None when no commit calls for a release.
+
+        Raises:
+            subprocess.CalledProcessError: If the baseline tag is missing.
+        """
+        history = self.run("git", "log", "--no-merges", "--format=%s", f"v{version}..HEAD", "--")
+        parts = set()
+        for subject in history.splitlines():
+            match = CONVENTIONAL.match(subject)
+            if match is None:
+                continue
+            if match.group(2):
+                parts.add("minor" if version.startswith("0.") else "major")
+            elif match.group(1) in ("feat", "fix"):
+                parts.add("minor" if match.group(1) == "feat" else "patch")
+        return next((part for part in ("major", "minor", "patch") if part in parts), None)
+
+    def auto(self) -> str | None:
+        """Release HEAD if it holds something new, as the publish workflow does on main.
+
+        A version with no tag yet (raised by a bump commit) is tagged as it stands. Otherwise
+        the commits since its tag choose the increment, which is bumped, committed and tagged.
+
+        Args:
+            None.
+
+        Returns:
+            The tag created on HEAD, or None when nothing calls for a release.
+
+        Raises:
+            ValueError: If release files, notes or the changelog are invalid.
+            subprocess.CalledProcessError: If uv or git fails.
+        """
+        version = self.version()
+        if self.run("git", "tag", "--list", f"v{version}"):
+            part = self.release_part(version)
+            if part is None:
+                return None
+            self.bump(part)
+        return self.tag()
 
     def bump(self, part: str) -> str:
         """Generate commit notes, preserve Unreleased notes and update release files.
@@ -209,9 +263,14 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("bump").add_argument("part", choices=("patch", "minor", "major"))
     commands.add_parser("tag")
+    commands.add_parser("auto", help="bump and tag only if commits since the last release call for it")
     args = parser.parse_args()
     helper = ReleaseHelper(Path(__file__).resolve().parents[1])
     try:
+        if args.command == "auto":
+            # Only the tag goes to stdout, for the publish workflow to read.
+            print(helper.auto() or "")
+            return
         result = helper.bump(args.part) if args.command == "bump" else helper.tag()
     except (ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release operation failed: {error}\n")

@@ -1,7 +1,12 @@
 name: Publish to PyPI
 
+# A push to main releases it when its commits call for one (see docs/RELEASING.md): the
+# version is bumped and tagged here, tested and built, and only then are the release commit
+# and tag pushed. A tag pushed by hand publishes that tag as before. Pushes made with the
+# workflow token start no other workflow, so the pushed tag does not publish twice.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
 
 permissions:
@@ -14,26 +19,60 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          fetch-depth: 0
+          persist-credentials: ${{ github.ref_type == 'branch' }}
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.11"
+      - name: Choose the release
+        id: release
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tag=$(python scripts/bump_version.py auto)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -z "$tag" ]; then
+            echo "No feat, fix or breaking commit since the last release, and no new version: nothing to publish."
+          fi
       - name: Validate release tag and changelog
+        if: steps.release.outputs.tag != ''
         run: python scripts/check_release.py "$RELEASE_TAG"
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
       - name: Install test dependencies
+        if: steps.release.outputs.tag != ''
         run: uv sync --locked --extra dev
       - name: Run tests
+        if: steps.release.outputs.tag != ''
         run: uv run --locked pytest -q
       - name: Build wheel and source distribution
+        if: steps.release.outputs.tag != ''
         run: uv build
       - name: Check distribution metadata
+        if: steps.release.outputs.tag != ''
         run: uvx --from twine twine check --strict dist/*
+      - name: Push the release commit and tag
+        if: steps.release.outputs.tag != '' && github.ref_type == 'branch'
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        # Atomic: if main moved meanwhile, neither goes up and the next push to main retries.
+        run: git push --atomic origin HEAD:main "$RELEASE_TAG"
       - uses: actions/upload-artifact@v4
+        if: steps.release.outputs.tag != ''
         with:
           name: dist
           path: dist/*
@@ -41,6 +80,7 @@ jobs:
 
   publish:
     needs: build
+    if: needs.build.outputs.tag != ''
     runs-on: ubuntu-latest
     environment:
       name: pypi
