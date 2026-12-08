@@ -372,3 +372,55 @@ def test_bump_lock_failure_no_commit(release_repo: ReleaseHelper, monkeypatch: p
         release_repo.bump("patch")
     assert original("git", "rev-parse", "HEAD") == head
     assert original("git", "diff", "--cached", "--name-only") == ""
+
+
+@pytest.mark.parametrize("subjects,expected", [
+    (["docs: explain", "test: cover", "chore(release): bump version to 0.1.0"], None),
+    (["docs: explain", "fix: restore focus"], "v0.1.1"),
+    (["fix: restore focus", "feat(ui): add selector"], "v0.2.0"),
+    (["refactor!: replace config"], "v0.2.0"),
+])
+def test_auto_releases_only_for_feat_fix_or_breaking(
+        release_repo: ReleaseHelper, monkeypatch: pytest.MonkeyPatch,
+        subjects: list[str], expected: str | None) -> None:
+    """Bump and tag on main only when a commit since the last tag calls for a release.
+
+    Args:
+        release_repo: Isolated repository helper, at a tagged 0.1.0.
+        monkeypatch: Pytest patch utility.
+        subjects: Commit subjects made after the tag.
+        expected: The tag that auto should create, or None.
+
+    Returns:
+        None.
+    """
+    original = release_repo.run
+    original("git", "tag", "-a", "v0.1.0", "-m", "Release 0.1.0")
+    for subject in subjects:
+        original("git", "commit", "--allow-empty", "-qm", subject)
+    monkeypatch.setattr(release_repo, "run", lambda *args: "" if args[0] == "uv" else original(*args))
+    assert release_repo.auto() == expected
+    tags = original("git", "tag", "--list", "--points-at", "HEAD").splitlines()
+    assert tags == ([expected] if expected else [])
+    if expected:
+        assert release_repo.version() == expected[1:]
+        assert original("git", "log", "-1", "--format=%s") == f"chore(release): bump version to {expected[1:]}"
+
+
+def test_auto_tags_a_bumped_version_as_it_stands(
+        release_repo: ReleaseHelper, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tag a version raised by a bump commit without bumping it again.
+
+    Args:
+        release_repo: Isolated repository helper whose 0.1.0 has no tag yet.
+        monkeypatch: Pytest patch utility.
+
+    Returns:
+        None.
+    """
+    original = release_repo.run
+    head = original("git", "rev-parse", "HEAD")
+    monkeypatch.setattr(release_repo, "run", lambda *args: "" if args[0] == "uv" else original(*args))
+    assert release_repo.auto() == "v0.1.0"
+    assert original("git", "rev-parse", "v0.1.0^{commit}") == head
+    assert release_repo.version() == "0.1.0"
