@@ -1,6 +1,7 @@
 """Native decision profiles and latency search over isolated files and fake HTTP."""
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,7 +103,9 @@ class DecisionHTTP:
                     "answers": {"route": {"choice": "technical", "probabilities": {
                         key: float("nan") if self.invalid else 1 / len(criteria)
                         for key in criteria}}}}
-        return httpx.Response(200, json=data)
+        # Serialize with the stdlib so NaN reaches the client, as a real server can send it;
+        # httpx's json= refuses NaN before llamactl ever sees it.
+        return httpx.Response(200, content=json.dumps(data))
 
 
 def test_native_suite_has_no_generation_and_reports_actual_latency() -> None:

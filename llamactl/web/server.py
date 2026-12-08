@@ -63,9 +63,10 @@ def render_shell(route: str) -> str:
         Sidebar HTML with the live status placeholders `common.js` fills in.
     """
     groups = []
+    current = ' aria-current="page"'
     for title, links in _NAV:
         items = "".join(
-            f'<li><a href="{href}"{" aria-current=\"page\"" if href == route else ""}>'
+            f'<li><a href="{href}"{current if href == route else ""}>'
             f'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{icon}"/></svg>'
             f"<span>{escape(label)}</span></a></li>" for href, label, icon in links)
         groups.append(f'<p class="nav-group">{escape(title)}</p><ul>{items}</ul>')
