@@ -6,6 +6,8 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 ### Added
 
 - Intent levels are editable per host: context min / target / max per slot, slots, KV cache
@@ -24,6 +26,16 @@ there are no earlier tagged releases. Commit entries retain their original subje
 - The gateway answers `/health` without the API key, as llama-server does, so health checks
   need no secret. Every other path still requires it.
 - `llamactl config` reports only the settings whose value actually changed.
+
+### Added
+
+- feat: make intent levels editable per host (`6fcf75d`).
+- feat: add apply manifests and a foreground gateway for headless hosts (`c71d489`).
+
+### Fixed
+
+- fix: keep the docker wheels folder in git (`545c3c0`).
+- fix: avoid nested f-string quotes that break Python 3.11 (`83777e1`).
 
 ## [0.2.0] - 2026-12-08
 
@@ -286,9 +298,10 @@ profile editing, Hugging Face downloads, server sessions, logs and chat integrat
 
 - chore: initial import of llamactl TUI and redesign spec ([`cb1089e`](https://github.com/thesawdawg/llamactl/commit/cb1089e36e23655c937d1de54df2b674b87e1463)).
 
-[Unreleased]: https://github.com/thesawdawg/llamactl/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/thesawdawg/llamactl/compare/v0.3.0...HEAD
 [0.1.0]: https://github.com/thesawdawg/llamactl/releases/tag/v0.1.0
 [0.1.1]: https://github.com/thesawdawg/llamactl/compare/v0.1.0...v0.1.1
 [0.1.2]: https://github.com/thesawdawg/llamactl/compare/v0.1.1...v0.1.2
 [0.1.3]: https://github.com/thesawdawg/llamactl/compare/v0.1.2...v0.1.3
 [0.2.0]: https://github.com/thesawdawg/llamactl/compare/v0.1.3...v0.2.0
+[0.3.0]: https://github.com/thesawdawg/llamactl/compare/v0.2.0...v0.3.0
