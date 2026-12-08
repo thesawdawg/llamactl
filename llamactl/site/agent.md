@@ -87,7 +87,7 @@ TUI or CLI exits.
 | `ls` | `models` (rows: `alias,path,size,quant,params,error,fits,support,presets` + hub fields `kind,engines,engine,caps,fit,served,paths`) |
 | `plan` | `model,intent,verdict,verdict_label,ctx_per_slot,slots,ctx_total,context_guidance,budget,memory,reasons,warnings,expert_ram,layer_gain,profile,existing_preset,command` (`--all`: `model`,`plans`) |
 | `tune` | `model,intent,ok,cancelled,message,why,baseline,best,trials,gateway_reloaded,calibration_factor,memory_calibration,saved,changes,goals,source,adjustable` |
-| `config` | `gateway{host,mode,port,api_key(masked),models_max,sleep_idle,autostart,metrics,metrics_users,metrics_exclude,evict},default_intent,headroom_pct,guide,urls,exposed,warnings,notes` (+`new_api_key` when generated) |
+| `config` | `gateway{host,mode,port,api_key(masked),models_max,sleep_idle,autostart,metrics,metrics_users,metrics_exclude,evict},default_intent,headroom_pct,guide,intents{<key>:{ctx_min,ctx_target,ctx_max,slots,kv_quant,spill,edited}},urls,exposed,warnings,notes` (+`new_api_key` when generated) |
 | `ps` | `gateway{running,url,urls,healthy,pid,uptime_s,error,models},sessions[{id,name,url,urls,pid,external,log,state,uptime_s,usage}]` |
 | `stats` | `by,days,groups[{key,requests,errors,prompt_tokens,completion_tokens,cached_tokens,total_tokens,avg_ms,gen_tps}],totals{…,users}` |
 | `engines` | `engines[{name,label,enabled,implemented,state,version,location,tier,caps,key,source,problems}]` (`versions`: `name,newest,installed[]`) |
@@ -296,10 +296,12 @@ fields are edited in the TUI Settings view or `config.json` directly.
 | `default_intent` | an intent key | `chat` | n/a |
 | `headroom_pct` | int 0–50; memory kept free when planning | `10` | n/a |
 | `guide.model` | served name of a model that proposes tune settings | `""` (off) | n/a |
+| `intent.<intent>.<level>` | per-host override of an intent's planning level: `ctx_min`, `ctx_target`, `ctx_max` (tokens per slot, `32k`, or `trained`), `slots` (1–64), `kv_quant` (`never`/`if_needed`/`prefer`), `spill` (`avoid`/`allow`); `default` drops the override; sizes must satisfy min ≤ target ≤ max | built-in table | n/a |
 
 Other `Config` fields (not `config`-settable): `bin_dir` (default
 `~/llama.cpp/build/bin`), `model_dirs` (default `~/models`), `default_profile` (a
-Profile), `models` (per-model entries), `gauge_interval` (3.0 s), `onboarded`,
+Profile), `models` (per-model entries), `intent_levels` (per-host intent overrides, set
+with `intent.<intent>.<level>`), `gauge_interval` (3.0 s), `onboarded`,
 `wsl_windows_ram`, `stack`, `stacks`, `active_stack`, `tui_engine` (`""` = ask),
 `engines` (per-engine blocks: `enabled`, `url`, `bin`, `bin_dir`, `models_dir`,
 `command`, `health`, `caps`, `env`), `generic_engines` (verbatim extra engine entries),

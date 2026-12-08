@@ -167,7 +167,7 @@ def change_tools(env: Env, hands: Hands) -> list[Tool]:
     def key_of(a: dict[str, Any]) -> cfgedit.Key:
         key = cfgedit.KEYS.get(a["key"])
         if key is None:
-            raise ToolError(f"unknown setting {a['key']!r}; settings: {', '.join(cfgedit.KEYS)}")
+            raise ToolError(f"unknown setting {a['key']!r}; settings: {', '.join(cfgedit.names())}")
         return key
 
     def config_preview(a: dict[str, Any]) -> str:

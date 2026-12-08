@@ -2297,7 +2297,7 @@ def build_parser() -> argparse.ArgumentParser:
     add("down", cmd_down, "stop the gateway")
     sp = add("config", cmd_config, "show or change gateway and planning settings", json_out=True)
     sp.add_argument("pairs", nargs="*", metavar="KEY=VALUE",
-                    help=f"settings to save ({', '.join(cfgedit.KEYS)}); "
+                    help=f"settings to save ({', '.join(cfgedit.names())}); "
                          "gateway.host also takes 'local' and 'lan'")
     sp.add_argument("--new-api-key", action="store_true",
                     help="generate a gateway API key, save it and print it once")

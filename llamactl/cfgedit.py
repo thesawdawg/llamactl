@@ -6,6 +6,7 @@ alone. Saving is the caller's job.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -129,6 +130,63 @@ class Key:
     restart: bool = False
 
 
+DEFAULT = "default"     # the value that drops an intent-level override
+
+
+def _level_parser(name: str) -> Callable[[str], Any]:
+    """A parser for one intent level; ``default`` parses to None (drop the override).
+
+    Args:
+        name: Level field (one of `intents.LEVEL_FIELDS`).
+
+    Returns:
+        The parser; it raises `ValueError` with what is expected.
+    """
+    if name in intents.CTX_FIELDS:
+        inner: Callable[[str], Any] = intents.parse_ctx
+    elif name == "slots":
+        inner = _int(1, 64)
+    else:
+        choices = intents.KV_POLICIES if name == "kv_quant" else intents.SPILL_POLICIES
+
+        def inner(text: str) -> str:
+            """Parse one of the policy names."""
+            t = text.strip().lower()
+            if t not in choices:
+                raise ValueError(f"expected one of {', '.join(choices)} or {DEFAULT}")
+            return t
+
+    def parse(text: str) -> Any:
+        """Parse the level, or ``default`` to None."""
+        return None if text.strip().lower() == DEFAULT else inner(text)
+
+    return parse
+
+
+def _level(intent: str, name: str) -> Key:
+    """A key backed by one override in ``cfg.intent_levels`` (None = the built-in default).
+
+    Args:
+        intent: Intent key.
+        name: Level field.
+
+    Returns:
+        The key ``intent.<intent>.<name>``.
+    """
+    def put(cfg: Config, value: Any) -> None:
+        """Store the override, or drop it (and an emptied intent entry) for None."""
+        levels = cfg.intent_levels.setdefault(intent, {})
+        if value is None:
+            levels.pop(name, None)
+        else:
+            levels[name] = value
+        if not levels:
+            del cfg.intent_levels[intent]
+
+    return Key(f"intent.{intent}.{name}", _level_parser(name),
+               lambda c: c.intent_levels.get(intent, {}).get(name), put)
+
+
 def _gateway(attr: str, parse: Callable[[str], Any], restart: bool = True) -> Key:
     """A key backed by a field of ``cfg.gateway``."""
     return Key(f"gateway.{attr}", parse, lambda c: getattr(c.gateway, attr),
@@ -154,7 +212,17 @@ KEYS: dict[str, Key] = {k.name: k for k in (
         lambda c, v: setattr(c, "android_optimizations", v), restart=True),
     Key("guide.model", _any, lambda c: c.guide.model,
         lambda c, v: setattr(c.guide, "model", v)),
+    *(_level(i.key, name) for i in intents.editable() for name in intents.LEVEL_FIELDS),
 )}
+
+
+def names() -> list[str]:
+    """The settings to list in help and errors, with the intent levels as one pattern.
+
+    Returns:
+        Key names, ``intent.<intent>.<level>`` standing for every intent-level key.
+    """
+    return [k for k in KEYS if not k.startswith("intent.")] + ["intent.<intent>.<level>"]
 
 
 def split_pair(text: str) -> tuple[str, str]:
@@ -171,7 +239,7 @@ def split_pair(text: str) -> tuple[str, str]:
     """
     key, eq, value = text.partition("=")
     if not eq or not key.strip():
-        raise ConfigError(f"'{text}' is not KEY=VALUE (keys: {', '.join(KEYS)})")
+        raise ConfigError(f"'{text}' is not KEY=VALUE (keys: {', '.join(names())})")
     return key.strip(), value
 
 
@@ -186,23 +254,33 @@ def apply(cfg: Config, pairs: list[tuple[str, str]]) -> list[Key]:
         The keys whose value changed, in the order given.
 
     Raises:
-        ConfigError: For an unknown key or a bad value; `cfg` is untouched then.
+        ConfigError: For an unknown key, a bad value, or intent levels that do not fit
+            together (``ctx_min <= ctx_target <= ctx_max``); `cfg` is untouched then.
     """
     parsed: list[tuple[Key, Any]] = []
     for name, text in pairs:
         key = KEYS.get(name)
         if key is None:
-            raise ConfigError(f"unknown setting '{name}' (settings: {', '.join(KEYS)})")
+            raise ConfigError(f"unknown setting '{name}' (settings: {', '.join(names())})")
         try:
             parsed.append((key, key.parse(text)))
         except ValueError as e:
             raise ConfigError(f"{name}: {e}") from None
+    levels_before = deepcopy(cfg.intent_levels)
     changed: list[Key] = []
     for key, value in parsed:
         if key.get(cfg) != value:
             key.put(cfg, value)
             if key not in changed:
                 changed.append(key)
+    if cfg.intent_levels != levels_before:
+        try:
+            for name, levels in cfg.intent_levels.items():
+                intents.with_levels(name, levels)
+        except ValueError as e:
+            cfg.intent_levels = levels_before
+            raise ConfigError(str(e)) from None
+        cfg.apply_levels()
     return changed
 
 
@@ -214,7 +292,7 @@ def show(cfg: Config) -> dict:
 
     Returns:
         A JSON-able dict: ``gateway`` (host, mode, port, api_key, models_max, sleep_idle,
-        autostart), ``default_intent``, ``headroom_pct``, ``urls`` (what clients connect to),
+        autostart), ``default_intent``, ``headroom_pct``, ``intents`` (see `levels`), ``urls`` (what clients connect to),
         ``exposed``, and ``warnings`` / ``notes`` for an exposed bind.
     """
     g = cfg.gateway
@@ -229,8 +307,31 @@ def show(cfg: Config) -> dict:
         "headroom_pct": cfg.headroom_pct,
         "android": {"optimize": cfg.android_optimizations},
         "guide": {"model": cfg.guide.model},
+        "intents": levels(cfg),
         "urls": network.client_urls(g.host, g.port),
         "exposed": network.is_exposed(g.host),
         "warnings": [warning] if warning else [],
         "notes": network.exposure_notes(g.host),
     }
+
+
+def levels(cfg: Config) -> dict[str, dict[str, Any]]:
+    """The planning levels of each editable intent, with the overridden fields named.
+
+    Args:
+        cfg: The config whose ``intent_levels`` are shown.
+
+    Returns:
+        {intent key: {level field: value, ..., "edited": [overridden fields]}}; context
+        sizes are tokens per slot, 0 meaning the model's trained context.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for base in intents.editable():
+        saved = cfg.intent_levels.get(base.key, {})
+        try:
+            intent = intents.with_levels(base.key, saved)
+        except (TypeError, ValueError):
+            intent, saved = base, {}
+        out[base.key] = {name: getattr(intent, name) for name in intents.LEVEL_FIELDS} | {
+            "edited": [name for name in intents.LEVEL_FIELDS if name in saved]}
+    return out

@@ -132,6 +132,18 @@ def no_real_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def default_intent_levels() -> Iterator[None]:
+    """Put the live intent table back to the built-in levels after each test.
+
+    A test that loads a config with ``intent_levels`` changes the module-level table.
+    """
+    yield
+    from llamactl import intents
+
+    intents.apply_levels({})
+
+
+@pytest.fixture(autouse=True)
 def quick_pilot(monkeypatch: pytest.MonkeyPatch) -> None:
     """Shorter waits where the tests would only sit through real time.
 

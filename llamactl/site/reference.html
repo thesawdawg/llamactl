@@ -316,6 +316,7 @@
           <tr><td><code>default_intent</code></td><td>an intent key</td><td><code>chat</code></td><td>—</td></tr>
           <tr><td><code>headroom_pct</code></td><td>int 0–50 — memory kept free when planning</td><td><code>10</code></td><td>—</td></tr>
           <tr><td><code>guide.model</code></td><td>served name of a model that proposes tune settings</td><td><code>""</code> (off)</td><td>—</td></tr>
+          <tr><td><code>intent.&lt;intent&gt;.&lt;level&gt;</code></td><td>per-host intent level: <code>ctx_min</code> · <code>ctx_target</code> · <code>ctx_max</code> (tokens per slot, <code>32k</code> or <code>trained</code>), <code>slots</code> 1–64, <code>kv_quant</code> (<code>never</code> · <code>if_needed</code> · <code>prefer</code>), <code>spill</code> (<code>avoid</code> · <code>allow</code>); <code>default</code> resets</td><td>built-in table</td><td>—</td></tr>
         </tbody>
       </table>
       <h3>Settings-only keys</h3>

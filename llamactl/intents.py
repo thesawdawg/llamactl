@@ -6,7 +6,8 @@ are per slot, in tokens. A value of 0 for ``ctx_min`` / ``ctx_target`` / ``ctx_m
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from .gguf import ModelInfo
@@ -18,6 +19,13 @@ KV_IF_NEEDED = "if_needed"
 KV_PREFER = "prefer"
 SPILL_AVOID = "avoid"
 SPILL_ALLOW = "allow"
+KV_POLICIES = (KV_NEVER, KV_IF_NEEDED, KV_PREFER)
+SPILL_POLICIES = (SPILL_AVOID, SPILL_ALLOW)
+
+CTX_FIELDS = ("ctx_min", "ctx_target", "ctx_max")
+# The fields of an intent a host may override (``Config.intent_levels``).
+LEVEL_FIELDS = (*CTX_FIELDS, "slots", "kv_quant", "spill")
+MIN_CTX = 256      # smallest context per slot accepted for an override
 
 
 def _generative(info: ModelInfo) -> bool:
@@ -77,7 +85,7 @@ class Intent:
     kind: str = "text"
 
 
-INTENTS: tuple[Intent, ...] = (
+DEFAULTS: tuple[Intent, ...] = (
     Intent("chat", "Chat", "interactive chat frontends",
            8192, 16384, 32768, 1, KV_IF_NEEDED, SPILL_AVOID),
     Intent("agent", "Agent", "coding agents and tool harnesses",
@@ -108,7 +116,142 @@ INTENTS: tuple[Intent, ...] = (
            lambda info: False, "transcribe"),
 )
 
+# The live table: `DEFAULTS` with the host's overrides applied by `apply_levels`. Both are
+# updated in place, so modules that imported them see the change.
+INTENTS: list[Intent] = list(DEFAULTS)
 by_key: dict[str, Intent] = {i.key: i for i in INTENTS}
+default_by_key: dict[str, Intent] = {i.key: i for i in DEFAULTS}
+
+
+def editable() -> tuple[Intent, ...]:
+    """The intents whose levels a host may override: the planner's text intents.
+
+    Returns:
+        The default intents of kind "text", in table order.
+    """
+    return tuple(i for i in DEFAULTS if i.kind == "text")
+
+
+def parse_ctx(text: str) -> int:
+    """Parse a context size: tokens, ``32k`` (x1024), or ``trained`` / 0 for the trained context.
+
+    Args:
+        text: As typed.
+
+    Returns:
+        Tokens per slot; 0 means the model's trained context.
+
+    Raises:
+        ValueError: When the text is none of those, or is below `MIN_CTX`.
+    """
+    t = text.strip().lower().replace("_", "")
+    if t in ("trained", "0"):
+        return TRAINED
+    scale = 1024 if t.endswith("k") else 1
+    try:
+        n = int(t[:-1] if scale > 1 else t) * scale
+    except ValueError:
+        raise ValueError("expected tokens (e.g. 32768 or 32k) or 'trained'") from None
+    if n < MIN_CTX:
+        raise ValueError(f"expected at least {MIN_CTX} tokens, or 'trained'")
+    return n
+
+
+def format_ctx(n: int) -> str:
+    """Show a context size the way `parse_ctx` reads it back.
+
+    Args:
+        n: Tokens per slot; 0 is the trained context.
+
+    Returns:
+        ``trained``, ``32k`` for whole multiples of 1024, else the number.
+    """
+    if n == TRAINED:
+        return "trained"
+    return f"{n // 1024}k" if n % 1024 == 0 else str(n)
+
+
+def check(intent: Intent) -> None:
+    """Validate an intent's levels.
+
+    Args:
+        intent: The intent, possibly with overrides.
+
+    Raises:
+        ValueError: When a level is out of range or the context sizes are out of order
+            (``ctx_min <= ctx_target <= ctx_max``, where 0 / trained counts as the largest).
+    """
+    for name in CTX_FIELDS:
+        n = getattr(intent, name)
+        if not isinstance(n, int) or isinstance(n, bool) or (n != TRAINED and n < MIN_CTX):
+            raise ValueError(f"{name} must be 'trained' or at least {MIN_CTX} tokens")
+    if not isinstance(intent.slots, int) or isinstance(intent.slots, bool) or \
+            not 1 <= intent.slots <= 64:
+        raise ValueError("slots must be a whole number from 1 to 64")
+    if intent.kv_quant not in KV_POLICIES:
+        raise ValueError(f"kv_quant must be one of {', '.join(KV_POLICIES)}")
+    if intent.spill not in SPILL_POLICIES:
+        raise ValueError(f"spill must be one of {', '.join(SPILL_POLICIES)}")
+    lo, mid, hi = (getattr(intent, f) or float("inf") for f in CTX_FIELDS)
+    if not lo <= mid <= hi:
+        raise ValueError("context sizes must satisfy ctx_min <= ctx_target <= ctx_max "
+                         "(trained counts as the largest)")
+
+
+def with_levels(key: str, levels: Mapping[str, Any]) -> Intent:
+    """A default intent with overrides applied and checked.
+
+    Args:
+        key: Intent key; must be one of `editable`.
+        levels: Field name to value; unknown fields are an error.
+
+    Returns:
+        The overridden intent.
+
+    Raises:
+        ValueError: For an intent that is not editable, an unknown field or a bad level.
+    """
+    base = default_by_key.get(key)
+    if base is None or base.kind != "text":
+        raise ValueError(f"'{key}' has no editable levels "
+                         f"(intents: {', '.join(i.key for i in editable())})")
+    unknown = set(levels) - set(LEVEL_FIELDS)
+    if unknown:
+        raise ValueError(f"{key}: unknown level {', '.join(sorted(unknown))} "
+                         f"(levels: {', '.join(LEVEL_FIELDS)})")
+    intent = replace(base, **levels)
+    try:
+        check(intent)
+    except ValueError as e:
+        raise ValueError(f"{key}: {e}") from None
+    return intent
+
+
+def apply_levels(levels: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """Make the live table the defaults with a host's overrides applied.
+
+    An intent whose overrides are invalid (a hand-edited config) keeps its defaults.
+
+    Args:
+        levels: Intent key to {field: value}, as in ``Config.intent_levels``.
+
+    Returns:
+        One message per intent whose overrides were ignored.
+    """
+    problems: list[str] = []
+    table: list[Intent] = []
+    for base in DEFAULTS:
+        intent = base
+        if levels.get(base.key):
+            try:
+                intent = with_levels(base.key, levels[base.key])
+            except (TypeError, ValueError) as e:
+                problems.append(str(e))
+        table.append(intent)
+    INTENTS[:] = table
+    by_key.clear()
+    by_key.update((i.key, i) for i in table)
+    return problems
 
 
 def applicable(info: ModelInfo) -> tuple[Intent, ...]:

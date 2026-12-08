@@ -617,6 +617,8 @@ class Config:
     engines: dict[str, EngineSettings] = field(default_factory=dict)   # named engine blocks
     generic_engines: list[dict] = field(default_factory=list)          # verbatim, phase 44
     android_optimizations: bool = False
+    # Per-host overrides of the intent table: {intent key: {level field: value}}.
+    intent_levels: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Config":
@@ -625,7 +627,8 @@ class Config:
         A v2 (or unversioned) file carries ``profiles[path]``; each becomes the model's
         "custom" preset (source "edited") and the active one. Such a file counts as onboarded
         (in memory only) when it has model presets or a non-default ``bin_dir`` /
-        ``model_dirs``. Unknown keys are ignored.
+        ``model_dirs``. Unknown keys are ignored. The file's ``intent_levels`` become the
+        live intent table (see `apply_levels`).
 
         Args:
             raw: Parsed config.json.
@@ -663,7 +666,11 @@ class Config:
             generic_engines=[e for e in generic
                              if isinstance(e, dict)] if isinstance(generic, list) else [],
             android_optimizations=raw.get("android_optimizations") is True,
+            intent_levels={k: dict(v) for k, v in (raw.get("intent_levels") or {}).items()
+                           if isinstance(k, str) and isinstance(v, dict) and v}
+            if isinstance(raw.get("intent_levels"), dict) else {},
         )
+        cfg.apply_levels()
         if cfg.stack is not None and cfg.stack not in cfg.stacks.values():
             # A pre-presets stack becomes the "default" preset so it can be run.
             cfg.stacks.setdefault("default", cfg.stack)
@@ -692,7 +699,9 @@ class Config:
     def load(cls) -> "Config":
         """Load config from disk, falling back to defaults."""
         if not CONFIG_FILE.exists():
-            return cls()
+            cfg = cls()
+            cfg.apply_levels()
+            return cfg
         return cls.from_dict(json.loads(CONFIG_FILE.read_text()))
 
     def to_dict(self) -> dict:
@@ -717,7 +726,18 @@ class Config:
           | ({"theme": self.theme} if self.theme != "signal" else {}) \
           | ({"tui_engine": self.tui_engine} if self.tui_engine else {}) \
           | ({"engines": self._engines_dict()} if self.engines or self.generic_engines else {}) \
-          | ({"android_optimizations": True} if self.android_optimizations else {})
+          | ({"android_optimizations": True} if self.android_optimizations else {}) \
+          | ({"intent_levels": {k: dict(v) for k, v in self.intent_levels.items() if v}}
+             if any(self.intent_levels.values()) else {})
+
+    def apply_levels(self) -> list[str]:
+        """Make this config's ``intent_levels`` the live intent table used for planning.
+
+        Returns:
+            One message per intent whose saved overrides are invalid and were ignored.
+        """
+        from . import intents      # intents -> gguf -> config: import late to avoid a cycle
+        return intents.apply_levels(self.intent_levels)
 
     def planning_host(self, host: Host) -> Host:
         """Apply the user's Android preference to a hardware snapshot.
