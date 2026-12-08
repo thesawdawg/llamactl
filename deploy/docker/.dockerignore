@@ -1,0 +1,6 @@
+models/
+llamactl-data/
+.env
+models.toml
+*.example*
+README.md

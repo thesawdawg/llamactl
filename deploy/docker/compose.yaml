@@ -1,0 +1,38 @@
+# llamactl worker node. Host-specific values live in .env (copy .env.example) and the model
+# list in models.toml (copy models.example.toml); this file is the same on every host.
+services:
+  llamactl:
+    image: ${IMAGE:-llamactl-worker:latest}
+    build:
+      context: .
+      args:
+        CUDA_ARCHS: ${CUDA_ARCHS:-86;89}
+        LLAMA_CPP_COMMIT: ${LLAMA_CPP_COMMIT:-5fc4f3c}
+        LLAMACTL_SPEC: ${LLAMACTL_SPEC:-llama-tui}
+    ports:
+      - "${PUBLISH_ADDR:-0.0.0.0}:${GATEWAY_PORT:-11434}:${GATEWAY_PORT:-11434}"
+    volumes:
+      - ${MODELS_PATH:-./models}:/models                    # GGUF files (downloads land here)
+      - ${DATA_PATH:-./llamactl-data}:/data/llamactl        # config, presets, tuning history, logs
+      - ./models.toml:/etc/llamactl/models.toml:ro          # what this node serves
+    environment:
+      GATEWAY_PORT: ${GATEWAY_PORT:-11434}
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
+      GATEWAY_MODELS_MAX: ${GATEWAY_MODELS_MAX:-1}
+      GATEWAY_SLEEP_IDLE: ${GATEWAY_SLEEP_IDLE:-600}
+      DEFAULT_INTENT: ${DEFAULT_INTENT:-chat}
+      INTENT_LEVELS: ${INTENT_LEVELS:-}
+      PULL_ON_BOOT: ${PULL_ON_BOOT:-false}
+      PRUNE: ${PRUNE:-true}
+      PRELOAD: ${PRELOAD:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    # Stopping unloads every model; give large ones time before Docker kills the container.
+    stop_grace_period: 60s
+    restart: unless-stopped

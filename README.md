@@ -376,7 +376,8 @@ stem. Commands that print data accept `--json`. Exit codes: 0 success, 1 runtime
 | `llamactl plan MODEL [--for INTENT] [--all] [--save [--force]]` | show the plan and reasons; changes nothing unless `--save` |
 | `llamactl tune MODEL [--for INTENT] [--trials N] [--cpu-only] [--force] [--min-effective-tps TPS] [--min-prompt-tps TPS] [--min-gen-tps TPS] [--max-context TOKENS] [--benchmark {quick,normal,full}] [--set KEY=VALUE] [--keep-cache] [--keep-placement] [--keep-threads] [--guide \| --no-guide] [--run] [--yes]` | measure and compare a candidate; save it after acceptance |
 | `llamactl serve MODEL [--for INTENT] [--engine E] [--standalone [--port P]] [--lan \| --host ADDR] [--no-wait] [--no-activate]` | create a preset if missing, then serve it |
-| `llamactl up [--lan \| --host ADDR]` / `llamactl down` | start / stop the gateway |
+| `llamactl up [--lan \| --host ADDR] [--foreground]` / `llamactl down` | start / stop the gateway; `--foreground` runs it as this process (containers, service managers) |
+| `llamactl apply MANIFEST [--pull] [--prune] [--force] [--dir FOLDER]` | serve the models a TOML manifest lists, planned for this host; `--pull` downloads missing files from Hugging Face |
 | `llamactl config [KEY=VALUE ...] [--new-api-key]` | show or change the gateway and planning settings |
 | `llamactl ps` | gateway models and standalone servers with state, CPU, RAM and VRAM |
 | `llamactl stats [--since DAYS] [--by user\|model\|day\|endpoint\|engine]` | request usage the gateway recorded (tokens per user, model, day, endpoint or engine) |
@@ -680,8 +681,8 @@ preset editor.
   one is running.
 
 `llamactl config` shows and changes `gateway.host`, `gateway.port`, `gateway.api_key`,
-`gateway.models_max`, `gateway.sleep_idle`, `gateway.autostart`, `default_intent` and
-`headroom_pct`. All `KEY=VALUE` pairs are checked before any is saved. Gateway settings except
+`gateway.models_max`, `gateway.sleep_idle`, `gateway.autostart`, `bin_dir`, `model_dirs`
+(comma-separated), `default_intent` and `headroom_pct`. All `KEY=VALUE` pairs are checked before any is saved. Gateway settings except
 `autostart` reach a running gateway only after `down` and `up`.
 
 The intent levels (what `chat`, `agent`, `context`, ... plan for) ship tuned for a 16 GB GPU.
@@ -694,7 +695,19 @@ the built-in value. For example, on a 48 GB card:
 llamactl config intent.agent.ctx_target=128k intent.agent.ctx_max=256k intent.chat.ctx_target=32k intent.chat.ctx_max=64k
 ```
 
-Settings has the same table under "Intent levels". New levels apply to future plans; saved
+Settings has the same table under "Intent levels".
+
+### Headless hosts and Docker
+
+A node that only serves (no TUI) is driven by three commands: `llamactl config` for the
+settings, `llamactl apply models.toml` for what to serve, and `llamactl up --foreground` to
+run the gateway as the main process. `apply` reads a TOML manifest of `[[model]]` entries
+(`alias`, `file`, optional `repo`, `intent`, `mmproj`, `settings`), downloads missing files with
+`--pull`, gives each model its alias and a preset planned for this host, and with `--prune`
+serves nothing else. Tuned presets are kept. `up --foreground` prints the gateway log, stops
+the gateway on SIGTERM and exits when it exits; `/health` answers without the API key.
+[`deploy/docker`](deploy/docker/README.md) packages this as a CUDA image with a compose file
+and a fleet deployment guide. New levels apply to future plans; saved
 presets keep their settings until you plan them again.
 
 ## The TUI

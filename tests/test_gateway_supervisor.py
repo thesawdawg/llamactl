@@ -203,6 +203,15 @@ class StreamingBackend(BaseHTTPRequestHandler):
             *args: Formatting values.
         """
 
+    def do_GET(self) -> None:
+        """Answer health checks like llama-server's router."""
+        body = b'{"status":"ok"}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self) -> None:
         """Return a byte-for-byte SSE payload from the fake private router."""
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -228,6 +237,8 @@ def test_proxy_streams_and_authenticates_before_loading(controller_env: SimpleNa
             with httpx.Client(base_url=url) as client:
                 denied = client.post("/completion", json={"model": "qwen3-8b"})
                 assert denied.status_code == 401
+                assert client.get("/health").status_code == 200     # health needs no key
+                assert client.get("/v1/models").status_code == 401
                 assert controller_env.router.states["qwen3-8b"] == "unloaded"
                 client.headers["Authorization"] = "Bearer api-secret"
                 # JSON is recognized independently of Content-Type capitalization/presence.

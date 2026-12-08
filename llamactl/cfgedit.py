@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from . import intents, metrics, network
@@ -78,6 +79,30 @@ def _intent(text: str) -> str:
     if t not in intents.by_key:
         raise ValueError(f"expected one of {', '.join(intents.by_key)}")
     return t
+
+
+def _bin_dir(text: str) -> str:
+    """Parse a llama.cpp binary folder: it must hold ``llama-server``.
+
+    Raises:
+        ValueError: When it does not.
+    """
+    folder = Path(text.strip()).expanduser()
+    if not (folder / "llama-server").is_file():
+        raise ValueError(f"no llama-server in {folder}")
+    return str(folder)
+
+
+def _dirs(text: str) -> list[str]:
+    """Parse a comma-separated list of absolute model folders (they need not exist yet).
+
+    Raises:
+        ValueError: When the list is empty or a folder is not an absolute path.
+    """
+    items = [str(Path(s.strip()).expanduser()) for s in text.split(",") if s.strip()]
+    if not items or not all(Path(s).is_absolute() for s in items):
+        raise ValueError("expected absolute folders, comma-separated")
+    return list(dict.fromkeys(items))
 
 
 def _any(text: str) -> str:
@@ -204,6 +229,10 @@ KEYS: dict[str, Key] = {k.name: k for k in (
     _gateway("metrics_users", _bool, restart=False),
     _gateway("metrics_exclude", _exclude, restart=False),
     _gateway("evict", _evict, restart=False),
+    Key("bin_dir", _bin_dir, lambda c: c.bin_dir, lambda c, v: setattr(c, "bin_dir", v),
+        restart=True),
+    Key("model_dirs", _dirs, lambda c: list(c.model_dirs),
+        lambda c, v: setattr(c, "model_dirs", v)),
     Key("default_intent", _intent, lambda c: c.default_intent,
         lambda c, v: setattr(c, "default_intent", v)),
     Key("headroom_pct", _int(0, 50), lambda c: c.headroom_pct,
@@ -267,12 +296,12 @@ def apply(cfg: Config, pairs: list[tuple[str, str]]) -> list[Key]:
         except ValueError as e:
             raise ConfigError(f"{name}: {e}") from None
     levels_before = deepcopy(cfg.intent_levels)
-    changed: list[Key] = []
+    before = {key.name: deepcopy(key.get(cfg)) for key, _ in parsed}
     for key, value in parsed:
         if key.get(cfg) != value:
             key.put(cfg, value)
-            if key not in changed:
-                changed.append(key)
+    changed = list({key.name: key for key, _ in parsed
+                    if key.get(cfg) != before[key.name]}.values())
     if cfg.intent_levels != levels_before:
         try:
             for name, levels in cfg.intent_levels.items():
@@ -292,7 +321,7 @@ def show(cfg: Config) -> dict:
 
     Returns:
         A JSON-able dict: ``gateway`` (host, mode, port, api_key, models_max, sleep_idle,
-        autostart), ``default_intent``, ``headroom_pct``, ``intents`` (see `levels`), ``urls`` (what clients connect to),
+        autostart), ``bin_dir``, ``model_dirs``, ``default_intent``, ``headroom_pct``, ``intents`` (see `levels`), ``urls`` (what clients connect to),
         ``exposed``, and ``warnings`` / ``notes`` for an exposed bind.
     """
     g = cfg.gateway
@@ -303,6 +332,8 @@ def show(cfg: Config) -> dict:
                     "sleep_idle": g.sleep_idle, "autostart": g.autostart,
                     "metrics": g.metrics, "metrics_users": g.metrics_users,
                     "metrics_exclude": g.metrics_exclude, "evict": g.evict},
+        "bin_dir": cfg.bin_dir,
+        "model_dirs": list(cfg.model_dirs),
         "default_intent": cfg.default_intent,
         "headroom_pct": cfg.headroom_pct,
         "android": {"optimize": cfg.android_optimizations},

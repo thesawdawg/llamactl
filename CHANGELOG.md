@@ -12,6 +12,18 @@ there are no earlier tagged releases. Commit entries retain their original subje
   and spill policy for each intent, in Settings ("Intent levels") or with
   `llamactl config intent.<intent>.<level>=VALUE` (`default` resets). Saved in
   `intent_levels`; only values that differ from the built-in table are stored.
+- Headless hosts: `llamactl apply MANIFEST` serves the models a TOML manifest lists (aliases,
+  intents, vision projectors, fixed settings), with `--pull` to download missing files from
+  Hugging Face and `--prune` to serve nothing else; `llamactl up --foreground` runs the
+  gateway as the main process (log on stdout, clean stop on SIGTERM, stale state dropped).
+- `bin_dir` and `model_dirs` are settable with `llamactl config`.
+- `deploy/docker`: a CUDA worker image, compose file and fleet deployment guide.
+
+### Changed
+
+- The gateway answers `/health` without the API key, as llama-server does, so health checks
+  need no secret. Every other path still requires it.
+- `llamactl config` reports only the settings whose value actually changed.
 
 ## [0.2.0] - 2026-12-08
 
