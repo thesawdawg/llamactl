@@ -408,7 +408,20 @@ class ModelsView(BaseView):
 
     @on(DataTable.RowHighlighted, "#intent_table")
     def _intent_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        """The intent cursor moved: actions now apply to that intent."""
+        """The intent cursor moved: actions now apply to that intent.
+
+        Filling the table highlights its first row before `update_detail` moves the cursor to
+        the model's intent, and that first message can arrive after the move. A message for a
+        row the cursor has already left is stale and ignored.
+
+        Args:
+            event: The highlight posted by the intent table.
+
+        Returns:
+            None.
+        """
+        if event.cursor_row != event.data_table.cursor_row:
+            return
         if event.row_key is not None and event.row_key.value != self._intent:
             self._intent = str(event.row_key.value)
             self._show_intent()

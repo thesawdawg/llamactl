@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from textual.widgets import Button, Select, Static
+from textual.widgets import Button, DataTable, Select, Static
 
 from fakes import FakeGateway, FakeStore, plain, wait_for
 from llamactl.config import Config, Preset, Profile
@@ -86,6 +86,10 @@ async def test_detail_has_one_row_per_intent_with_measured_speed(ui_env: SimpleN
         assert rows["api"][2].endswith("x4")
         assert " / " in rows["agent"][4]
         assert mv.selected_intent() == "agent"                       # the active preset's intent
+        # the first row's highlight from filling the table can arrive after the move: ignored
+        it.post_message(DataTable.RowHighlighted(it, 0, it.coordinate_to_cell_key((0, 0)).row_key))
+        await pilot.pause()
+        assert mv.selected_intent() == "agent"
         assert "Preset command (agent)" in plain(mv.query_one("#m_command", Static))
         assert "llama-server" in plain(mv.query_one("#m_command", Static))
         # moving to another intent shows its plan
