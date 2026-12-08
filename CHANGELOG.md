@@ -6,6 +6,13 @@ there are no earlier tagged releases. Commit entries retain their original subje
 
 ## [Unreleased]
 
+### Added
+
+- Intent levels are editable per host: context min / target / max per slot, slots, KV cache
+  and spill policy for each intent, in Settings ("Intent levels") or with
+  `llamactl config intent.<intent>.<level>=VALUE` (`default` resets). Saved in
+  `intent_levels`; only values that differ from the built-in table are stored.
+
 ## [0.2.0] - 2026-12-08
 
 llamactl is now a server-only manager: you choose what a model is for, it plans and

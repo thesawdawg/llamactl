@@ -174,7 +174,7 @@ def build_messages(cfg: Config, info: ModelInfo, host: Host, intent: intents.Int
         "editable": {
             "profile_keys": sorted(schema.by_key),
             "goals_keys": sorted(GOALS_KINDS),
-            "config_keys": sorted(cfgedit.KEYS),
+            "config_keys": sorted(cfgedit.names()),
         },
         "current_config": {k: v for k, v in cfgedit.show(cfg).items() if k != "urls"},
     }

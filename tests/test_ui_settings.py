@@ -330,3 +330,25 @@ async def test_changing_the_bind_while_running_says_to_restart(ui_env: SimpleNam
         assert await wait_for(pilot, sv._fields_valid)
         await pilot.press("ctrl+s")
         assert await wait_for(pilot, lambda: "keeps its old host" in plain(sv.query_one("#set_msg", Static)))
+
+
+async def test_intent_levels_save_only_what_differs(ui_env: SimpleNamespace) -> None:
+    """A level typed into Settings is saved as an override and used for planning at once."""
+    from llamactl import intents
+
+    app = make_app(ui_env)
+    async with app.run_test(size=SIZE) as pilot:
+        view = await open_settings(pilot, app)
+        setv(view, "lvl_agent_ctx_target", "128k")
+        setv(view, "lvl_agent_ctx_max", "256k")
+        view.query_one("#lvl_api_slots", Input).value = "8"
+        assert await wait_for(pilot, view._fields_valid)
+        view.action_save()
+        assert await wait_for(pilot, lambda: bool(Config.load().intent_levels))
+        assert Config.load().intent_levels == {
+            "agent": {"ctx_target": 131072, "ctx_max": 262144}, "api": {"slots": 8}}
+        assert intents.by_key["agent"].ctx_target == 131072
+        setv(view, "lvl_chat_ctx_min", "64k")                 # above chat's 16k target
+        view.action_save()
+        assert "Intent levels" in str(view.query_one("#set_msg", Static).render())
+        assert "chat" not in Config.load().intent_levels

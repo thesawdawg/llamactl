@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from llamactl import intents, schema
+from llamactl import cfgedit, config, intents, schema
 from llamactl.gguf import ModelInfo
 
 
@@ -66,3 +66,29 @@ def test_resolve_prefers_key_then_first() -> None:
     assert intents.resolve("embed", _info()).key == "chat"
     assert intents.resolve("chat", _info(pooling=2)).key == "embed"
     assert intents.resolve("nope", _info()).key == "chat"
+
+
+def test_host_levels_override_the_table_and_reach_planning() -> None:
+    """Saved overrides replace the levels every module reads; a reset brings the defaults back."""
+    cfg = config.Config.from_dict({"intent_levels": {"agent": {"ctx_target": 131072,
+                                                               "ctx_max": 262144}}})
+    agent = intents.by_key["agent"]
+    assert (agent.ctx_min, agent.ctx_target, agent.ctx_max) == (32768, 131072, 262144)
+    assert intents.resolve("agent", _info()) is agent
+    assert config.Config.from_dict(cfg.to_dict()).intent_levels == cfg.intent_levels
+    intents.apply_levels({})
+    assert intents.by_key["agent"].ctx_target == 65536
+
+
+def test_bad_levels_are_refused_without_changing_the_config() -> None:
+    """Out-of-order sizes are refused as a whole; a hand-edited bad entry keeps the defaults."""
+    cfg = config.Config()
+    with pytest.raises(cfgedit.ConfigError):
+        cfgedit.apply(cfg, [("intent.chat.ctx_target", "128k")])   # above chat's 32k max
+    assert cfg.intent_levels == {} and intents.by_key["chat"].ctx_target == 16384
+    cfgedit.apply(cfg, [("intent.chat.ctx_target", "48k"), ("intent.chat.ctx_max", "64k")])
+    assert intents.by_key["chat"].ctx_target == 49152
+    cfgedit.apply(cfg, [("intent.chat.ctx_target", "default"), ("intent.chat.ctx_max", "default")])
+    assert cfg.intent_levels == {}
+    assert config.Config.from_dict({"intent_levels": {"chat": {"slots": 0}}}).intent_levels
+    assert intents.by_key["chat"].slots == 1

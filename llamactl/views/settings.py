@@ -1,8 +1,10 @@
-"""SettingsView: llama.cpp folder, model folders, gateway, headroom, default intent, HF token."""
+"""SettingsView: llama.cpp folder, model folders, gateway, headroom, default intent, intent
+levels, HF token."""
 from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from textual import on
 from textual.app import ComposeResult
@@ -14,7 +16,7 @@ from textual.validation import Function, Integer, Number
 from textual.widgets import Button, Input, Label, Select, Static, Switch
 from rich.text import Text
 
-from .. import cfgedit, hf, network
+from .. import cfgedit, hf, intents, network
 from ..gateway import chat_sections
 from ..hardware import GiB, is_android
 from ..intents import INTENTS
@@ -31,6 +33,10 @@ LISTEN_OPTIONS = [("This machine (127.0.0.1)", network.LOCAL),
 TEXT_INPUTS = ("bin_dir", "gauge_interval", "headroom_pct", "gw_host", "gw_port", "gw_models_max",
                "gw_sleep_idle", "wsl_ram", "gw_metrics_exclude", "agent_download_gb")
 CHAT_SELECTS = ("guide_model", "agent_model")     # selects listing the chat presets
+KV_OPTIONS = [("KV never q8", intents.KV_NEVER), ("KV q8 if needed", intents.KV_IF_NEEDED),
+              ("KV prefer q8", intents.KV_PREFER)]
+SPILL_OPTIONS = [("GPU only", intents.SPILL_AVOID), ("may spill", intents.SPILL_ALLOW)]
+LEVEL_INPUTS = (*intents.CTX_FIELDS, "slots")      # levels typed into an Input
 RESTART_FIELDS = (("host", "host"), ("port", "port"), ("api_key", "API key"),
                   ("models_max", "models-max"))     # gateway settings that are command line options
 
@@ -52,6 +58,9 @@ class SettingsView(BaseView):
     #set_scroll .row Select { width: 1fr; max-width: 50; }
     #set_scroll .hint { color: $text-muted; text-style: italic; padding: 0 1; width: auto; }
     #set_scroll .row Button { margin-left: 1; }
+    #set_scroll .row Input.lvl { width: 9; max-width: 9; margin-right: 1; }
+    #set_scroll .row Select.lvl { width: 18; max-width: 18; margin-right: 1; }
+    #set_scroll .lvl_head { color: $text-muted; width: 9; margin-right: 1; }
     #wsl_row { display: none; }
     #gw_urls { height: auto; margin-left: 28; padding: 0 1; }
     #set_buttons { margin: 0 1; }
@@ -120,6 +129,7 @@ class SettingsView(BaseView):
                 self._chat_options(cfg.guide.model), allow_blank=False, id="guide_model",
                 compact=True, value=cfg.guide.model),
                 "chat preset the tune asks for starting settings")
+            yield from self._level_rows()
             yield Label("Gateway", classes="section")
             yield Static("Connection, capacity and idle changes apply after stopping and "
                          "starting the gateway. Model slots are configured per preset.",
@@ -191,6 +201,90 @@ class SettingsView(BaseView):
             yield Button("Edit default profile", id="edit_default")
             yield Button("Run setup again", id="run_setup")
         yield Static("", id="set_msg")
+
+    def _level_rows(self) -> ComposeResult:
+        """The "Intent levels" section: context sizes, slots and policies per intent."""
+        yield Label("Intent levels", classes="section")
+        yield Static("What each intent plans for on this machine, per slot: tokens, 32k or "
+                     "'trained'. Bigger GPUs afford larger targets; affects future plans only.",
+                     classes="hint", markup=False)
+        yield Horizontal(Label("", classes="lbl"),
+                         *(Label(h, classes="lvl_head") for h in ("min", "target", "max", "slots")),
+                         classes="row")
+        current = cfgedit.levels(self.app.cfg)
+        ctx_ok = Function(self._ctx_ok, "tokens, 32k or trained")
+        for intent in intents.editable():
+            lv = current[intent.key]
+            boxes: list[Widget] = [
+                Input(intents.format_ctx(lv[f]), id=f"lvl_{intent.key}_{f}", classes="lvl",
+                      compact=True, validators=[ctx_ok]) for f in intents.CTX_FIELDS]
+            boxes.append(Input(str(lv["slots"]), id=f"lvl_{intent.key}_slots", classes="lvl",
+                               compact=True, validators=[Integer(minimum=1, maximum=64)]))
+            boxes.append(Select(KV_OPTIONS, allow_blank=False, compact=True, classes="lvl",
+                                id=f"lvl_{intent.key}_kv_quant", value=lv["kv_quant"]))
+            boxes.append(Select(SPILL_OPTIONS, allow_blank=False, compact=True, classes="lvl",
+                                id=f"lvl_{intent.key}_spill", value=lv["spill"]))
+            yield Horizontal(Label(intent.label, classes="lbl"), *boxes, classes="row")
+        yield Horizontal(Label("", classes="lbl"),
+                         Button("Reset to built-in levels", id="lvl_reset", compact=True),
+                         classes="row")
+
+    @staticmethod
+    def _ctx_ok(value: str) -> bool:
+        """True when the text is a context size `intents.parse_ctx` accepts."""
+        try:
+            intents.parse_ctx(value)
+        except ValueError:
+            return False
+        return True
+
+    def _form_levels(self) -> dict[str, dict[str, Any]]:
+        """The intent levels the form describes, keeping only those that differ from built-in.
+
+        Returns:
+            {intent key: {level field: value}} for ``Config.intent_levels``.
+
+        Raises:
+            ValueError: When a box does not parse or an intent's sizes are out of order.
+        """
+        out: dict[str, dict[str, Any]] = {}
+        for base in intents.editable():
+            levels: dict[str, Any] = {}
+            for name in intents.LEVEL_FIELDS:
+                widget_id = f"#lvl_{base.key}_{name}"
+                if name in LEVEL_INPUTS:
+                    text = self.query_one(widget_id, Input).value
+                    value: Any = int(text) if name == "slots" else intents.parse_ctx(text)
+                else:
+                    value = str(self.query_one(widget_id, Select).value)
+                if value != getattr(base, name):
+                    levels[name] = value
+            intents.with_levels(base.key, levels)
+            if levels:
+                out[base.key] = levels
+        return out
+
+    def _show_levels(self, levels: dict[str, dict[str, Any]]) -> None:
+        """Fill the level boxes from saved overrides (built-in values where none).
+
+        Args:
+            levels: Overrides as in ``Config.intent_levels``.
+        """
+        for base in intents.editable():
+            intent = intents.with_levels(base.key, levels.get(base.key, {}))
+            for name in intents.LEVEL_FIELDS:
+                value = getattr(intent, name)
+                if name in LEVEL_INPUTS:
+                    self.query_one(f"#lvl_{base.key}_{name}", Input).value = (
+                        str(value) if name == "slots" else intents.format_ctx(value))
+                else:
+                    self.query_one(f"#lvl_{base.key}_{name}", Select).value = value
+
+    @on(Button.Pressed, "#lvl_reset")
+    def _reset_levels(self) -> None:
+        """Put the built-in levels in the form; saving makes them the host's levels again."""
+        self._show_levels({})
+        self._msg("Built-in intent levels restored in the form. Save to apply them.")
 
     def on_mount(self) -> None:
         """Show whether a token is set and where clients would connect; detect WSL for the
@@ -361,12 +455,17 @@ class SettingsView(BaseView):
 
     def _fields_valid(self) -> bool:
         """True when every text field validates."""
-        return all(self.query_one(f"#{i}", Input).is_valid for i in TEXT_INPUTS)
+        return all(self.query_one(f"#{i}", Input).is_valid for i in TEXT_INPUTS) and \
+            all(box.is_valid for box in self.query("Input.lvl").results(Input))
 
     def action_save(self) -> None:
         """Validate, apply, write the config, then rescan and reload the gateway presets."""
         if not self._fields_valid():
             return self._msg("Fix the invalid fields first.")
+        try:
+            levels = self._form_levels()
+        except ValueError as e:
+            return self._msg(f"Intent levels: {e}")
         a = self.app
         cfg, g = a.cfg, a.cfg.gateway
         android_before = cfg.android_optimizations
@@ -385,6 +484,8 @@ class SettingsView(BaseView):
         cfg.agent.github_token = self.query_one("#agent_github", Input).value.strip()
         cfg.agent.large_download_gb = float(self.query_one("#agent_download_gb", Input).value)
         cfg.theme = str(self.query_one("#theme", Select).value)
+        cfg.intent_levels = levels
+        cfg.apply_levels()
         g.host = self._form_host()
         g.port = int(self.query_one("#gw_port", Input).value)
         g.api_key = self.query_one("#gw_api_key", Input).value

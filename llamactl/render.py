@@ -10,6 +10,7 @@ import os
 from typing import Sequence, TextIO
 
 from .guidance import measurement_guidance
+from .intents import CTX_FIELDS, LEVEL_FIELDS, format_ctx
 from .measure import Measurement
 from .usage import SRC_ESTIMATE, SRC_PROCESS, SRC_TUNED, format_cpu, format_mem
 
@@ -612,6 +613,15 @@ def render_config(d: dict, style: Style) -> str:
             ("guide.model", d.get("guide", {}).get("model") or "(off)")]
     lines = [kv(rows), "", heading("Clients connect to", style)]
     lines += [f"  {u}/v1" for u in d["urls"]]
+    if d.get("intents"):
+        lines += ["", heading("Intent levels (ctx per slot: min / target / max)", style)]
+        for key, lv in d["intents"].items():
+            ctx = " / ".join(format_ctx(lv[f]) for f in CTX_FIELDS)
+            edited = f"  edited: {', '.join(lv['edited'])}" if lv["edited"] else ""
+            lines.append(f"  {key:<17} {ctx:<27} x{lv['slots']:<3} kv {lv['kv_quant']:<10} "
+                         f"spill {lv['spill']:<6}" + style.paint(edited, "yellow"))
+        lines.append("  change: llamactl config intent.<key>.<level>=VALUE  "
+                     f"(levels: {' '.join(LEVEL_FIELDS)}; VALUE 'default' resets)")
     lines += [style.paint(f"! {w}", "yellow") for w in d["warnings"]]
     lines += [f"note: {n}" for n in d["notes"]]
     return "\n".join(lines)

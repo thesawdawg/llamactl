@@ -684,6 +684,19 @@ preset editor.
 `headroom_pct`. All `KEY=VALUE` pairs are checked before any is saved. Gateway settings except
 `autostart` reach a running gateway only after `down` and `up`.
 
+The intent levels (what `chat`, `agent`, `context`, ... plan for) ship tuned for a 16 GB GPU.
+On other hardware, change them per host with `intent.<intent>.<level>=VALUE`, where the level
+is `ctx_min`, `ctx_target`, `ctx_max` (tokens per slot, `32k`, or `trained`), `slots`,
+`kv_quant` (`never`, `if_needed`, `prefer`) or `spill` (`avoid`, `allow`); `default` restores
+the built-in value. For example, on a 48 GB card:
+
+```sh
+llamactl config intent.agent.ctx_target=128k intent.agent.ctx_max=256k intent.chat.ctx_target=32k intent.chat.ctx_max=64k
+```
+
+Settings has the same table under "Intent levels". New levels apply to future plans; saved
+presets keep their settings until you plan them again.
+
 ## The TUI
 
 Seven views in a sidebar. `1` to `7` switch views (`7` is the agent), `r` rescans models, `q` quits.
@@ -695,7 +708,7 @@ Seven views in a sidebar. `1` to `7` switch views (`7` is the agent), `r` rescan
 | 3 Serving | gateway models and standalone or attached servers, with a log tail | `l` load, `x` unload, `s` stop standalone, `u`/`d` gateway up/down, `a` attach a URL, `o` full log, `y` copy URL, `c` copy `curl` |
 | 4 Usage | recorded request usage: summary cards, requests per day, breakdown by user/model/endpoint/day over a chosen period | `u` refresh |
 | 5 Discover | Hugging Face search and download; GGUF files marked by whether the weights fit; "What's new?" lists new repos that fit and an enabled engine serves | `/` search, `n` what's new, Enter search / list files / download, `k` set token, `x` cancel download |
-| 6 Settings | llama.cpp folder, model folders, default intent, gateway, headroom, Hugging Face token | Ctrl+S save |
+| 6 Settings | llama.cpp folder, model folders, default intent, intent levels, gateway, headroom, Hugging Face token | Ctrl+S save |
 
 In the preset editor: Ctrl+S saves, Esc cancels, F1 explains the field, F2 applies the plan,
 Ctrl+R resets the field. Complicated settings (KV cache types, offload, batching, slots and
